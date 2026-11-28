@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from wolfmark_ledger import aggregate, analytics, collector, pricing, store
+from wolfmark_ledger import aggregate, analytics, collector, pricing, provider_native, store
 from wolfmark_ledger.pricing import Catalogue, Rate, Tier, load_catalogue
 
 NOW = datetime(2026, 11, 21, 12, tzinfo=timezone.utc).timestamp()
@@ -788,6 +788,35 @@ class ProvenanceContractTests(unittest.TestCase):
     def test_api_contract_is_four(self):
         from dashboard import plugin_api
         self.assertEqual(plugin_api.API_CONTRACT, 4)
+
+
+class PricingMissReasonTests(unittest.TestCase):
+    """A catalogue gap is not a provider gap when another source prices it.
+
+    Nous is absent from the published catalogue but priced from the provider's
+    own rates, so an unpriced Nous model is a missing model price — never a
+    provider the user cannot configure.
+    """
+
+    def setUp(self):
+        self.empty = Catalogue({}, "fixture", "test", "", "1")
+
+    def test_a_catalogue_absence_is_a_model_gap_when_the_native_layer_serves_the_provider(self):
+        with mock.patch.object(provider_native, "covers_provider",
+                               return_value=True):
+            self.assertEqual(aggregate._miss_reason(self.empty, "nous", "deepseek/x"),
+                             "model_not_in_catalogue")
+
+    def test_a_provider_no_source_serves_stays_a_provider_gap(self):
+        with mock.patch.object(provider_native, "covers_provider",
+                               return_value=False):
+            self.assertEqual(aggregate._miss_reason(self.empty, "mystery", "m"),
+                             "provider_not_in_catalogue")
+
+    def test_a_listed_provider_miss_is_always_model_level(self):
+        book = Catalogue({"test": {"plain": Rate(2, 4, .5, 3)}}, "fixture", "test", "", "1")
+        self.assertEqual(aggregate._miss_reason(book, "test", "unknown-model"),
+                         "model_not_in_catalogue")
 
 
 class OfficialRateRowTests(unittest.TestCase):

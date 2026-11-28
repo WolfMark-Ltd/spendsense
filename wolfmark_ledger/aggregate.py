@@ -101,12 +101,22 @@ def _basis_amount(mode: str, billed: Optional[float], kind: str, list_usd: Optio
 
 
 def _miss_reason(catalogue: Catalogue, provider: str, model: str) -> str:
+    """Why one unpriced call has no price.
+
+    Coverage is not decided by the published catalogue alone. A provider the
+    catalogue does not list may still be served by the provider-native layer
+    (Nous), so its absence is the wrong diagnosis whenever another source
+    prices the route: the honest gap is then this model's missing price, not
+    a provider the user cannot configure.
+    """
     route = (provider or "").strip()
     if not route:
         return "provider_not_recorded"
     canonical = PROVIDER_ALIASES.get(route.lower(), route.lower())
     if canonical not in catalogue.providers:
-        return "provider_not_in_catalogue"
+        from . import provider_native
+        if not provider_native.covers_provider(route):
+            return "provider_not_in_catalogue"
     return "model_not_in_catalogue"
 
 

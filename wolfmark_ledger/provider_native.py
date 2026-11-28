@@ -267,6 +267,24 @@ NATIVE_PUBLIC_LIST_SOURCES = frozenset(
     {"openrouter", "ai-gateway", "fireworks", "deepinfra"})
 
 
+def covers_provider(provider: str) -> bool:
+    """Whether the provider's own price snapshot serves this provider at all.
+
+    The published catalogue not naming a provider is not itself a gap: the
+    native layer may price it (Nous, whose rates models.dev does not carry).
+    Callers use this to tell "no source knows this provider" apart from "this
+    model has no published price". Reads the cached snapshot only — an
+    unpriced call has already attempted its fetch.
+    """
+    route = (provider or "").strip()
+    if not route:
+        return False
+    # Same fetch policy as a price lookup: the TTL cache makes the repeat call
+    # cheap, and a cold process must not mistake "not fetched yet" for "no
+    # source serves this provider".
+    return bool(_native_rates(route, allow_fetch=True))
+
+
 def lookup(provider: str, model: str, *, allow_fetch: bool = True) -> Optional[NativeRate]:
     """One route's provider-native price row, by explicit model identity.
 
