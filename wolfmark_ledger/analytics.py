@@ -769,6 +769,7 @@ def build_analytics_report(
     event_db_path: Path | str | None = None, *,
     state_db_path: Path | str | None = None,
     route_arrangements: Mapping[str, str] | None = None,
+    route_kinds: Mapping[str, str] | None = None,
     days: int = 30, now: float | None = None, catalogue: Catalogue | None = None,
     model: str | None = None, provider: str | None = None,
     surface: str | None = None, task: str | None = None,
@@ -963,7 +964,8 @@ def build_analytics_report(
     }
     billing_profiles = billing.load_profiles(profiles_path)
     billing_report = billing.classify(results_kept, billing_profiles, presentation,
-                                      route_arrangements=route_arrangements)
+                                      route_arrangements=route_arrangements,
+                                      route_kinds=route_kinds)
     fixable_tokens, fixable_calls, fixable_detail = _custom_fixable(results_kept, billing_profiles)
     totals["custom_fixable_tokens"] = fixable_tokens
     totals["custom_fixable_calls"] = fixable_calls

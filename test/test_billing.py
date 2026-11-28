@@ -593,3 +593,60 @@ class SharedExpenditureFixture(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RouteKindClassificationTests(unittest.TestCase):
+    """A route with no cost rule takes its billing kind from its membership.
+
+    An installation that bills through memberships keeps no cost-rule file, so
+    every call used to classify as ``unknown`` even though the arrangement was
+    known. The fallback supplies the kind; it must never move a priced figure.
+    """
+
+    def empty_profiles(self):
+        return {"profiles": [], "defaults": {}, "loaded": False, "error": ""}
+
+    def test_a_covered_route_classifies_without_touching_the_figures(self):
+        rows = [row(provider="codex", model="gpt", value=2.0,
+                    expenditure_usd=0.0, expenditure_basis="included")]
+        out = billing.classify(rows, self.empty_profiles(),
+                               route_arrangements={"codex": "included"},
+                               route_kinds={"codex": "subscription_included"})
+        self.assertEqual(out["metered_usd"], 0.0)
+        self.assertEqual(out["api_equivalent_usd"], 2.0)
+        self.assertIn("subscription_included", out["by_kind"])
+        self.assertNotIn("unknown", out["by_kind"])
+        # Allowance value consumed stays visible as credits, not as cash.
+        self.assertEqual(out["evidence"]["credits_consumed"]["usd"], 2.0)
+        self.assertEqual(out["incremental_usd"], 0.0)
+        self.assertNotEqual(out["evidence"]["incremental_cash"]["basis"], "unknown")
+
+    def test_a_chargeable_route_carries_its_spend_as_cash(self):
+        rows = [row(provider="nous", model="m", value=2.0,
+                    expenditure_usd=0.5, expenditure_basis="exact")]
+        out = billing.classify(rows, self.empty_profiles(),
+                               route_kinds={"nous": "api"})
+        self.assertEqual(out["metered_usd"], 0.5)
+        self.assertEqual(out["incremental_usd"], 0.5)
+        self.assertIn("api", out["by_kind"])
+        self.assertNotIn("unknown", out["by_kind"])
+        self.assertEqual(out["evidence"]["incremental_cash"]["basis"], "inferred")
+
+    def test_a_cost_rule_still_wins_over_the_route_kind(self):
+        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        json.dump({"defaults": {"kind": "prepaid"}, "profiles": []}, handle)
+        handle.close()
+        self.addCleanup(lambda: os.unlink(handle.name))
+        loaded = billing.load_profiles(Path(handle.name))
+        rows = [row(provider="nous", model="m", value=2.0,
+                    expenditure_usd=0.5, expenditure_basis="exact")]
+        out = billing.classify(rows, loaded, route_kinds={"nous": "api"})
+        self.assertIn("prepaid", out["by_kind"])
+        self.assertNotIn("api", out["by_kind"])
+
+    def test_a_route_no_membership_names_stays_unknown(self):
+        rows = [row(provider="foreign", model="m", value=2.0)]
+        out = billing.classify(rows, self.empty_profiles())
+        self.assertIn("unknown", out["by_kind"])
+        self.assertIsNone(out["evidence"]["incremental_cash"]["usd"])
+        self.assertEqual(out["evidence"]["incremental_cash"]["basis"], "unknown")

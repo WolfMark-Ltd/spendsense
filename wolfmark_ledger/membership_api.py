@@ -501,6 +501,104 @@ ROUTE_MODEL_FAMILIES: dict[str, tuple[str, ...]] = {
 }
 
 
+def _account_kind(account: Mapping[str, Any], book: Any, at: Any) -> Optional[str]:
+    """The billing kind one account's arrangement proves, or None.
+
+    Paid membership → its own inference is covered. The resolved arrangement
+    decides the rest: an api-only account (including one switched from
+    prepaid, which keeps its saved arrangement while api_only is set) is
+    charged per call, a prepaid arrangement is prepaid, and a membership whose
+    effective fee is a confirmed zero — a free tier such as Nous Free — is
+    charged per call at the provider's rates. An unconfirmed arrangement, a
+    missing plan or an unpriced plan proves no kind at all: that route stays
+    unlabelled rather than being asserted api.
+    """
+    from . import membership as membership_lib
+
+    if store.paid_membership(account, book, at):
+        return "subscription_included"
+    # The RESOLVED arrangement decides, not the saved fields: an account
+    # switched from prepaid to API-only keeps billing_arrangement="prepaid"
+    # while api_only is set, and only the resolved form reflects what bills.
+    # Reading the saved field would count that route's spend as credits.
+    arrangement = str(account.get("route_arrangement")
+                      or membership_lib.billing_arrangement(account) or "").strip().lower()
+    if arrangement in {"api_only", "api"}:
+        return "api"
+    if arrangement == "prepaid":
+        return "prepaid"
+    if arrangement != "subscription":
+        # An unconfirmed arrangement proves no kind at all.
+        return None
+    plan_id = str(account.get("plan_id") or "").strip()
+    custom = membership_lib.custom_plan_view(account)
+    plan = (custom if custom and custom.get("id") == plan_id
+            else membership_lib.plan_index(book).get(plan_id))
+    if not plan:
+        return None
+    fee = membership_lib.resolve_fee(account, book, at)
+    amount = (fee.get("effective") or {}).get("amount")
+    if isinstance(amount, (int, float)) and not isinstance(amount, bool) and amount == 0:
+        return "api"
+    return None
+
+
+def route_kinds_payload(*, path: Optional[Path | str] = None,
+                        catalogue: Optional[Mapping[str, Any]] = None,
+                        at: Any = None) -> dict[str, str]:
+    """Billing kind per route, resolved from the membership arrangements.
+
+    The cost-rule profiles are optional: an installation that bills through
+    memberships has no rules file, so every call used to fall to the
+    ``unknown`` kind and the credits/extra-cash legs had nothing to attribute.
+    This map supplies the same KINDS vocabulary the rules file would:
+
+      * a covered route (a validly-owned included seat, or the account's own
+        positively-priced membership) is ``subscription_included``;
+      * an api-only account, or a membership whose effective fee is a
+        confirmed zero (a free tier), is ``api`` — charged per call at the
+        provider's rates;
+      * otherwise the resolved arrangement decides: a prepaid arrangement is
+        ``prepaid``;
+      * an unconfirmed arrangement, a missing plan or an unpriced plan
+        carries no kind, so its route stays unlabelled.
+
+    Only routes an account owns unambiguously carry a kind, so an ambiguous
+    claim stays unlabelled rather than asserting a billing kind. Failures
+    return an empty map: classification never invents a kind from an
+    unreadable store.
+    """
+    try:
+        book, _catalogue_source = active_catalogue(catalogue or None)
+        data = store.load_with_seats(path)
+        if data.get("error"):
+            return {}
+        resolved = store.resolve_route_entitlements(
+            data.get("accounts", []), data.get("entitlement_store") or {}, book, at)
+        covered = {str(route).strip().lower()
+                   for route, relation in (resolved.get("included_by_route") or {}).items()
+                   if relation.get("status") == "valid"}
+        claims = resolved.get("claims") or {}
+        candidate: dict[str, set[str]] = {}
+        for account_id, account in (resolved.get("by_account") or {}).items():
+            kind = _account_kind(account, book, at)
+            if kind is None:
+                continue
+            for route in account.get("route_slugs") or []:
+                slug = str(route).strip().lower()
+                if not slug or claims.get(slug) != [account_id]:
+                    continue
+                candidate.setdefault(slug, set()).add("subscription_included"
+                                                      if slug in covered else kind)
+        kinds = {slug: next(iter(values)) for slug, values in candidate.items()
+                 if len(values) == 1}
+        for slug in covered:
+            kinds[slug] = "subscription_included"
+    except Exception:
+        return {}
+    return kinds
+
+
 def route_matches(slug: Any, provider: Any, model: Any) -> bool:
     """Does a membership route slug govern this recorded provider/model?
 
