@@ -188,6 +188,7 @@ def _profiles_fp(profiles_path: Any = None) -> Any:
 def analytics_key(*, days: int, model: Any, provider: Any, surface: Any,
                   task: Any, parent: Any, scope: Any, pricing_mode: str,
                   presentation: str, arrangements: Any, now: float,
+                  kinds: Any = None,
                   event_db: Any = None, state_db: Any = None,
                   profiles_path: Any = None,
                   catalogue: Any = None) -> Hashable:
@@ -208,7 +209,7 @@ def analytics_key(*, days: int, model: Any, provider: Any, surface: Any,
     event, state = _resolved_paths(event_db, state_db)
     return ("analytics", int(days), model, provider, surface, task, parent,
             scope, pricing_mode, presentation, freeze(arrangements),
-            event, state, str(profiles_path), since, tzname,
+            freeze(kinds), event, state, str(profiles_path), since, tzname,
             _catalogue_fp(catalogue), _profiles_fp(profiles_path))
 
 

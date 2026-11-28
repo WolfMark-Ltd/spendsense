@@ -499,6 +499,19 @@ class DigestReviewFixesTests(DigestCase):
         self.assertEqual(by_label["Credits consumed"], "—")
         self.assertTrue(any("credit rule" in note for note in spending["notes"]))
 
+    def test_a_membership_proved_kind_leaves_no_unknown_bucket(self):
+        # The arrangement proves the kind (a positively-priced membership
+        # covers its own route), so the same fixture that used to land in the
+        # unknown bucket is classified without any cost rule.
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([])
+        self.create_events([{"model": "m", "input_tokens": 1_000_000}],
+                           baseline_at=NOW - 40 * DAY)
+        self.create_state(1_000_000)
+        notes = " ".join(self.section(self.report(), "report_coverage")["notes"])
+        self.assertNotIn("unknown billing arrangement", notes)
+        self.assertNotIn("no matching cost rule", notes)
+
     def test_unvalued_calls_make_spending_a_lower_bound(self):
         self.write_store([metered_account()])
         self.write_profiles([])
@@ -511,8 +524,10 @@ class DigestReviewFixesTests(DigestCase):
         spending = self.section(result, "spending")
         by_label = {line["label"]: line["value"] for line in spending["lines"]}
         self.assertEqual(by_label["API expenditure"], "≥$2.00")
-        # One call has no price at all: extra cash is unknown, never $0.00.
-        self.assertEqual(by_label["Extra cash (incremental) spending"], "—")
+        # One call has no price at all. The account's arrangement proves an
+        # api kind, so its cash is the same lower bound as its expenditure —
+        # a known kind is a bound, never a fabricated zero.
+        self.assertEqual(by_label["Extra cash (incremental) spending"], "≥$2.00")
         self.assertEqual(by_label["Unclassified calls"], "1")
         # The ≥ marker stays on the metered line, but its explanation lives
         # once in the coverage summary; spending keeps the billing reasons.
@@ -1034,11 +1049,11 @@ class DigestCoverageSummaryTests(DigestCase):
             notes = " ".join(self.section(result, sid)["notes"]).lower()
             self.assertNotIn("lower bound", notes, sid)
 
-    def test_unknown_billing_kind_withholds_the_complete_claim(self):
-        # Priced call, full recording coverage, but no matching cost rule:
-        # the call lands in the unknown billing kind without raising the
-        # unclassified counters.
-        self.write_store([account("test:default", "test", plan_id="test.plus")])
+    def test_an_unaccounted_route_withholds_the_complete_claim(self):
+        # Priced call, full recording coverage, no cost rule and no membership
+        # account for the route: nothing proves its billing kind, so the call
+        # stays unknown without raising the unclassified counters.
+        self.write_store([])
         self.write_profiles([])
         self.create_events([{"model": "m", "input_tokens": 1_000_000}],
                            baseline_at=NOW - 40 * DAY)

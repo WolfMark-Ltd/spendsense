@@ -53,7 +53,7 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-VERSION = "0.6.47"
+VERSION = "0.6.48"
 
 #: Pairing level between the two halves of one release. A ``VERSION`` string
 #: alone does not establish build compatibility; this integer is what a Desktop
@@ -268,17 +268,20 @@ def analytics(
     """Aggregated timestamped calls only; filters are exact and combined with AND."""
     try:
         route_arrangements = members.route_arrangements_payload()
+        route_kinds = members.route_kinds_payload()
         now = time.time()
         key = analytics_key(days=days, model=model, provider=provider,
                             surface=surface, task=task, parent=parent or None,
                             scope=scope or None, pricing_mode=pricing,
                             presentation=presentation,
-                            arrangements=route_arrangements or None, now=now)
+                            arrangements=route_arrangements or None,
+                            kinds=route_kinds or None, now=now)
         return REPORT_FLIGHT.run(key, lambda: build_analytics_report(
             days=days, model=model, provider=provider, surface=surface,
             task=task, parent=parent or None, scope=scope or None, now=now,
             pricing_mode=pricing, presentation=presentation,
-            route_arrangements=route_arrangements or None))
+            route_arrangements=route_arrangements or None,
+            route_kinds=route_kinds or None))
     except LedgerUnavailable as exc:
         raise HTTPException(status_code=503, detail="analytics call store unavailable") from exc
     except Exception as exc:  # noqa: BLE001 - report errors must not expose internal details

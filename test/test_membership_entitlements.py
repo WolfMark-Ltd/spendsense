@@ -732,3 +732,55 @@ class PaidMembershipExpenditureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RouteKindPayloadTests(unittest.TestCase):
+    """Route kinds resolve from the arrangements when no cost rule exists."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.directory = Path(self.tmp.name)
+        self.path = self.directory / "memberships.json"
+        self.book = membership_api.load_plans()
+
+    def save(self, row: dict) -> dict:
+        return membership_store.save_account(row, self.path)["account"]
+
+    def kinds(self) -> dict:
+        return membership_api.route_kinds_payload(
+            path=self.path, catalogue=self.book, at=AT)
+
+    def test_a_paid_membership_route_is_subscription_included_and_a_free_one_is_api(self):
+        self.save(account("codex:paid", "openai-codex", ["codex-route"],
+                          plan_id="openai-codex.chatgpt-plus"))
+        self.save(account("nous:free", "nous", ["nous-route"], plan_id="nous.free"))
+
+        kinds = self.kinds()
+
+        self.assertEqual(kinds.get("codex-route"), "subscription_included")
+        self.assertEqual(kinds.get("nous-route"), "api")
+
+    def test_a_prepaid_route_is_prepaid(self):
+        self.save(account("openrouter:pre", "openrouter", ["openrouter"], arrangement="prepaid"))
+
+        self.assertEqual(self.kinds().get("openrouter"), "prepaid")
+
+    def test_api_only_wins_over_a_retained_prepaid_arrangement(self):
+        # set_account_arrangement() sets api_only while keeping the saved
+        # billing_arrangement, so the saved field alone would still say
+        # prepaid and the route's spend would be counted as credits.
+        row = account("openrouter:pre", "openrouter", ["openrouter"], arrangement="prepaid")
+        row["api_only"] = True
+
+        self.assertEqual(membership_api._account_kind(row, self.book, AT), "api")
+
+    def test_a_confirmed_zero_fee_membership_is_api(self):
+        row = account("nous:free", "nous", ["nous"], plan_id="nous.free")
+
+        self.assertEqual(membership_api._account_kind(row, self.book, AT), "api")
+
+    def test_an_unconfirmed_arrangement_carries_no_kind(self):
+        row = account("mystery:default", "mystery", ["mystery"], arrangement="unconfirmed")
+
+        self.assertIsNone(membership_api._account_kind(row, self.book, AT))

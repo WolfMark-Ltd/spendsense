@@ -359,8 +359,16 @@ def _allowance_report(usage_by_model, allowance_meta, profiles):
 
 def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
              presentation: str = "both",
-             route_arrangements: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
-    """Split API-equivalent value from metered, incremental and fee figures."""
+             route_arrangements: Optional[Mapping[str, str]] = None,
+             route_kinds: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+    """Split API-equivalent value from metered, incremental and fee figures.
+
+    ``route_kinds`` names each route's billing kind from the membership
+    arrangements, for installations that bill through memberships and keep no
+    cost-rule profiles. Cost rules still win: a matching profile's kind is
+    used first, then the route kind, and only a route with neither stays
+    ``unknown``.
+    """
     mode = presentation if presentation in PRESENTATIONS else "both"
     legacy_profiles = list((profiles or {}).get("profiles") or [])
     ignored_legacy = [p for p in legacy_profiles if p.get("kind") in {
@@ -397,6 +405,10 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     _defaults = profiles.get("defaults") or {}
     profile_configured = bool(profiles.get("profiles")) or (
         isinstance(_defaults, dict) and _defaults.get("kind") in KINDS)
+    # Kinds resolved from the memberships are arrangement evidence in their own
+    # right: the credits and extra-cash legs are attributable without any cost
+    # rule, and a route with a known kind is never "unknown arrangement".
+    evidence_configured = profile_configured or bool(route_kinds)
     excluded_out_of_cycle = 0
     usage_by_model: dict[tuple[str, str], float] = {}
     usage_by_rule: dict[tuple[str, str, str], float] = {}
@@ -440,6 +452,15 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
                         route_class = cls
                         break
         route_included = route_class == "included"
+        route_kind = None
+        if route_kinds:
+            route_kind = route_kinds.get(provider_name)
+            if route_kind is None and row.get("model"):
+                from .membership_api import route_matches
+                for slug, declared in route_kinds.items():
+                    if route_matches(slug, provider_name, row.get("model")):
+                        route_kind = declared
+                        break
         # A failed attempt that consumed no tokens owes nothing: there is no
         # usage to price, so it is a measured zero rather than an unvalued
         # call that would keep the whole figure qualified as a lower bound.
@@ -491,7 +512,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         else:
             api_unpriced_tokens += row.get("_tokens") or 0
             api_unpriced_calls += 1
-        kind = (profile or {}).get("kind") or "unknown"
+        kind = (profile or {}).get("kind") or route_kind or "unknown"
         if kind not in KINDS:
             kind = "unknown"
         # Credits/included plans consume allowance; they are not extra cash.
@@ -679,15 +700,15 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
                                    "unpriced_calls": api_unpriced_calls,
                                    "scope": "same rows used for api_equivalent_usd",
                                }},
-            "credits_consumed": {"usd": round(credits, 6) if profile_configured and credits else None,
+            "credits_consumed": {"usd": round(credits, 6) if evidence_configured and credits else None,
                                  "basis": "inferred" if credits else "none",
-                                 "source": "profile membership assumption, not provider-confirmed deduction"},
-            "incremental_cash": {"usd": final_incremental if profile_configured else None,
+                                 "source": "membership arrangement assumption, not provider-confirmed deduction"},
+            "incremental_cash": {"usd": final_incremental if evidence_configured else None,
                                  # Unknown-kind rows contribute a forced zero, so any
                                  # subtotal alongside them is only a lower bound.
                                  "basis": ("unknown" if unknown_seen else
                                            ("inferred" if final_incremental else "none")),
-                                 "source": "profile allowance/overage assumption, not provider-confirmed"},
+                                 "source": "membership arrangement assumption, not provider-confirmed"},
             "subscription_fee": {"usd": round(sum(fees.values()), 6) if fees else None,
                                  "basis": "profile" if fees else "none",
                                  "source": "user-declared membership"},
