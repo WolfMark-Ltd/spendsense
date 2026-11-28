@@ -79,8 +79,10 @@ class MembershipBillingSummaryContract(unittest.TestCase):
         }
         seen = {}
 
-        def report(*, days):
+        def report(*, days, route_arrangements=None, route_kinds=None):
             seen["days"] = days
+            seen["arrangements"] = route_arrangements
+            seen["kinds"] = route_kinds
             return {"window": {"days": days}, "billing": {
                 "subscription_fees_usd": 999.0,
                 "fees_by_profile": {"old-subscription": 999.0},
@@ -91,12 +93,18 @@ class MembershipBillingSummaryContract(unittest.TestCase):
         with mock.patch.object(api.billing, "load_profiles",
                                return_value={"profiles": profile_rows, "loaded": True}), \
              mock.patch.object(api, "build_analytics_report", side_effect=report), \
+             mock.patch.object(api.members, "route_arrangements_payload",
+                               return_value={"codex": "included"}), \
+             mock.patch.object(api.members, "route_kinds_payload",
+                               return_value={"codex": "subscription_included"}), \
              mock.patch.object(api.members, "fee_summary_payload", return_value=membership_fees):
             response = self.client.get("/api/plugins/spend-sense/billing/summary")
 
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
         self.assertEqual(seen["days"], 32)
+        self.assertEqual(seen["arrangements"], {"codex": "included"})
+        self.assertEqual(seen["kinds"], {"codex": "subscription_included"})
         self.assertEqual(body["billing"]["subscription_fees_usd"], 30.0)
         self.assertEqual(body["billing"]["fees_by_profile"], {})
         self.assertEqual(body["billing"]["membership_fees"], membership_fees)
