@@ -807,7 +807,7 @@ test('every usage panel string exists in English and Chinese', () => {
     'usageGranDay', 'usageGranHour',
     'usageBaselineUnavailable', 'usageBaselineLoading', 'usageBaselineEstimateNote', 'usageBaselineTotals',
     'usageBaselineEmpty', 'usageLoadTitle', 'usageLoadStale', 'usageLoadFallback', 'usageRetryTip',
-    'usageLoading', 'usageStatApiEquiv', 'usageKpiMoney', 'usageKpiActivity', 'usageStatApiExtra', 'usageStatSavings', 'usageStatSavingsHint',
+    'usageLoading', 'usageStatApiEquiv', 'usageStatApiInfo', 'usageKpiMoney', 'usageKpiActivity', 'usageStatApiExtra', 'usageStatSavings', 'usageStatSavingsHint',
     'usageStatSavingsExtra', 'usageStatTokens', 'usageStatCalls', 'usageStatTokensExtra',
     'usageStatCoverage', 'usageStatCoverageHint', 'usageInsightsAria', 'usageBillingTitle',
     'usageBillingLabel', 'usageBillingComplete', 'usageBillingPartial', 'usageBillingNote', 'usageWindowDash',
@@ -819,6 +819,8 @@ test('every usage panel string exists in English and Chinese', () => {
     assert.ok(zh[key] !== undefined && zh[key] !== key, `zh has ${key}`)
     assert.equal(typeof zh[key], typeof en[key], `${key} has the same shape`)
   }
+  assert.match(en.usageStatApiInfo, /API-rate value of all recorded usage.*including usage covered by a membership/i)
+  assert.match(zh.usageStatApiInfo, /全部已记录用量.*包括会员覆盖的用量/)
   assert.equal(en.usageDonutAction(true, 'Input', '1K', '50%'), 'Inspect Input: 1K, 50%')
   assert.equal(en.usageTrendPoint('t', '$1', 0), 't: $1')
   assert.equal(en.usageRankFooter(8, 'weighted rate'),
