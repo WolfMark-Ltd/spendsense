@@ -457,7 +457,7 @@ class DigestReviewFixesTests(DigestCase):
         result = self.report()
         spending = self.section(result, "spending")
         by_label = {line["label"]: line["value"] for line in spending["lines"]}
-        self.assertEqual(by_label["Metered usage value (all cost rules)"], "$0.00")
+        self.assertEqual(by_label["API expenditure"], "$0.00")
         self.assertEqual(by_label["Extra cash (incremental) spending"], "$0.00")
         self.assertEqual(by_label["Credits consumed"], "$0.00")
         self.assertEqual(by_label["Provider-reported charges"], "—")
@@ -510,7 +510,7 @@ class DigestReviewFixesTests(DigestCase):
         result = self.report()
         spending = self.section(result, "spending")
         by_label = {line["label"]: line["value"] for line in spending["lines"]}
-        self.assertEqual(by_label["Metered usage value (all cost rules)"], "≥$2.00")
+        self.assertEqual(by_label["API expenditure"], "≥$2.00")
         # One call has no price at all: extra cash is unknown, never $0.00.
         self.assertEqual(by_label["Extra cash (incremental) spending"], "—")
         self.assertEqual(by_label["Unclassified calls"], "1")
@@ -538,7 +538,7 @@ class DigestReviewFixesTests(DigestCase):
         self.assertIn("10 call(s) are unclassified", notes)
         self.assertEqual(
             next(line["value"] for line in section["lines"]
-                 if line["label"] == "Metered usage value (all cost rules)"), "≥$2.00")
+                 if line["label"] == "API expenditure"), "≥$2.00")
         self.assertEqual(
             next(line["value"] for line in section["lines"]
                  if line["label"] == "Provider-reported charges"), "—")
@@ -594,7 +594,7 @@ class DigestReviewFixesTests(DigestCase):
         section = D._spending_section(D.STRINGS["en"], "Last 7 days", billing, True, 1)
         by_label = {line["label"]: line["value"] for line in section["lines"]}
         self.assertEqual(by_label["Provider-reported charges"], "$3.25")
-        self.assertEqual(by_label["Metered usage value (all cost rules)"], "$2.00")
+        self.assertEqual(by_label["API expenditure"], "$2.00")
         self.assertEqual(by_label["Extra cash (incremental) spending"], "$2.00")
         self.assertEqual(by_label["Credits consumed"], "$1.00")
 
@@ -706,7 +706,7 @@ class DigestReviewFixesTests(DigestCase):
         self.assertEqual(by_label["Extra cash (incremental) spending"], "—")
         self.assertTrue(any("matching cost rule" in note for note in spending["notes"]))
         # Metered value is unaffected: the catalogue priced the call.
-        self.assertEqual(by_label["Metered usage value (all cost rules)"], "$2.00")
+        self.assertEqual(by_label["API expenditure"], "$2.00")
 
     def test_unknown_cash_basis_marks_a_positive_subtotal_a_lower_bound(self):
         billing = {"metered_usd": 5.0, "excluded_out_of_cycle": 0,
@@ -1205,7 +1205,7 @@ class Wp21ReportsClarityTests(DigestCase):
         result = self.report()
         spending = self.section(result, "spending")
         by_label = {line["label"]: line["value"] for line in spending["lines"]}
-        self.assertEqual(by_label["Metered usage value (all cost rules)"],
+        self.assertEqual(by_label["API expenditure"],
                          "$4.00")
         self.assertNotIn("Metered (allowance) spending", result["markdown"])
 
@@ -1231,7 +1231,7 @@ class Wp21ReportsClarityTests(DigestCase):
         result = self.report()
         spending = self.section(result, "spending")
         by_label = {line["label"]: line["value"] for line in spending["lines"]}
-        self.assertEqual(by_label["Metered usage value (all cost rules)"],
+        self.assertEqual(by_label["API expenditure"],
                          "$6.00")
 
     def test_membership_value_comes_from_subscription_attribution(self):
@@ -1267,7 +1267,7 @@ class Wp21ReportsClarityTests(DigestCase):
         spending = self.section(result, "spending")
         metered = {line["label"]: line["value"]
                    for line in spending["lines"]}
-        self.assertEqual(metered["Metered usage value (all cost rules)"],
+        self.assertEqual(metered["API expenditure"],
                          "$2.00")
 
     def test_membership_labels_in_chinese(self):
@@ -1279,14 +1279,14 @@ class Wp21ReportsClarityTests(DigestCase):
         spending = self.section(result, "spending")
         metered = {line["label"]: line["value"]
                    for line in spending["lines"]}
-        self.assertIn("计量用量价值（全部费用规则）", metered)
+        self.assertIn("API 支出", metered)
 
-    def test_legend_names_the_revised_metered_label(self):
+    def test_legend_names_the_api_expenditure_label(self):
         self.priced_fixture()
         result = self.report()
         summary = self.section(result, "report_coverage")
         notes = " ".join(summary["notes"])
-        self.assertIn("metered usage value", notes)
+        self.assertIn("API expenditure", notes)
         self.assertNotIn("allowance) spending", result["markdown"])
 
     # -- F43: each caveat is stated once -------------------------------------

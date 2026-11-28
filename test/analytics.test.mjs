@@ -1062,18 +1062,20 @@ test('known gap reasons translate in both languages and unknown ids pass through
   'Economics excluded 4 calls: future_reason.')
 })
 
-test('the Usage KPI publishes the expenditure figure only on an exact basis', () => {
-  // Rule 62/skill 21: the primary cost figure needs complete coverage.
-  // Partial coverage keeps the complete list valuation as the primary figure.
-  const partial = { list_usd: 1.5, api_expenditure_usd: 0.9, api_expenditure_basis: 'partial' }
-  const exact = { list_usd: 1.5, api_expenditure_usd: 0.9, api_expenditure_basis: 'exact' }
-  const none = { list_usd: 1.5 }
-  assert.deepEqual(T.analyticsUsageCost(partial), { usd: 1.5, basis: 'list', high: null })
-  assert.deepEqual(T.analyticsUsageCost(none), { usd: 1.5, basis: 'list', high: null })
-  assert.equal(T.analyticsUsageCost(exact).usd, 0.9)
-  assert.equal(T.analyticsUsageCost(exact).basis, 'expenditure')
-  // A retention-range estimate keeps its known bounds.
-  const ranged = { list_usd: 1.5, api_expenditure_usd: 0.9, api_expenditure_usd_high: 1.2,
-    api_expenditure_basis: 'exact' }
-  assert.equal(T.analyticsUsageCost(ranged).high, 1.2)
+test('the Usage KPI reports the API-equivalent value, never a membership-zero expenditure', () => {
+ // Owner terminology: API Expenditure names actual spend and lives on the
+ // Overview; Usage reports API-equivalent value — true expenditure plus the
+ // value of usage a membership covered. A session on a paid membership must
+ // still show what its tokens were worth, not $0.00.
+ T.$analytics.set({})
+ globalThis.analyticsLanguage='en'
+ const data={...fixture,totals:{...fixture.totals,list_usd:12.5,unpriced_tokens:0,unpriced_calls:0,
+  api_expenditure_usd:0,api_expenditure_basis:'exact',
+  economics:{...fixture.totals.economics,api_equivalent_basis:'exact'}}}
+ const usage=page(data)
+ const usageAmount=nodes(usage,node=>node.type==='div'&&String(node.props.className||'').split(/\s+/).includes('wm-kpi-figure'))[0]
+ assert.equal(text(usageAmount),'$12.50','the equivalent value renders, not the zero expenditure')
+ const summary=nodes(usage,n=>n.type==='div'&&String(n.props.className||'').split(/\s+/).includes('wm-usage-summary'))[0]
+ assert.match(text(summary),/API-equivalent/)
+ assert.doesNotMatch(text(summary),/API expenditure/)
 })

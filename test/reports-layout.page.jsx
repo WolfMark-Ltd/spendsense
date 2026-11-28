@@ -54,9 +54,9 @@ const report = {
       window: period, kind: 'lines',
       lines: [{ label: locale === 'zh' ? 'API 等值' : 'API-equivalent value', value: '≥$143.61' }],
       notes: [] },
-    { id: 'spending', heading: locale === 'zh' ? '计量与现金支出' : 'Metered and cash spending',
+    { id: 'spending', heading: locale === 'zh' ? 'API 支出与现金' : 'API expenditure and cash',
       window: locale === 'zh' ? '当前计费周期' : 'Current billing cycles', kind: 'lines', lines: [
-        { label: locale === 'zh' ? '计量用量价值（全部费用规则）' : 'Metered usage value (all cost rules)', value: '—' },
+        { label: locale === 'zh' ? 'API 支出' : 'API expenditure', value: '—' },
       ], notes: [locale === 'zh' ? '部分调用缺少计费分类证据。' : 'Some calls lack billing classification evidence.'] },
     { id: 'allowances', heading: locale === 'zh' ? '当前额度状态' : 'Current allowance status',
       window: locale === 'zh' ? '当前额度周期（截至 2026-11-11）' : 'Current allowance cycle, as of 2026-11-11',

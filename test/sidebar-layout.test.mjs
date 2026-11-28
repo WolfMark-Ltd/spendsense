@@ -117,6 +117,10 @@ body[data-single]{padding:0;background:var(--ui-fill-primary)}body[data-single] 
           `${id} gives the cache-read benefit the same accent colour as API expenditure`)
         assert.ok(layout.savedValueFontSize >= 24,
           `${id} keeps the cache-read benefit at headline size (${layout.savedValueFontSize}px)`)
+        assert.equal(layout.costLabel, locale === 'en' ? 'API equivalent' : 'API 等值',
+          `${id} labels the session figure as the API-equivalent value`)
+        assert.equal(layout.costValue, '$1.23',
+          `${id} reports the API-equivalent value even when true expenditure is an exact zero`)
         assert.equal(layout.horizontalOverflow, 0, `${id} has no horizontal pane overflow`)
         assert.equal(layout.openSpendSense, locale === 'en' ? 'Open SpendSense' : '打开 SpendSense',
           `${id} retains the existing navigation action`)

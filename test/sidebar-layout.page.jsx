@@ -31,6 +31,11 @@ plugin.register({
       const readCalls = state === 'partial' ? 21 : 26
       const valuation = {
         api_equivalent_usd: 1.23, api_equivalent_basis: 'exact',
+        // A paid membership covers this session's routes, so true expenditure
+        // is an exact zero. The sidebar must still report the API-equivalent
+        // value, not that zero.
+        api_expenditure_usd: 0, api_expenditure_basis: 'exact',
+        expenditure_calls: state === 'partial' ? 30 : 26,
         savings_usd: state === 'unavailable' ? null : 5.4,
         savings_usd_high: null, savings_basis: state === 'unavailable' ? 'indeterminate' : 'exact',
         coverage: state === 'partial' ? 0.8 : 1,
@@ -213,6 +218,7 @@ setTimeout(async () => {
     const savedLabel = savedRow?.querySelector('.wm-metric-label')
     const savedValue = savedRow?.querySelector('.wm-metric-value')
     const costFigure = node.querySelector('.wm-kpi-figure')
+    const costLabel = node.querySelector('.wm-kpi-source span')
     const savedNote = node.querySelector('.wm-gauge-stats .wm-gauge-note')
     const gaugeCard = savedRow?.closest('.wm-card')
     const labelRect = rect(savedLabel)
@@ -253,6 +259,8 @@ setTimeout(async () => {
       savedValueColor: savedValue ? getComputedStyle(savedValue).color : null,
       costFigureFontSize: costFigure ? parseFloat(getComputedStyle(costFigure).fontSize) : 0,
       costFigureColor: costFigure ? getComputedStyle(costFigure).color : null,
+      costValue: costFigure?.textContent || '',
+      costLabel: costLabel?.textContent || '',
       savedNote: savedNote?.textContent || '',
       labelOverflow: savedLabel ? Math.max(0, savedLabel.scrollWidth - savedLabel.clientWidth) : -1,
       valueOverflow: savedValue ? Math.max(0, savedValue.scrollWidth - savedValue.clientWidth) : -1,

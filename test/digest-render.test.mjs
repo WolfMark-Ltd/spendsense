@@ -228,8 +228,8 @@ test('the preview renders sections, tables and methodology disclosure', async ()
 test('value, spending and coverage sections keep their accent rails when host warning/error tokens are missing', async () => {
   const report = digestFixture()
   report.sections.push(
-    { id: 'spending', heading: 'Metered and cash spending', window: report.period.label, kind: 'lines',
-      lines: [{ label: 'Metered usage value (all cost rules)', value: '≥$5.38' }], notes: [] },
+    { id: 'spending', heading: 'API expenditure and cash', window: report.period.label, kind: 'lines',
+      lines: [{ label: 'API expenditure', value: '≥$5.38' }], notes: [] },
     { id: 'coverage', heading: 'Attribution and reconciliation', window: report.period.label, kind: 'lines',
       lines: [{ label: 'Attributed tokens', value: '518.85M' }], notes: [] },
   )
@@ -240,7 +240,7 @@ test('value, spending and coverage sections keep their accent rails when host wa
   await React.act(async () => {
     root.render(React.createElement(T.DigestPreview, { report }))
   })
-  for (const [id, heading] of [['value', 'Usage value'], ['spending', 'Metered and cash spending'],
+  for (const [id, heading] of [['value', 'Usage value'], ['spending', 'API expenditure and cash'],
       ['coverage', 'Attribution and reconciliation']]) {
     const section = container.querySelector(`.wm-digest-section[data-section="${id}"]`)
     assert.ok(section, `${id} renders as an accent-railed section`)
