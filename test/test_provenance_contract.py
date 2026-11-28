@@ -813,6 +813,29 @@ class PricingMissReasonTests(unittest.TestCase):
             self.assertEqual(aggregate._miss_reason(self.empty, "mystery", "m"),
                              "provider_not_in_catalogue")
 
+    def test_a_supported_provider_with_an_empty_snapshot_is_still_covered(self):
+        # A failed or temporarily empty fetch is not proof of absence: a
+        # supported provider keeps its coverage and the miss stays model-level.
+        with mock.patch.object(provider_native, "_native_rates", return_value={}), \
+                mock.patch.object(provider_native, "_support_status", return_value=True):
+            self.assertTrue(provider_native.covers_provider("nous"))
+            self.assertEqual(aggregate._miss_reason(self.empty, "nous", "m"),
+                             "model_not_in_catalogue")
+
+    def test_a_definitively_unsupported_provider_is_not_covered(self):
+        with mock.patch.object(provider_native, "_native_rates", return_value={}), \
+                mock.patch.object(provider_native, "_support_status", return_value=False):
+            self.assertFalse(provider_native.covers_provider("mystery"))
+            self.assertEqual(aggregate._miss_reason(self.empty, "mystery", "m"),
+                             "provider_not_in_catalogue")
+
+    def test_an_unknown_support_verdict_never_asserts_absence(self):
+        with mock.patch.object(provider_native, "_native_rates", return_value={}), \
+                mock.patch.object(provider_native, "_support_status", return_value=None):
+            self.assertTrue(provider_native.covers_provider("nous"))
+            self.assertEqual(aggregate._miss_reason(self.empty, "nous", "m"),
+                             "model_not_in_catalogue")
+
     def test_a_listed_provider_miss_is_always_model_level(self):
         book = Catalogue({"test": {"plain": Rate(2, 4, .5, 3)}}, "fixture", "test", "", "1")
         self.assertEqual(aggregate._miss_reason(book, "test", "unknown-model"),
