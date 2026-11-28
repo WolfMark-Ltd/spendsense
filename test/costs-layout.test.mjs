@@ -14,7 +14,7 @@ const CHROME = [
 ].find(existsSync)
 
 const LAYOUT_STRINGS = {
-  en: { charges: /Not recorded/, gbpFee: /GBP 20\.00\/mo/, usdFee: /USD 0\.00\/mo/,
+  en: { charges: /\$1\.23/, expenditure: /API expenditure/, gbpFee: /GBP 20\.00\/mo/, usdFee: /USD 0\.00\/mo/,
     partial: /fee unknown/, cachePartial: /Partial/,
     scope: /timestamped backend calls.*unclassified calls are not assumed to be main.*unknown cache evidence stay out of priced subtotals.*not a provider charge or subscription saving/,
     limit: /1 limit/,
@@ -26,7 +26,7 @@ const LAYOUT_STRINGS = {
     fixHint: /Only problems you can resolve appear here/,
     history: /Continue recording before comparing/,
     unavailable: /A cache rate is unavailable/ },
-  zh: { charges: /未记录/, gbpFee: /GBP 20\.00\/月/, usdFee: /USD 0\.00\/月/,
+  zh: { charges: /\$1\.23/, expenditure: /API 支出/, gbpFee: /GBP 20\.00\/月/, usdFee: /USD 0\.00\/月/,
     partial: /项费用未知/, cachePartial: /部分/,
     scope: /所选报告窗口内带时间戳的后端调用.*未分类调用不会被假设为主调用.*未知缓存证据不计入已定价小计.*不是供应商费用或订阅节省/,
     limit: /1 项限额/,
@@ -82,7 +82,8 @@ const name=new URLSearchParams(location.search).get('case');if(name){document.bo
         assert.deepEqual(layout.overflow, [], `${id} has no overflowing cards or sections`)
         assert.match(layout.api, /\$0\.00/, `${id} preserves zero API-equivalent value`)
         assert.match(layout.provider, /\$0\.00/, `${id} preserves zero provider-reported value`)
-        assert.match(layout.charges, expected.charges, `${id} distinguishes missing charge evidence`)
+        assert.match(layout.charges, expected.charges, `${id} shows the estimated API expenditure`)
+        assert.match(layout.text, expected.expenditure, `${id} names the expenditure card`)
         assert.doesNotMatch(layout.charges, /\$0\.00/, `${id} never displays missing charges as zero`)
         assert.match(layout.fees, expected.gbpFee, `${id} shows GBP fee and its period`)
         assert.match(layout.fees, expected.usdFee, `${id} shows zero USD fee`)

@@ -456,8 +456,12 @@ test('Costs distinguishes reported use, API-equivalent zero, missing charges, mi
   assert.match(container.querySelector('[data-cost-kind="api"]').textContent, /Fully priced/,
     'a zero amount remains a known value when all API-equivalent usage is priced')
   assert.equal(container.querySelector('[data-cost-kind="reported"] .wm-cost-card-value').textContent, '$0.00')
-  assert.equal(container.querySelector('[data-cost-kind="charges"] .wm-cost-card-value').textContent, 'Not recorded')
-  assert.doesNotMatch(container.querySelector('[data-cost-kind="charges"]').textContent, /\$0\.00/)
+  // The expenditure card states its own empty state: no call carried an
+  // expenditure figure, so there is no estimate — and never a zero.
+  const expenditure = container.querySelector('[data-cost-kind="charges"]')
+  assert.match(expenditure.textContent, /API expenditure/)
+  assert.equal(expenditure.querySelector('.wm-cost-card-value').textContent, '—')
+  assert.doesNotMatch(expenditure.textContent, /\$0\.00/)
   const cache = container.querySelector('[data-cost-kind="cache"]')
   assert.equal(cache.querySelector('.wm-cost-card-value').textContent, '$0.00')
   assert.equal(cache.querySelector('.wm-cost-card-status'), null,
@@ -562,12 +566,36 @@ test('Costs states the actual evidence window days in the scope line, in both la
   }
 })
 
+test('Costs shows the estimated API expenditure beside the API-equivalent value', async () => {
+  const { container } = await renderCostsSummary({
+    billing: { metered_calls: 10, metered_usd: 0.42, evidence: {
+      provider_reported: { usd: null, basis: 'none', source: 'No provider-reported charge recorded' },
+      api_equivalent: { usd: 1.25, basis: 'estimated', source: 'Published catalogue',
+        pricing_coverage: { priced_tokens: 100, unpriced_tokens: 0, priced_calls: 10, unpriced_calls: 0 } },
+    } },
+    totals: { calls: 12, tokens: 200, economics: { savings_usd: 0.5, savings_basis: 'exact',
+      uncached_usd: 2, cached_usd: 1.5, coverage: 1, covered_tokens: 100, covered_calls: 12, excluded_calls: 0 } },
+    accounts: [],
+  })
+  const expenditure = container.querySelector('[data-cost-kind="charges"]')
+  assert.match(expenditure.textContent, /API expenditure/)
+  assert.equal(expenditure.querySelector('.wm-cost-card-value').textContent, '$0.420')
+  assert.match(expenditure.textContent, /Estimated actual spend/,
+    'the card names the estimate rather than implying a charge')
+  assert.equal(expenditure.querySelector('.wm-cost-card-status').textContent, 'Partial',
+    'two calls carry no expenditure figure, so the total is a partial population')
+  assert.equal(container.querySelector('[data-cost-kind="api"] .wm-cost-card-value').textContent, '$1.25',
+    'the API-equivalent value and the expenditure are separate cards')
+  assert.equal(container.querySelector('[data-cost-kind="reported"] .wm-cost-card-value').textContent, 'Not recorded',
+    'confirmed provider charges keep their own evidence card')
+})
+
 test('Costs states population and valuation scope once globally instead of repeating Partial pills on evidence cards', async () => {
-  for (const [language, scope, neverZero, partialPill, pricedNote, notRecorded, savedTag] of [
+  for (const [language, scope, neverZero, partialPill, pricedNote, savedTag] of [
     ['en', 'timestamped backend calls', 'not a provider charge or subscription saving', 'Partial',
-      'Priced subtotal', 'Not recorded', 'Saved'],
+      'Priced subtotal', 'Saved'],
     ['zh', '所选报告窗口内带时间戳的后端调用', '不是供应商费用或订阅节省', '部分',
-      '已定价小计', '未记录', '已保存'],
+      '已定价小计', '已保存'],
   ]) {
     const { container } = await renderCostsSummary({
       billing: { evidence: {
@@ -595,10 +623,10 @@ test('Costs states population and valuation scope once globally instead of repea
     assert.equal(container.querySelector('[data-cost-kind="api"] .wm-cost-card-value').textContent, '$1.25')
     assert.match(container.querySelector('[data-cost-kind="api"]').textContent, new RegExp(pricedNote))
     assert.equal(container.querySelector('[data-cost-kind="cache"] .wm-cost-card-value').textContent, '$0.500')
-    assert.equal(container.querySelector('[data-cost-kind="charges"] .wm-cost-card-value').textContent, notRecorded,
-      `${language}: missing charges keep a minimal honest empty state`)
+    assert.equal(container.querySelector('[data-cost-kind="charges"] .wm-cost-card-value').textContent, '—',
+      `${language}: a window with no priced spend keeps a minimal honest empty state`)
     assert.equal(container.querySelector('[data-cost-kind="charges"] .wm-cost-card-status'), null,
-      `${language}: rule 62 keeps the routine badge off the charges card`)
+      `${language}: rule 62 keeps the routine badge off the expenditure card`)
     assert.match(container.querySelector('[data-cost-kind="fees"]').textContent, new RegExp(savedTag))
   }
 })

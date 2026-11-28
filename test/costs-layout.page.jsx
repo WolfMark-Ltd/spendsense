@@ -32,7 +32,7 @@ const accounts = [
 const billingSummary = {
   ok: true,
   window: { days: 30 },
-  billing: { evidence: {
+  billing: { metered_calls: 2, metered_usd: 1.23, evidence: {
     provider_reported: { usd: 0, basis: 'provider_history', source: 'Synthetic provider request history' },
     api_equivalent: { usd: 0, basis: 'current_catalogue', source: 'Synthetic current catalogue',
       pricing_coverage: { priced_tokens: 50, unpriced_tokens: 0, priced_calls: 1, unpriced_calls: 0 } },
