@@ -181,7 +181,7 @@ test('budget management renders labelled modes and sends a revision-checked crea
   assert.ok(el.querySelector('form'))
   const draft = T.$budgetDraft.get()
   await React.act(async () => T.$budgetDraft.set({ ...draft, label: 'My cap', amount: '5' }))
-  assert.match(el.textContent, /Actual metered spending/)
+  assert.match(el.textContent, /API expenditure/)
   responder = (path, options) => {
     if (options.method === 'PUT') return { ok: true }
     return payload
@@ -221,7 +221,7 @@ test('both languages cover all guardrail states and render refusal explanations'
     level: 'unavailable', complete: false, spend: null, cycle: {}, coverage: { calls: 3, measured_calls: 0 },
     forecast: { available: false, reason: 'metered_unavailable' } }] }
   const el = await mount(T.BudgetPanel, { forecasts: true })
-  assert.match(el.textContent, /实际计量支出/)
+  assert.match(el.textContent, /API 支出/)
   assert.match(el.textContent, /逐次账单费用/)
   assert.doesNotMatch(el.textContent, /budget[A-Z_]/)
 })

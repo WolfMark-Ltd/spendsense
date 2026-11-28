@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spend-sense'
-const PLUGIN_VERSION = '0.6.46'
+const PLUGIN_VERSION = '0.6.47'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 4
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -2666,18 +2666,13 @@ function useLive() {
     const savings = summaryState.available ? summaryState : null
     const apiValue = finiteValue(valuation.api_equivalent_usd)
     const apiValueHigh = finiteValue(valuation.api_equivalent_usd_high)
-    // Shared billing-aware expenditure: composed per call (reported debit >
-    // applicable effective rates > applicable catalogue rate), so the
-    // session's money figure keeps each call's own basis. The list
-    // API-equivalent stays the comparative valuation.
-    const usageCostUsd = (finiteValue(valuation.api_expenditure_usd) != null
-      && valuation.api_expenditure_basis === 'exact')
-      ? finiteValue(valuation.api_expenditure_usd) : null
-    // The expenditure figure carries its known bounds when any call priced
-    // at a retention range; the session cost keeps the same low–high pair
-    // the Usage KPI shows.
-    const usageCostHigh = usageCostUsd != null
-      ? finiteValue(valuation.api_expenditure_usd_high) : null
+    // The session surface reports the API-equivalent value, never the
+    // membership-aware expenditure: a session running on a paid membership
+    // would otherwise headline a spend of zero beside a large token count.
+    // True spend belongs to the Overview card, which owns the expenditure
+    // question; the sidebar and Usage answer "what was this worth at API
+    // rates". The figure keeps the same list basis and bounds as the card.
+
     // A focused historical session has no live usage stream, so identity and
     // rates must come from the conversation's own ledger record; without this
     // the pane presents the host's selected (default) model as if it had
@@ -2745,10 +2740,6 @@ function useLive() {
       population: 'all',
       evidence: summaryState.evidence,
       apiEquivalent: true,
-      usageCostUsd,
-      usageCostUsdHigh: usageCostHigh != null && usageCostHigh >= (usageCostUsd || 0)
-        ? usageCostHigh : null,
-      usageCostBasis: usageCostUsd != null ? 'provider_effective' : null,
       cacheHitRateBasis: allCallsRate != null ? 'all_calls'
         : valuation.cache_hit_rate_basis || null
     }
@@ -2966,28 +2957,6 @@ function tokenRows(t, b, hasContext, u) {
   return rows.filter(Boolean)
 }
 
-/** The applicable API usage cost for a totals population: the shared
- *  billing-aware expenditure figure, composed per call (reported debit >
- *  applicable effective rates > applicable catalogue rate; subscription-
- *  included usage contributes a measured zero). Because each call keeps its
- *  own basis, adding another provider never changes the pricing basis of
- *  calls already recorded. Falls back to the list valuation only when no
- *  expenditure data exists at all (older payloads). */
-function analyticsUsageCost(totals = {}) {
-  // The expenditure figure is published as the primary cost only when its
-  // basis covers the whole recorded population exactly; partial coverage
-  // keeps the complete list valuation as the primary figure (Rule 62: the
-  // applicable figure for the covered population stays available in Usage).
-  if (totals?.api_expenditure_basis === 'exact') {
-    const exp = finiteValue(totals?.api_expenditure_usd)
-    if (exp != null) {
-      const high = finiteValue(totals?.api_expenditure_usd_high)
-      return { usd: exp, basis: 'expenditure', high: high != null && high >= exp ? high : null }
-    }
-  }
-  return { usd: finiteValue(totals?.list_usd), basis: 'list', high: null }
-}
-
 function analyticsListDisplay(totals, plain = false) {
   const amount = finiteValue(totals?.list_usd)
   if (amount == null) return '—'
@@ -3018,22 +2987,12 @@ function analyticsListPartial(totals) {
 }
 
 function desktopTodayText(report, t, filtered = false) {
-  const applicable = analyticsUsageCost(report?.totals)
-  const figure = applicable.basis === 'expenditure' && applicable.usd != null
-    ? (applicable.high != null && applicable.high > applicable.usd
-      ? `${analyticMoney(applicable.usd)}–${analyticMoney(applicable.high)}`
-      : analyticMoney(applicable.usd))
-    : analyticsListDisplay(report?.totals, true)
-  return `${t(filtered ? 'desktopTodayFilteredScope' : 'desktopTodayScope')} ${figure}`
+  // The chrome reports the API-equivalent value, like the session figure
+  // beside it. Actual spend is the Overview's expenditure card.
+  return `${t(filtered ? 'desktopTodayFilteredScope' : 'desktopTodayScope')} ${analyticsListDisplay(report?.totals, true)}`
 }
 
 function desktopTodayAmount(report) {
-  const applicable = analyticsUsageCost(report?.totals)
-  if (applicable.basis === 'expenditure' && applicable.usd != null) {
-    return applicable.high != null && applicable.high > applicable.usd
-      ? `${analyticMoney(applicable.usd)}–${analyticMoney(applicable.high)}`
-      : analyticMoney(applicable.usd)
-  }
   return analyticsListDisplay(report?.totals)
 }
 
@@ -3117,7 +3076,6 @@ function Chip() {
           'aria-label': guard ? budgetTooltip(guard, t) : undefined,
           role: guard ? 'img' : undefined,
           children: guard?.spend != null ? sessionBudgetFigure(guard)
-            : finiteValue(live.usageCostUsd) != null ? `${warn ? '⚠ ' : ''}${fmtUsd(finiteValue(live.usageCostUsd))}${finiteValue(live.usageCostUsdHigh) != null ? `–${fmtUsd(finiteValue(live.usageCostUsdHigh))}` : ''}`
             : live.cost == null ? t('noPrice') : `${warn ? '⚠ ' : ''}${apiEquivalentDisplay(live)}`
         }),
         live.cacheHitPct != null
@@ -3208,9 +3166,6 @@ function snapshotLive(live) {
     costBasis: live.costBasis,
     costPartial: live.costPartial,
     apiEquivalent: live.apiEquivalent,
-    usageCostUsd: live.usageCostUsd,
-    usageCostUsdHigh: live.usageCostUsdHigh,
-    usageCostBasis: live.usageCostBasis,
     cacheHitRateBasis: live.cacheHitRateBasis,
     sinceAt: live.sinceAt
   }
@@ -3468,13 +3423,13 @@ function MeterHeader({ presence, t, view }) {
   ] })
 }
 
-/** Section B: the conversation's API-equivalent cost and supporting metrics. */
+/** Section B: the conversation's API-equivalent value and supporting metrics.
+ *  This surface never reports expenditure: it answers what the recorded usage
+ *  was worth at API rates, including the part a membership covered. */
 function CostKpi({ t, view }) {
   const warn = view.costSource === 'foreign' || view.costSource === 'none'
   const unknownCoverage = coverageUnknown(view.bucket)
   const cacheEvidenceGap = cacheEvidenceIncomplete(view.bucket)
-  const usageCost = finiteValue(view.usageCostUsd)
-  const usageCostHigh = finiteValue(view.usageCostUsdHigh)
   const evidenceNote = view.savedSource === 'backend_summary'
     ? t('sessionEvidenceNote', t('scopeSession'),
       t(`tokenEvidence_${view.evidence?.read || 'unknown'}`),
@@ -3491,11 +3446,7 @@ function CostKpi({ t, view }) {
   ].filter(Boolean)
   // Rule 62: the figure renders bare. Ranges, bounds and the dash carry
   // their own meaning; partial coverage stays in the source info control.
-  // An expenditure range keeps the same low–high pair the Usage KPI shows.
-  const costText = usageCost != null
-    ? (usageCostHigh != null && usageCostHigh > usageCost
-      ? `${fmtUsd(usageCost)}–${fmtUsd(usageCostHigh)}` : fmtUsd(usageCost))
-    : sidebarCostDisplay(view)
+  const costText = sidebarCostDisplay(view)
   // Rule 62: the figure renders bare. Ranges, bounds and the dash carry
   // their own meaning; partial coverage stays in the source info control.
   return jsxs('section', { className: 'wm-card', 'aria-label': t('cost'), children: [
@@ -3504,11 +3455,11 @@ function CostKpi({ t, view }) {
       children: [costText]
     }, 'figure'),
     jsxs('div', { className: 'wm-kpi-source', children: [
-      jsx('span', { children: usageCost != null ? t('apiUsage') : t('apiEquivalent') }, 'label'),
+      jsx('span', { children: t('apiEquivalent') }, 'label'),
       jsx(InfoTip, {
         id: 'cost-source',
         label: t('infoLabel'),
-        text: [usageCost != null ? t('apiUsageInfo') : sourceLabel(t, view.costSource, view.foreignSlug, view.providerUnknown),
+        text: [sourceLabel(t, view.costSource, view.foreignSlug, view.providerUnknown),
           t('costSourceInfo'), evidenceNote,
           view.scopeReason ? t('scopeFallbackNote', view.scopeReason) : null,
           ...completenessNotes].filter(Boolean).join(' · ')
@@ -4728,7 +4679,7 @@ function explorerUnitCosts(row) {
   }
 }
 function analyticsExplorerCsv(rows) {
-  const head = ['model','provider','calls','tokens','api_usd','usd_per_call','usd_per_1m_tokens','cache_hit_rate','priced_tokens','unpriced_tokens','effective_usd','expenditure_usd']
+  const head = ['model','provider','calls','tokens','api_equivalent_usd','usd_per_call','usd_per_1m_tokens','cache_hit_rate','priced_tokens','unpriced_tokens','effective_usd','expenditure_usd']
   // The exported expenditure figure follows the same gate as the display:
   // published only when the row's basis covers the whole population exactly;
   // a partial subtotal or an all-included zero exports empty, never an
@@ -4959,9 +4910,10 @@ function AnalyticsDashboard({data,state,dispatch,query={},scope='',profile='',pr
   const windowScope=data?.window?t('usageWindowDash',String(data.window.since_local || data.window.since || '').slice(0,10),String(data.window.until_local || data.window.until || '').slice(0,10),data.window.timezone || 'UTC'):null
   const subtitle=[t('usageSubtitle',profile || t('usageCurrentProfile')),windowScope].filter(Boolean).join(' · ')
   const apiPartial=totals?analyticsListPartial(totals):false
-  const usageCost=totals?analyticsUsageCost(totals):{usd:null,basis:'list'}
-  const usageCostEffective=usageCost.basis==='expenditure'
-  const apiLabel=jsxs('span',{className:'wm-stat-with-info',children:[usageCostEffective?t('usageStatApiUsage'):t('usageStatApiEquiv'),jsx(InfoTip,{id:'usage-api-equivalent',label:t('infoLabel'),text:[usageCostEffective?t('usageStatApiUsageInfo'):t('usageStatApiInfo'),apiPartial?t('usageCoverageRateBasis'):null].filter(Boolean).join(' '),wide:true})]})
+  // Usage reports the API-equivalent value: true expenditure plus the value
+  // of usage a membership already covered. Actual spend is the Overview's
+  // expenditure card; it is never the figure on this surface.
+  const apiLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('usageStatApiEquiv'),jsx(InfoTip,{id:'usage-api-equivalent',label:t('infoLabel'),text:[t('usageStatApiInfo'),apiPartial?t('usageCoverageRateBasis'):null].filter(Boolean).join(' '),wide:true})]})
   const readBenefitLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('readBenefitLabel'),jsx(InfoTip,{id:'usage-read-benefit',label:t('infoLabel'),text:[t('readBenefitExplanation'),readBenefit.available?t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)):t('readBenefitUnavailable')].filter(Boolean).join(' '),wide:true})]})
   const header=jsxs('header',{className:'wm-topline',children:[jsxs('div',{children:[jsx('h1',{children:t('usageTitle')}),jsx('p',{className:'wm-subtle wm-usage-scope',children:subtitle})]}),
     jsxs('div',{className:'wm-topactions',children:[jsx(AnalyticsButton,{label:t('usageRefreshTip'),disabled:query.isFetching,onClick:refresh,children:query.isFetching?t('usageRefreshing'):t('usageRefresh')}),jsx(AnalyticsButton,{label:t('usageThisDesktopTip'),onClick:()=>$view.set(VIEW_DESKTOP),children:t('usageThisDesktop')})]})]})
@@ -4980,7 +4932,7 @@ function AnalyticsDashboard({data,state,dispatch,query={},scope='',profile='',pr
       query.error?jsxs('div',{id:'wm-usage-load-error',className:'wm-alert',role:'alert',tabIndex:-1,children:[jsx('h2',{children:t('usageLoadTitle')}),jsx('p',{children:t('usageReadFailure')}),jsx('p',{children:data?t('usageLoadStale'):t('usageLoadFallback')}),jsx(AnalyticsButton,{label:t('usageRetryTip'),onClick:refresh})]}):null,
     query.isLoading&&!data?jsx('div',{className:'wm-empty',role:'status',children:t('usageLoading')}):null,
     totals?jsxs('div',{className:'wm-product-summary wm-usage-grid wm-usage-summary',role:'group','aria-label':t('usageSummary'),children:[
-      jsx(AnalyticsKpiCard,{kpi:'usage-api',icon:'estimate',label:apiLabel,figure:usageCostEffective&&usageCost.usd!=null?(usageCost.high!=null?`${analyticMoney(usageCost.usd)}–${analyticMoney(usageCost.high)}`:analyticMoney(usageCost.usd)):analyticsListDisplay(totals, true)}),
+      jsx(AnalyticsKpiCard,{kpi:'usage-api',icon:'estimate',label:apiLabel,figure:analyticsListDisplay(totals, true)}),
       jsx(AnalyticsKpiCard,{kpi:'usage-benefit',id:'wm-usage-read-benefit',icon:'recorded',label:readBenefitLabel,figure:readBenefitDisplay(t,readBenefit,true)}),
       jsx(AnalyticsKpiCard,{kpi:'usage-tokens',icon:'models',label:t('usageStatTokens'),figure:fmtTokens(totals.tokens)}),
       jsx(AnalyticsKpiCard,{kpi:'usage-calls',icon:'calls',label:t('usageStatCalls'),figure:exactTokens(totals.calls)})]}):null,
@@ -15736,8 +15688,8 @@ const I18N = {
   en: {
     budgetViewAll: count => `View all ${count} limits`,
     budgetTitle: 'Budget guardrails', budgetShort: 'Budget', budgetAdd: 'Add limit', budgetManage: 'Manage limits',
-    budgetEstimated: 'Estimated usage value · not billed', budgetActual: 'Actual metered spending',
-    budgetHelp: 'Advisory limits only. Estimated usage value uses catalogue prices, including subscription usage; it is not a bill. Actual limits need timestamped charge evidence. Fees and allowances are never added. Partial amounts are known subtotals (+), not complete spending. Forecasts need at least three active days, full sample pricing and a fully observed cycle.',
+    budgetEstimated: 'Estimated usage value · not billed', budgetActual: 'API expenditure',
+    budgetHelp: 'Advisory limits only. Estimated usage value uses catalogue prices, including subscription usage; it is not a bill. API expenditure limits count only estimated actual spend outside a paid membership and need timestamped charge evidence. Fees and allowances are never added. Partial amounts are known subtotals (+), not complete spending. Forecasts need at least three active days, full sample pricing and a fully observed cycle.',
     budgetSessionHelp: 'Applies to the focused run or recorded conversation, as labelled in the status tooltip. Uses separately recorded catalogue estimates, even when the existing cost mixes gateway figures. Older or unpriced activity stays uncovered; this is never a cash limit.',
     budgetEmpty: 'Choose a monthly spending or estimated usage-value limit, or a session estimate limit.',
     budgetLoading: 'Reading local limits…', budgetFailed: 'Budget data is unavailable. Retry before editing.',
@@ -15752,7 +15704,7 @@ const I18N = {
     budgetDismiss: 'Dismiss for this cycle', budgetSaved: 'Budget settings saved.', budgetConflict: 'Limits changed elsewhere. Reload and reopen the edit before saving.',
     budgetInvalid: 'Check the amount, thresholds, currency, route and timezone.',
     budgetOption_total: 'All usage', budgetOption_provider: 'Provider route', budgetOption_model_route: 'Model × route', budgetOption_session: 'Session / conversation',
-    budgetOption_api_equivalent: 'Estimated usage value (catalogue)', budgetOption_actual_metered: 'Actual metered spending',
+    budgetOption_api_equivalent: 'Estimated usage value (catalogue)', budgetOption_actual_metered: 'API expenditure',
     budgetComplete: 'complete recorded coverage', budgetPartial: 'partial coverage · known subtotal only',
     budgetCoverage: (calls, covered, completeness) => `${covered}/${calls} calls measured · ${completeness}`,
     budgetProjection: (projected, remaining, days, breach) => `Cycle-end projection ${projected} · remaining ${remaining} · runway ${days} days · breach ${breach}`,
@@ -15761,7 +15713,7 @@ const I18N = {
     budgetForecast_disabled: 'Forecast disabled.', budgetForecast_ledger_unavailable: 'Forecast unavailable: no readable timestamped ledger.',
     budgetForecast_currency_unavailable: 'Forecast unavailable: add a dated currency rate in Costs.',
     budgetForecast_insufficient_days: 'Forecast unavailable: at least three active days are needed.',
-    budgetForecast_metered_unavailable: 'Actual spending unavailable: Hermes does not provide per-call billed charges. An estimated usage-value limit is available separately.',
+    budgetForecast_metered_unavailable: 'API expenditure unavailable: Hermes does not provide per-call billed charges. An estimated usage-value limit is available separately.',
     budgetForecast_incomplete_pricing: 'Forecast unavailable: some calls have missing usage or no price. Subtotals do not imply free usage.',
     budgetForecast_incomplete_cycle: 'Forecast unavailable: recording began after this cycle started. The known subtotal is shown.',
     budgetFx: (rate, currency, date, source) => `Converted at ${rate} USD/${currency} · ${date} · ${source}`,
@@ -15829,8 +15781,6 @@ const I18N = {
     scopeFallbackNote: reason => `Session scope unavailable (${reason})`,
     meterUpdating: 'Updating…',
     apiEquivalent: 'API equivalent',
-    apiUsage: 'API expenditure',
-    apiUsageInfo: 'Estimated expenditure at the provider’s applicable rates: reported debits first, otherwise its own billed (effective) rates where published, otherwise the applicable catalogue price.',
     sidebarCostPartial: 'partial estimate',
     sidebarEvidenceDetails: 'Evidence details',
     sidebarPartialCoverage: 'Partial coverage',
@@ -17534,8 +17484,6 @@ const I18N = {
     usageRetryTip: 'Retry analytics',
     usageLoading: 'Reading timestamped calls…',
     usageStatApiEquiv: 'API-equivalent',
-    usageStatApiUsage: 'API expenditure',
-    usageStatApiUsageInfo: 'Estimated expenditure at the provider’s applicable rates: reported debits first, otherwise its own billed (effective) rates where published, otherwise the applicable catalogue price. Subscription-included usage adds no expenditure.',
     usageKpiMoney: 'Cost & coverage',
     usageKpiActivity: 'Volume & cache',
     usageStatApiExtra: 'Priced per-call estimate · not an invoice',
@@ -17545,7 +17493,7 @@ const I18N = {
     usageStatSavingsExtra: coverage => `${coverage} of tokens included`,
     usageStatTokens: 'Tokens',
     usageStatCalls: 'Calls',
-    usageStatApiInfo: 'Backend API-equivalent value for the selected period and filters; not actual charges.',
+    usageStatApiInfo: 'API-rate value of all recorded usage for the selected period and filters, including usage covered by a membership. Not actual charges.',
     usageSummary: 'Usage summary',
     usageStatTokensExtra: (input, output) => `${input} in · ${output} out`,
     usageStatCoverage: 'Pricing coverage',
@@ -17582,8 +17530,8 @@ const I18N = {
   zh: {
     budgetViewAll: count => `查看全部 ${count} 个限额`,
     budgetTitle: '预算护栏', budgetShort: '预算', budgetAdd: '添加限额', budgetManage: '管理限额',
-    budgetEstimated: '估算用量价值 · 非账单', budgetActual: '实际计量支出',
-    budgetHelp: '仅提供建议，不阻止调用。估算用量价值按目录价格计算，包括订阅用量，并非账单。实际支出限额需要带时间戳的费用证据。会员费和额度不会相加。部分金额为已知小计（+），不是完整支出。预测需要至少三个活跃日、样本定价完整且完整观察当前周期。',
+    budgetEstimated: '估算用量价值 · 非账单', budgetActual: 'API 支出',
+    budgetHelp: '仅提供建议，不阻止调用。估算用量价值按目录价格计算，包括订阅用量，并非账单。API 支出限额仅统计未被付费会员覆盖的估计实际支出，需要带时间戳的费用证据。会员费和额度不会相加。部分金额为已知小计（+），不是完整支出。预测需要至少三个活跃日、样本定价完整且完整观察当前周期。',
     budgetSessionHelp: '适用于状态栏提示中标明的当前运行或已记录会话。使用独立记录的目录估算，即使原费用混有网关数据也不影响。旧数据和未定价活动保持未知。这不是现金支出限额。',
     budgetEmpty: '设置月度支出或估算用量价值限额，也可设置会话估算限额。',
     budgetLoading: '正在读取本地限额…', budgetFailed: '预算数据不可用。编辑前请重试。',
@@ -17598,7 +17546,7 @@ const I18N = {
     budgetDismiss: '本周期忽略', budgetSaved: '预算设置已保存。', budgetConflict: '限额已在其他位置更改。请重新加载并打开编辑后保存。',
     budgetInvalid: '请检查金额、阈值、货币、线路和时区。',
     budgetOption_total: '全部用量', budgetOption_provider: '供应商线路', budgetOption_model_route: '模型 × 线路', budgetOption_session: '运行／会话',
-    budgetOption_api_equivalent: '估算用量价值（目录）', budgetOption_actual_metered: '实际计量支出',
+    budgetOption_api_equivalent: '估算用量价值（目录）', budgetOption_actual_metered: 'API 支出',
     budgetComplete: '记录覆盖完整', budgetPartial: '部分覆盖 · 仅已知小计',
     budgetCoverage: (calls, covered, completeness) => `${covered}/${calls} 次调用已计量 · ${completeness}`,
     budgetProjection: (projected, remaining, days, breach) => `周期末预测 ${projected} · 剩余 ${remaining} · 预计可用 ${days} 天 · 达限日期 ${breach}`,
@@ -17607,7 +17555,7 @@ const I18N = {
     budgetForecast_disabled: '预测已禁用。', budgetForecast_ledger_unavailable: '预测不可用：没有可读的带时间戳账本。',
     budgetForecast_currency_unavailable: '预测不可用：请在费用页添加带日期的汇率。',
     budgetForecast_insufficient_days: '预测不可用：至少需要三个活跃日。',
-    budgetForecast_metered_unavailable: '实际支出不可用：Hermes 未提供逐次账单费用。可单独设置估算用量价值限额。',
+    budgetForecast_metered_unavailable: 'API 支出不可用：Hermes 未提供逐次账单费用。可单独设置估算用量价值限额。',
     budgetForecast_incomplete_pricing: '预测不可用：部分调用缺少用量或价格。小计不代表未知用量免费。',
     budgetForecast_incomplete_cycle: '预测不可用：记录在本周期开始后才启动。显示已知小计。',
     budgetFx: (rate, currency, date, source) => `换算汇率 ${rate} USD/${currency} · ${date} · ${source}`,
@@ -17675,8 +17623,6 @@ const I18N = {
     scopeFallbackNote: reason => `会话范围不可用（${reason}）`,
     meterUpdating: '更新中…',
     apiEquivalent: 'API 等值',
-    apiUsage: 'API 支出',
-    apiUsageInfo: '按服务商适用费率估算的支出：优先已记录扣费，其次其自身计费（有效）费率（已发布时），否则为适用目录价。',
     sidebarCostPartial: '部分估算',
     sidebarEvidenceDetails: '证据详情',
     sidebarPartialCoverage: '部分覆盖',
@@ -19374,8 +19320,6 @@ const I18N = {
     usageRetryTip: '重试分析',
     usageLoading: '正在读取带时间戳调用…',
     usageStatApiEquiv: 'API 等值',
-    usageStatApiUsage: 'API 支出',
-    usageStatApiUsageInfo: '按服务商适用费率估算支出：优先已记录扣费，其次其自身计费（有效）费率（已发布时），否则为适用目录价。订阅内含用量不产生额外支出。',
     usageKpiMoney: '成本与覆盖',
     usageKpiActivity: '用量与缓存',
     usageStatApiExtra: '已定价按次估算 · 非账单',
@@ -19385,7 +19329,7 @@ const I18N = {
     usageStatSavingsExtra: coverage => `${coverage} 的令牌已纳入`,
     usageStatTokens: '令牌',
     usageStatCalls: '调用',
-    usageStatApiInfo: '所选周期和筛选条件下的后端 API 等值，不是实际费用。',
+    usageStatApiInfo: '所选周期和筛选条件下全部已记录用量的 API 费率价值，包括会员覆盖的用量；不是实际费用。',
     usageSummary: '用量摘要',
     usageStatTokensExtra: (input, output) => `${input} 输入 · ${output} 输出`,
     usageStatCoverage: '定价覆盖率',
@@ -19526,7 +19470,6 @@ export const __test = {
   Chip, BudgetPanel, BudgetStatusIndicator, budgetLevel, budgetColour, sessionBudgetStatus, usageValueDelta, budgetQuery, budgetWrite, budgetPayload, newBudgetDraft, budgetTooltip, $budgetDraft, $budgetBusy, $budgetNotice, BUDGET_CSS,
   connectionStatusOf, $connectionBusyBy, $connectionLastSuccessBy, $connectionFailuresBy, ConnectionStatus, ConnectionStatusIcon, CONNECTION_STATUS_CSS, LedgerTabs, ProductShell,
   analyticsDistribution, analyticsTrend, analyticsComposition, analyticsSort, analyticsPricing, analyticsInsights, analyticsExplorerCsv, explorerUnitCosts, deltaText, TOKEN_STREAMS, CHART_COLORS, sharePercent, analyticsListPartial,
-  analyticsUsageCost,
   AnalyticsPage, AnalyticsDashboard, AnalyticsCoverageSummary, AnalyticsDistribution, AnalyticsTrendChart, AnalyticsRanking, AnalyticsComposition,
   AnalyticsExplorer, AnalyticsEconomics, AnalyticsBaseline, AnalyticsDelegation, ANALYTICS_CSS, ANALYTICS_COLUMNS, AnalyticsSegments,
   usageFilterChipName, USAGE_FILTER_CHIP_KEYS, usageFilterChipValue, USAGE_FILTER_SCOPE_KEYS,
