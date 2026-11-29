@@ -215,12 +215,23 @@ if (WINDOWS) {
   test('Windows teardown verifies a descendant after the browser leader exits', async () => {
     const scratch = mkdtempSync(join(tmpdir(), 'wm-job-orphan-'))
     const pidFile = join(scratch, 'pids')
+    const descendantSource = `
+      const { renameSync, writeFileSync } = require('node:fs')
+      const [file, leader] = process.argv.slice(1)
+      writeFileSync(file + '.tmp', leader + ',' + process.pid)
+      renameSync(file + '.tmp', file)
+      setInterval(() => {}, 1000)
+    `
     const source = `
       const { spawn } = require('node:child_process')
-      const { writeFileSync } = require('node:fs')
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
-      writeFileSync(process.argv[1], process.pid + ',' + child.pid)
-      process.exit(0)
+      const { existsSync } = require('node:fs')
+      const file = process.argv[1]
+      // Skip Node's parent-owned kill-on-close job. Windows still inherits the
+      // two harness jobs because the spawn does not request job breakaway.
+      const child = spawn(process.execPath, ['-e', ${JSON.stringify(descendantSource)}, file, String(process.pid)],
+        { detached: true, stdio: 'ignore' })
+      child.once('error', error => { console.error(error.message); process.exit(1) })
+      setInterval(() => { if (existsSync(file)) process.exit(0) }, 25)
     `
     const { child, exited } = spawnOwnedChild(source, [pidFile], { group: false })
     const stop = () => stopChromium({ child, exited, group: false })
