@@ -2425,14 +2425,47 @@ function cacheEvidenceIncomplete(bucket) {
     ['unknown', 'partial'].includes(evidence.write)
 }
 
-/** The session's model.options payload (cached; stale data beats none on error). */
-async function getCatalog(sessionId, model) {
-  const q = catalogQuery(sessionId, model)
-  try {
-    return await queryClient.fetchQuery(q)
-  } catch {
-    return queryClient.getQueryData(q.queryKey) ?? null
+const USAGE_CATALOG_REFRESH_MS = 5_000
+let usageCatalogPending = false
+let usageCatalogStartedAt = -Infinity
+
+function usageCatalog(sessionId, model, identity, lifetime) {
+  const automatic = $automaticModelOptions.get()
+  const { queryKey } = catalogQuery(sessionId, model, automatic)
+  const cached = queryClient.getQueryData(queryKey) ?? null
+  if (!automatic) return cached
+
+  const now = Date.now()
+  if (model && !usageCatalogPending && now - usageCatalogStartedAt >= USAGE_CATALOG_REFRESH_MS) {
+    usageCatalogPending = true
+    usageCatalogStartedAt = now
+    // Hermes owns the RPC deadline and pending resolver. Keep one intake refresh
+    // outstanding, with no retry or queue, even if an older host stalls.
+    void (async () => {
+      try {
+        await queryClient.fetchQuery({
+          queryKey, retry: false, staleTime: USAGE_CATALOG_REFRESH_MS,
+          queryFn: async () => {
+            const result = await host.request('model.options', { session_id: sessionId }, USAGE_CATALOG_REFRESH_MS)
+            if (lifetime !== pluginLifetime || !membershipIdentityCurrent(identity)) {
+              throw new Error('Stale usage catalogue request.')
+            }
+            return result
+          }
+        })
+      } catch {
+        // Optional evidence. The committed ledger already carries its basis.
+      } finally {
+        usageCatalogPending = false
+      }
+    })()
   }
+
+  // An automatic reading must be recent and name the recorded model. A stale
+  // route could misattribute spend to a membership after a model selection.
+  const updatedAt = queryClient.getQueryState?.(queryKey)?.dataUpdatedAt
+  return cached?.model && sameModel(cached.model, model)
+    && Number.isFinite(updatedAt) && now - updatedAt < USAGE_CATALOG_REFRESH_MS ? cached : null
 }
 
 /**
@@ -2485,11 +2518,10 @@ function enqueueUsage(sessionId, usage) {
   const storedId = storedIdFor(sessionId)
   const prev = chains.get(sessionId) || Promise.resolve()
   const run = prev
-    .then(async () => {
-      // An ambient SDK request must never settle a reading from another activation.
+    .then(() => {
+      // A queued reading never commits against a different activation.
       if (lifetime !== pluginLifetime || !membershipIdentityCurrent(identity)) return
-      const payload = await getCatalog(sessionId, snapshot.model)
-      if (lifetime !== pluginLifetime || !membershipIdentityCurrent(identity)) return
+      const payload = usageCatalog(sessionId, snapshot.model, identity, lifetime)
       const provider = liveProvider(payload, snapshot.model)
       const led = $ledger.get()
       const next = applyUsage(led, { payload, profile, provider, sessionId, storedId, usage: snapshot })
@@ -19560,7 +19592,7 @@ export const __test = {
   AnalyticsPage, AnalyticsDashboard, AnalyticsCoverageSummary, AnalyticsDistribution, AnalyticsTrendChart, AnalyticsRanking, AnalyticsComposition,
   AnalyticsExplorer, AnalyticsEconomics, AnalyticsBaseline, AnalyticsDelegation, ANALYTICS_CSS, ANALYTICS_COLUMNS, AnalyticsSegments,
   usageFilterChipName, USAGE_FILTER_CHIP_KEYS, usageFilterChipValue, USAGE_FILTER_SCOPE_KEYS,
-  backendQuery, catalogQuery, liveProvider, sameModel, getCatalog, ensureBackendRate, $view, $automaticModelOptions,
+  backendQuery, catalogQuery, liveProvider, sameModel, ensureBackendRate, $view, $automaticModelOptions,
   // Memberships: page, scope, error classification and diagnostics are exported
   // so the real-React harness can drive them without a live Desktop.
   membershipScopeOf, membershipScopeNow, membershipScopeCurrent,

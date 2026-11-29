@@ -16,7 +16,7 @@ const gatewayActivationEpoch = () => globalThis.analyticsEpoch ?? 0
 const host = globalThis.analyticsHost = { state: { profile: atom('default'), gateway: atom('connected'), connectionId: atom('local'), model: atom(''), focusedSessionId: atom(null), focusedStoredSessionId: atom(null), focusedSessionProfile: atom('default'), focusedUsage: atom(null) }, profileRoutes: async () => {
  (globalThis.analyticsRouteCalls ||= []).push('profileRoutes')
  return [{connectionId:'local',profile:'default'}]
-}, request: async (method, params) => globalThis.__catalog ? globalThis.__catalog(method, params) : null }
+}, request: async (method, params, timeout) => globalThis.__catalog ? globalThis.__catalog(method, params, timeout) : null }
 const cn = (...xs) => xs.filter(Boolean).join(' ')
 const jsx = (type, props, key) => ({type, props: props || {}, key}), jsxs = jsx
 const Badge = 'badge', Button = 'button', Codicon = 'icon', SegmentedControl = 'segments', Tip = 'tip'
@@ -25,7 +25,16 @@ const useEffect = () => {}
 const useRef = initial => ({ current: initial })
 const usePluginI18n = () => (key, ...args) => { const entry = I18N[globalThis.analyticsLanguage || 'en'][key]; return typeof entry === 'function' ? entry(...args) : entry ?? key }
 const useQuery = q => { globalThis.analyticsQueries.push(q); return globalThis.analyticsResponse || {isLoading:true} }
-const queryClient = { fetchQuery: async q => q.queryFn(), getQueryData: () => null }
+const queryCache = globalThis.analyticsCatalogueCache = new Map()
+const queryClient = {
+ fetchQuery: async q => {
+   const data = await q.queryFn()
+   queryCache.set(JSON.stringify(q.queryKey), { data, dataUpdatedAt: Date.now() })
+   return data
+ },
+ getQueryState: key => queryCache.get(JSON.stringify(key)),
+ getQueryData: key => queryCache.get(JSON.stringify(key))?.data,
+}
 `
 const body = source.replace(/import \{[^}]*\} from '@hermes\/plugin-sdk'\n/, stub)
  .replace(/import \{[^}]*\} from 'react'\n/, '')
@@ -839,19 +848,22 @@ test('provider follows the active selection instead of a cached session route', 
  assert.notEqual(T.catalogQuery(null).staleTime,0,'the global picker catalog may stay warm')
 })
 
-test('recording a call after a model switch stores the route that served it', async () => {
+test('usage capture prices with a recent catalogue for the switched model', async () => {
  T.$ledger.set(T.emptyLedger())
  T.$automaticModelOptions.set(true)
- const calls=[]
- globalThis.__catalog=(method,params)=>{ calls.push(params); return params.session_id ? {model:'deepseek/deepseek-v4.1-flash',provider:'commandcode',providers:[]} : {providers:[]} }
- await T.enqueueUsage('session-1',{model:'deepseek/deepseek-v4.1-flash',input:1000,output:10,calls:1})
- const summary=T.summarize(T.$ledger.get(),()=>true,null)
- const row=summary.rows.find(r=>r.model==='deepseek/deepseek-v4.1-flash')
- assert.ok(row,'the call is recorded')
- assert.equal(row.provider,'commandcode','the new route, not the earlier openai-codex route')
- assert.ok(calls.length>=1)
- delete globalThis.__catalog
- T.$automaticModelOptions.set(false)
+ const model = 'deepseek/deepseek-v4.1-flash'
+ const query = T.catalogQuery('session-1', model, true)
+ globalThis.analyticsCatalogueCache.set(JSON.stringify(query.queryKey), {
+   data: { model, provider: 'commandcode', providers: [] }, dataUpdatedAt: Date.now()
+ })
+ try {
+   await T.enqueueUsage('session-1', { model, input: 1000, output: 10, calls: 1 })
+   const row = T.summarize(T.$ledger.get(), () => true, null).rows.find(r => r.model === model)
+   assert.equal(row.provider, 'commandcode')
+ } finally {
+   globalThis.analyticsCatalogueCache.clear()
+   T.$automaticModelOptions.set(false)
+ }
 })
 
 test('analytics rejects stale or reactivated gateway requests', async () => {
@@ -871,20 +883,47 @@ test('analytics rejects stale or reactivated gateway requests', async () => {
 
 test('usage queued on a previous activation cannot settle on the new gateway', async () => {
  T.$ledger.set(T.emptyLedger())
- T.$automaticModelOptions.set(true)
- let resolve
- globalThis.__catalog = () => new Promise(r => { resolve = r })
- const pending = T.enqueueUsage('synthetic-session',{model:'model',input:100,output:10,calls:1})
- await Promise.resolve()
- globalThis.analyticsHost.state.connectionId.set('other')
- resolve({model:'model',provider:'provider',providers:[]})
- await pending
- assert.deepEqual(T.$ledger.get(),T.emptyLedger())
- globalThis.analyticsHost.state.connectionId.set('local')
- T.$automaticModelOptions.set(false)
- delete globalThis.__catalog
+ const h = globalThis.analyticsHost
+ const pending = T.enqueueUsage('synthetic-session', { model: 'model', input: 100, output: 10, calls: 1 })
+ h.state.connectionId.set('other')
+ try {
+   await pending
+   assert.deepEqual(T.$ledger.get(), T.emptyLedger())
+ } finally {
+   h.state.connectionId.set('local')
+ }
 })
 
+test('a stalled catalogue never queues usage or starts repeated intake requests', async () => {
+ T.$ledger.set(T.emptyLedger())
+ T.$automaticModelOptions.set(true)
+ let resolve
+ const requests = []
+ const now = Date.now
+ Date.now = () => now() + 60_000
+ globalThis.__catalog = (method, params, timeout) => {
+   requests.push({ method, params, timeout })
+   return new Promise(r => { resolve = r })
+ }
+ try {
+   const tick = (input, calls) => T.enqueueUsage('stalled-session', { model: 'model', input, output: 10, calls })
+   await tick(100, 1)
+   await tick(100, 1)
+   await tick(250, 2)
+   const row = T.summarize(T.$ledger.get(), () => true, null).rows[0]
+   assert.equal(row.input, 250)
+   assert.equal(row.calls, 2)
+   assert.equal(row.provider, '')
+   assert.deepEqual(requests, [{ method: 'model.options', params: { session_id: 'stalled-session' }, timeout: 5000 }])
+ } finally {
+   resolve?.({ model: 'model', provider: 'test', providers: [] })
+   await new Promise(r => setImmediate(r))
+   Date.now = now
+   globalThis.analyticsCatalogueCache.clear()
+   delete globalThis.__catalog
+   T.$automaticModelOptions.set(false)
+ }
+})
 
 test('a backend price cannot cross gateway activations', async () => {
  const h = globalThis.analyticsHost
