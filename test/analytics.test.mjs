@@ -948,6 +948,17 @@ test('editing a rule preserves nested rates and unrelated model allowances', () 
  assert.equal(result.currency,'USD')
 })
 
+test('saving without a billing day keeps a stored day-less cycle', () => {
+ const original = { id:'route', provider:'example', kind:'custom', billing_cycle:{timezone:'UTC'} }
+ const draft = T.profileDraft(original,'scope')
+ assert.equal(draft.cycle_day, '')
+ assert.deepEqual(T.profileDraftErrors(draft), [])
+ const result = T.profilePayload(draft)
+ assert.deepEqual(result.billing_cycle, {timezone:'UTC'})
+ const bare = T.profilePayload(T.profileDraft({id:'route',provider:'example',kind:'custom'},'scope'))
+ assert.equal(bare.billing_cycle, undefined)
+})
+
 test('clearing a model allowance removes that entry and keeps unrelated allowances', () => {
  const original={id:'route',provider:'example',kind:'prepaid',allowances:{'model-a':8,'model-b':12}}
  const draft=T.profileDraft(original,'scope')

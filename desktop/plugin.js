@@ -5108,7 +5108,8 @@ function profilePayload(draft) {
     count_credits_as_spend: Boolean(draft.count_credits_as_spend),
     effective_from: draft.effective_from || undefined,
     effective_to: draft.effective_to || undefined,
-    billing_cycle: draft.cycle_day ? { ...cycle, day: Number(draft.cycle_day) } : undefined,
+    billing_cycle: draft.cycle_day ? { ...cycle, day: Number(draft.cycle_day) }
+      : (Object.keys(cycle).length ? { ...cycle } : undefined),
     currency: draft.currency || undefined,
     label: draft.label || undefined,
     account: draft.account || undefined,

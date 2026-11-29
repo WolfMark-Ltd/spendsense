@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const suites = {
   browserless: [
     ['about', 18, true],
-    ['analytics', 56], ['budgets', 31, true], ['cache-savings', 37],
+    ['analytics', 57], ['budgets', 31, true], ['cache-savings', 37],
     ['compatibility', 16], ['dashboard-entry', 1], ['digest', 2],
     ['digest-render', 24, true], ['economics', 32], ['economics-render', 64, true],
     ['membership', 40], ['membership-scope', 100, true], ['memberships-reading', 7, true],
