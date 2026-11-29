@@ -124,6 +124,11 @@ calculations incomplete until the rule is corrected. Rules with valid dates
 remain usable. If the invalid cycle is in a hand-edited defaults entry, repair
 that entry in `billing-profiles.json`.
 
+Stored days of 0, null or another non-numeric value now count as invalid and
+must be repaired the same way. They were previously read as day 1; nothing is
+silently reinterpreted any more, so check hand-edited files for such values
+after upgrading.
+
 ## If something goes wrong
 
 | Symptom | Likely cause | Fix |

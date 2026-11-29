@@ -499,3 +499,10 @@ test('review: a coalesced multi-call reading cannot manufacture a proved warning
   assert.equal(reviewedStatus(led).level, 'unavailable')
   assert.equal(led.sessions['review-conversation'].usageValuePriced, 0)
 })
+
+test('an uncertain budget write names reloading before retrying', async () => {
+  await reset()
+  assert.match(T.budgetError(new Error('503 budget_write_uncertain: reload'), t), /may have been saved.*Reload/)
+  language = 'zh'
+  assert.match(T.budgetError(new Error('503 budget_write_uncertain: reload'), t), /重新加载/)
+})

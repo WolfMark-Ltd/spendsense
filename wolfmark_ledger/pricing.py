@@ -25,10 +25,13 @@ from typing import Any, Optional
 
 M = 1_000_000
 
-# Provenance vocabulary. ``models_dev_route`` is the PRIMARY basis: an exact
-# provider/model/variant row in Hermes's models.dev catalogue. ``official_verified``
-# means a rate additionally checked against the provider's own documentation.
-PROVENANCES = ("official_verified", "models_dev_route", "third_party", "approximate", "unpriced")
+# Provenance vocabulary, in resolution precedence. ``models_dev_route`` is the
+# PRIMARY basis: an exact provider/model/variant row in Hermes's models.dev
+# catalogue. ``official_verified`` means a rate additionally checked against
+# the provider's own documentation. ``provider_native`` is a Hermes
+# per-credential resolver row, which resolve_rate emits on native hits.
+PROVENANCES = ("official_verified", "models_dev_route", "provider_native",
+               "third_party", "approximate", "unpriced")
 
 # Hermes billing-route slugs -> models.dev provider ids. Only explicit,
 # documented equivalences belong here. A route that is not listed is looked up
@@ -380,7 +383,9 @@ class RateMemo:
     def _freeze_native(self, native: Any) -> Any:
         if native is None:
             return None
-        if getattr(native, "as_of", None) == self._as_of:
+        if not getattr(native, "as_of", None) or native.as_of == self._as_of:
+            # An honestly unknown stamp stays unknown: freezing it to the
+            # memo time would fabricate a freshness the evidence never had.
             return native
         import dataclasses as _dc
 

@@ -600,7 +600,7 @@ test('billing evidence and entitlement summaries follow the chosen language', ()
 test('every advanced-rule string exists in English and Chinese', () => {
   const keys = ['advRulesErrNoDraft', 'advRulesErrName', 'advRulesErrProvider', 'advRulesErrKind',
     'advRulesErrUnknownFee', 'advRulesErrFeeNumber', 'advRulesErrAllowanceNumber', 'billErrConflict',
-    'billErrValidation', 'billErrAuth', 'billErrUnavailable', 'billErrSave', 'billKindApi', 'billKindPrepaid',
+    'billErrValidation', 'billErrAuth', 'billErrUnavailable', 'billErrSave', 'billErrUncertain', 'billKindApi', 'billKindPrepaid',
     'billKindCustom', 'billKindUnknown', 'advRulesSaved', 'advRulesRemoved', 'advRulesTitle', 'advRulesIntro',
     'advRulesLegacy', 'advRulesAdd', 'advRulesRefreshing', 'advRulesRefresh', 'advRulesLoading',
     'advRulesCustomRate', 'advRulesModelAllowance', 'advRulesAllowance', 'advRulesNoAllowance', 'advRulesEdit',
@@ -640,6 +640,8 @@ test('billing validators and errors follow the chosen language', () => {
   assert.match(T.billingErrorMessage(new Error('conflict: stale'), translator('zh')), /重新加载/)
   assert.match(T.billingErrorMessage(new Error('boom'), translator('zh')), /后端日志/)
   assert.match(T.billingErrorMessage(new Error('conflict: stale')), /Reload, then save again/)
+  assert.match(T.billingErrorMessage(new Error('503 billing_write_uncertain: reload')), /may have been saved.*Reload/)
+  assert.match(T.billingErrorMessage(new Error('503 billing_write_uncertain: reload'), translator('zh')), /重新加载/)
 })
 
 test('billing dates show a readable calendar day without changing the stored timestamp', () => {

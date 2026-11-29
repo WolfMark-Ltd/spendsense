@@ -368,23 +368,36 @@ def _allowance_report(usage_by_model, allowance_meta, profiles):
 
     A per-model limit is never treated as an unrestricted shared pool, and an
     overage is inferred from the profile, not confirmed by the provider.
+
+    Pools stay scope-qualified like ``usage_by_rule``: a named profile id
+    never merges with the global defaults pool, even when the stored id is
+    literally "defaults". Output keeps bare-id keys; the explicitly named
+    profile wins its id when both scopes carry allowances.
     """
+    named = list(profiles.get("profiles") or [])
+    defaults = profiles.get("defaults") or {}
     out = {}
-    for profile_id, allowances in allowance_meta.items():
-        profile = next((p for p in profiles if str(p.get("id")) == profile_id), None) or {}
-        bounds = cycle_bounds(profile, None)
-        if bounds is None:
-            continue
-        rows = {}
-        for (pid, model), used in usage_by_model.items():
-            if pid != profile_id:
+    for scope in ("defaults", "profiles"):
+        for (meta_scope, profile_id), allowances in allowance_meta.items():
+            if meta_scope != scope:
                 continue
-            allowance = float(allowances.get(model) or 0.0)
-            overage = max(0.0, used - allowance) if profile.get("overage_paid") else 0.0
-            rows[model] = {"allowance_usd": allowance, "used_usd": round(used, 6),
-                           "overage_usd": round(overage, 6), "basis": "inferred",
-                           "shared_pool": False}
-        out[profile_id] = {"models": rows, "cycle": bounds, "basis": "inferred"}
+            if scope == "defaults":
+                profile = defaults if isinstance(defaults, dict) and defaults.get("kind") in KINDS else {}
+            else:
+                profile = next((p for p in named if str(p.get("id")) == profile_id), None) or {}
+            bounds = cycle_bounds(profile, None)
+            if bounds is None:
+                continue
+            rows = {}
+            for (usage_scope, pid, model), used in usage_by_model.items():
+                if usage_scope != scope or pid != profile_id:
+                    continue
+                allowance = float(allowances.get(model) or 0.0)
+                overage = max(0.0, used - allowance) if profile.get("overage_paid") else 0.0
+                rows[model] = {"allowance_usd": allowance, "used_usd": round(used, 6),
+                               "overage_usd": round(overage, 6), "basis": "inferred",
+                               "shared_pool": False}
+            out[profile_id] = {"models": rows, "cycle": bounds, "basis": "inferred"}
     return out
 
 
@@ -441,9 +454,9 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     evidence_configured = profile_configured or bool(route_kinds)
     excluded_out_of_cycle = 0
     excluded_invalid_cycle = 0
-    usage_by_model: dict[tuple[str, str], float] = {}
+    usage_by_model: dict[tuple[str, str, str], float] = {}
     usage_by_rule: dict[tuple[str, str, str], float] = {}
-    allowance_meta: dict[str, dict] = {}
+    allowance_meta: dict[tuple[str, str], dict] = {}
 
     for row in rows:
         cid = row.get("call_id") or row.get("id")
@@ -638,7 +651,9 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
             or profile.get("allowance_usd") is not None))
         if cumulative_scope:
             incremental_row = 0.0  # cumulative over the cycle, applied after the loop
-        key = (str(profile.get("id") if profile else "none"), str(row.get("model")))
+        model_scope = "defaults" if source == "defaults" else ("profiles" if profile else source)
+        model_id = str(profile.get("id") if profile else "none")
+        key = (model_scope, model_id, str(row.get("model")))
         usage_by_model[key] = usage_by_model.get(key, 0.0) + (metered_row or 0.0)
         if profile:
             rule_scope = "defaults" if source == "defaults" else "profiles"
@@ -646,7 +661,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
             rule_key = (rule_scope, rule_id, str(row.get("model")))
             usage_by_rule[rule_key] = usage_by_rule.get(rule_key, 0.0) + (metered_row or 0.0)
         if profile and isinstance(profile.get("allowances"), dict):
-            allowance_meta[str(profile.get("id"))] = profile["allowances"]
+            allowance_meta[(rule_scope, rule_id)] = profile["allowances"]
         total_api += api_arith
         if metered_row is not None:
             metered += metered_row
@@ -728,7 +743,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         "excluded_invalid_cycle": excluded_invalid_cycle,
         "invalid_billing_cycles": invalid_cycles(profiles),
         "cycle_basis": "per-profile billing cycle, not the reporting window",
-        "allowances": _allowance_report(usage_by_model, allowance_meta, profiles.get("profiles") or []),
+        "allowances": _allowance_report(usage_by_model, allowance_meta, profiles),
         "evidence": {
             "provider_reported": {"usd": round(confirmed_total, 6) if confirmed_calls else None,
                                   "basis": "confirmed" if confirmed_calls else "none",

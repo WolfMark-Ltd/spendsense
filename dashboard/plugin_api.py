@@ -442,6 +442,8 @@ def news_settings(body: dict[str, Any]) -> dict[str, Any]:
         result = news_mod.save_settings(body.get("live_updates"))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except AtomicWriteUncertain as exc:
+        raise HTTPException(status_code=503, detail="news_write_uncertain: reload news settings before retrying") from exc
     return {"ok": True, **result}
 
 
@@ -510,6 +512,8 @@ def membership_discover(native: bool = Query(False, description="Also read accou
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except SeatStoreDurabilityError as exc:
         raise HTTPException(status_code=503, detail="seat_write_uncertain: reload membership data before retrying") from exc
+    except AtomicWriteUncertain as exc:
+        raise HTTPException(status_code=503, detail="membership_write_uncertain: reload membership data before retrying") from exc
     except Exception as exc:  # noqa: BLE001 - discovery must fail closed, never 500 with internals
         log.error("spend-sense: discovery failed")
         raise HTTPException(status_code=500, detail="discovery failed") from exc
@@ -531,6 +535,8 @@ def membership_save(account_id: str, account: dict[str, Any],
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except SeatStoreDurabilityError as exc:
         raise HTTPException(status_code=503, detail="seat_write_uncertain: reload membership data before retrying") from exc
+    except AtomicWriteUncertain as exc:
+        raise HTTPException(status_code=503, detail="membership_write_uncertain: reload membership data before retrying") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -547,6 +553,8 @@ def membership_arrangement_save(account_id: str, body: dict[str, Any]) -> dict[s
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except EntitlementStoreDurabilityError as exc:
         raise HTTPException(status_code=503, detail="entitlement_write_uncertain: reload membership data before retrying") from exc
+    except AtomicWriteUncertain as exc:
+        raise HTTPException(status_code=503, detail="membership_write_uncertain: reload membership data before retrying") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -560,6 +568,8 @@ def membership_delete(account_id: str) -> dict[str, Any]:
         raise _store_unreadable(exc) from exc
     except SeatStoreDurabilityError as exc:
         raise HTTPException(status_code=503, detail="seat_write_uncertain: reload membership data before retrying") from exc
+    except AtomicWriteUncertain as exc:
+        raise HTTPException(status_code=503, detail="membership_write_uncertain: reload membership data before retrying") from exc
 
 
 @router.put("/membership/accounts/{account_id}/seats")
@@ -590,6 +600,8 @@ def membership_declare(account_id: str, body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="no such membership") from exc
     except MembershipConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except AtomicWriteUncertain as exc:
+        raise HTTPException(status_code=503, detail="membership_write_uncertain: reload membership data before retrying") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -604,6 +616,8 @@ def membership_clear(account_id: str, entry_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="no such mark") from exc
     except MembershipConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except AtomicWriteUncertain as exc:
+        raise HTTPException(status_code=503, detail="membership_write_uncertain: reload membership data before retrying") from exc
 
 
 @router.get("/economics/summary")
@@ -841,6 +855,8 @@ def billing_save(profile_id: str, profile: dict[str, Any],
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except billing.ProfileStoreUnreadable as exc:
         raise HTTPException(status_code=503, detail=f"store_unreadable: {exc}") from exc
+    except AtomicWriteUncertain as exc:
+        raise HTTPException(status_code=503, detail="billing_write_uncertain: reload billing profiles before retrying") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"ok": True, "profiles": _editable_billing_profiles(result)}
@@ -853,6 +869,8 @@ def billing_delete(profile_id: str) -> dict[str, Any]:
         return {"ok": True, **result, "profiles": _editable_billing_profiles(result)}
     except billing.ProfileStoreUnreadable as exc:
         raise HTTPException(status_code=503, detail=f"store_unreadable: {exc}") from exc
+    except AtomicWriteUncertain as exc:
+        raise HTTPException(status_code=503, detail="billing_write_uncertain: reload billing profiles before retrying") from exc
 
 
 # Advisory only: none of these routes can interrupt provider calls.

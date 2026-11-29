@@ -318,5 +318,8 @@ def lookup(provider: str, model: str, *, allow_fetch: bool = True) -> Optional[N
     for candidate in (name, name.split("/")[-1] if "/" in name else name):
         row = rows.get(candidate)
         if row is not None:
-            return _row_rate(route, candidate, row, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            # Hermes rows carry no evidence timestamp of their own, so the
+            # freshness is honestly unknown ("") rather than stamped with the
+            # lookup time, which would present cached rows as freshly fetched.
+            return _row_rate(route, candidate, row, "")
     return None

@@ -221,6 +221,28 @@ test('the summary never adds a non-USD fee into a USD total', () => {
   assert.equal(T.feesLabel(T.membershipSummary([])), '—')
 })
 
+test('a malformed fee amount never poisons the currency totals', () => {
+  const s = T.membershipSummary([
+    account({ fee: { basis: 'catalogue', effective: { amount: 20, currency: 'USD' } } }),
+    account({ fee: { basis: 'declared', effective: { amount: 'not-a-number', currency: 'USD' } } }),
+    account({ fee: { basis: 'declared', effective: { amount: NaN, currency: 'USD' } } }),
+    account({ fee: { basis: 'declared', effective: { amount: true, currency: 'USD' } } }),
+    account({ fee: { basis: 'free_tier', effective: { amount: 0, currency: 'USD' } } }),
+  ])
+  assert.deepEqual(s.byCurrency, { USD: 20 })
+  assert.equal(s.monthlyUsd, 20)
+  assert.equal(T.feesLabel(s), 'USD 20.00/mo')
+})
+
+test('fee periods abbreviate in both languages', () => {
+  assert.equal(T.I18N.en.memFeesPeriod('quarter'), 'qtr')
+  assert.equal(T.I18N.en.memPeriodAbbr('quarter'), 'qtr')
+  assert.equal(T.I18N.en.memPeriodAbbr('week'), 'wk')
+  assert.equal(T.I18N.zh.memFeesPeriod('quarter'), '季')
+  assert.equal(T.feeLabel({ basis: 'catalogue', effective: { amount: 20, currency: 'USD', period: 'quarter' } }),
+    'Catalogue: USD 20.00/qtr')
+})
+
 test('membership prices name supported currencies and label unknown codes explicitly', () => {
   assert.equal(T.fmtMembershipMoney(12.5, 'GBP'), 'GBP 12.50')
   assert.equal(T.fmtMembershipMoney(12.5, null), 'Currency unknown 12.50')
@@ -292,6 +314,9 @@ test('draft validation rejects the values the backend would reject', () => {
   assert.deepEqual(T.feeDraftErrors(base), [])
   assert.match(T.feeDraftErrors({ ...base, amount: '' }).join(' '), /Enter an amount/)
   assert.match(T.feeDraftErrors({ ...base, amount: -1 }).join(' '), /Enter an amount/)
+  assert.match(T.feeDraftErrors({ ...base, amount: null }).join(' '), /Enter an amount/)
+  assert.match(T.feeDraftErrors({ ...base, amount: undefined }).join(' '), /Enter an amount/)
+  assert.deepEqual(T.feeDraftErrors({ ...base, amount: 0 }), [], 'a genuine zero is a valid amount')
   assert.match(T.feeDraftErrors({ ...base, currency: 'usd' }).join(' '), /Pick a currency/)
   assert.match(T.feeDraftErrors({ ...base, period: 'fortnight' }).join(' '), /Pick a billing period/)
   assert.match(T.feeDraftErrors({ ...base, anchor_day: 32 }).join(' '), /Billing day/)
@@ -356,6 +381,8 @@ test('a failure is classified before it is described', () => {
   assert.equal(T.membershipErrorKind(new Error('503 store_busy: timed out')).kind, 'storage')
   assert.equal(T.membershipErrorKind(new Error('503 seat_write_uncertain: reload')).kind, 'seat_write_uncertain')
   assert.match(T.membershipErrorText(new Error('503 seat_write_uncertain: reload'), 'write'), /may have been saved.*Reload/)
+  assert.equal(T.membershipErrorKind(new Error('503 membership_write_uncertain: reload')).kind, 'membership_write_uncertain')
+  assert.match(T.membershipErrorText(new Error('503 membership_write_uncertain: reload'), 'write'), /may have been saved.*Reload/)
   assert.equal(T.membershipErrorKind(new Error('401 Unauthorized')).kind, 'auth')
   assert.equal(T.membershipErrorKind(new Error('502 bad gateway')).kind, 'backend')
   assert.equal(T.membershipErrorKind(new Error('timeout after 15000ms')).kind, 'timeout')

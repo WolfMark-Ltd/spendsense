@@ -5204,6 +5204,7 @@ async function billingWrite(method, path, body, transport = rest) {
 /** Concise, non-technical messages — never a raw FastAPI/Pydantic payload. */
 function billingErrorMessage(error, t = needsAttentionEn) {
   const raw = typeof error?.message === 'string' ? error.message : ''
+  if (/billing_write_uncertain/i.test(raw)) return t('billErrUncertain')
   if (/conflict|409/i.test(raw)) return t('billErrConflict')
   if (/valid dictionary|422|validation/i.test(raw)) return t('billErrValidation')
   if (/401|unauthori/i.test(raw)) return t('billErrAuth')
@@ -6117,6 +6118,7 @@ async function budgetWrite(path, method, body, rev, identity, transport = rest) 
 }
 function budgetError(error, t) {
   const raw = String(error?.message || '')
+  if (/budget_write_uncertain/i.test(raw)) return t('budgetUncertain')
   return /409|conflict/i.test(raw) ? t('budgetConflict') : /422|validation|threshold|amount|currency|timezone/i.test(raw) ? t('budgetInvalid') : t('budgetFailed')
 }
 function newBudgetDraft(identity, rev) {
@@ -9497,6 +9499,7 @@ function membershipErrorKind(error) {
   const status = Number((raw.match(/\b([45][0-9]{2})\b/) || [])[1] || 0)
   if (/seat_write_uncertain/i.test(raw)) return { kind: 'seat_write_uncertain', status }
   if (/entitlement_write_uncertain/i.test(raw)) return { kind: 'entitlement_write_uncertain', status }
+  if (/membership_write_uncertain/i.test(raw)) return { kind: 'membership_write_uncertain', status }
   if (/store_unreadable|store_busy/i.test(raw)) return { kind: 'storage', status }
   if (status === 401 || /unauthori|sign in/i.test(raw)) return { kind: 'auth', status }
   if (/plugin not found|no such plugin/i.test(raw)) return { kind: 'namespace', status }
@@ -9515,6 +9518,7 @@ function membershipErrorText(error, operation = 'read', t = needsAttentionEn) {
   const { kind } = membershipErrorKind(error)
   if (kind === 'seat_write_uncertain') return t('memErrSeatWriteUncertain')
   if (kind === 'entitlement_write_uncertain') return t('memErrEntitlementWriteUncertain')
+  if (kind === 'membership_write_uncertain') return t('memErrMembershipWriteUncertain')
   if (kind === 'storage') return t('memErrStorage')
   if (kind === 'auth') return t('memErrAuth')
   if (kind === 'namespace') return t('memErrNamespace')
@@ -10219,12 +10223,17 @@ function membershipSummary(accounts) {
   const byCurrencyPeriod = {}
   for (const account of accounts) {
     const effective = account.fee?.effective
-    if (!effective || effective.amount === null || effective.amount === undefined) continue
+    const raw = effective?.amount
+    // Mirror fmtMembershipMoney's gate: only numbers and non-blank strings
+    // sum. Anything malformed is absent (counted unknown above), never a NaN
+    // that poisons the whole currency total. Genuine zeros still sum.
+    const value = (typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '')) ? Number(raw) : NaN
+    if (!effective || !Number.isFinite(value)) continue
     const code = membershipCurrencyCode(effective.currency) || 'UNKNOWN'
     const period = String(effective.period || 'month')
-    byCurrency[code] = (byCurrency[code] || 0) + Number(effective.amount)
+    byCurrency[code] = (byCurrency[code] || 0) + value
     const key = `${code}/${period}`
-    byCurrencyPeriod[key] = (byCurrencyPeriod[key] || 0) + Number(effective.amount)
+    byCurrencyPeriod[key] = (byCurrencyPeriod[key] || 0) + value
   }
   return { total, withPlan, exhausted, groups, unknownFee, byCurrency, byCurrencyPeriod,
     monthlyUsd: byCurrencyPeriod['USD/month'] || 0 }
@@ -10511,8 +10520,9 @@ function feeDraft(account) {
 function feeDraftErrors(draft, t = needsAttentionEn) {
   const errors = []
   if (!draft) return [t('memFeeErrNoDraft')]
-  const amount = Number(draft.amount)
-  if (draft.amount === '' || Number.isNaN(amount) || amount < 0) errors.push(t('memFeeErrAmount'))
+  const raw = draft.amount
+  const amount = (typeof raw === 'number' || typeof raw === 'string') ? Number(raw) : NaN
+  if ((typeof raw === 'string' && !raw.trim()) || !Number.isFinite(amount) || amount < 0) errors.push(t('memFeeErrAmount'))
   if (!membershipCurrencyCode(draft.currency)) errors.push(t('memFeeErrCurrency'))
   if (!['month', 'year', 'quarter', 'week'].includes(String(draft.period))) errors.push(t('memFeeErrPeriod'))
   const day = Number(draft.anchor_day)
@@ -15837,6 +15847,7 @@ const I18N = {
     budgetEnabled: 'Enable this guardrail', budgetSave: 'Save limit', budgetCancel: 'Cancel', budgetEdit: 'Edit', budgetDelete: 'Delete',
     budgetDismiss: 'Dismiss for this cycle', budgetSaved: 'Budget settings saved.', budgetConflict: 'Limits changed elsewhere. Reload and reopen the edit before saving.',
     budgetInvalid: 'Check the amount, thresholds, currency, route and timezone.',
+    budgetUncertain: 'The budget may have been saved, but the write could not be confirmed. Reload budget settings before trying again.',
     budgetOption_total: 'All usage', budgetOption_provider: 'Provider route', budgetOption_model_route: 'Model × route', budgetOption_session: 'Session / conversation',
     budgetOption_api_equivalent: 'Estimated usage value (catalogue)', budgetOption_actual_metered: 'API expenditure',
     budgetComplete: 'complete recorded coverage', budgetPartial: 'partial coverage · known subtotal only',
@@ -16316,8 +16327,8 @@ const I18N = {
     memWindowRemove: 'Remove window',
     // Effective-fee line.
     memFeeNoInfo: 'No fee information',
-    memPeriodAbbr: p => p === 'month' ? 'mo' : p === 'year' ? 'yr' : p,
-    memFeesPeriod: p => p === 'month' ? 'mo' : p === 'year' ? 'yr' : p === 'week' ? 'wk' : p,
+    memPeriodAbbr: p => p === 'month' ? 'mo' : p === 'year' ? 'yr' : p === 'quarter' ? 'qtr' : p === 'week' ? 'wk' : p,
+    memFeesPeriod: p => p === 'month' ? 'mo' : p === 'year' ? 'yr' : p === 'quarter' ? 'qtr' : p === 'week' ? 'wk' : p,
     memFeeMetered: 'Metered API · no recurring membership fee',
     memFeePrepaid: 'Prepaid credits · no recurring membership fee',
     memFeeUnconfirmed: 'No confirmed billing arrangement',
@@ -16389,6 +16400,7 @@ const I18N = {
     memErrStorage: 'The membership store could not be read, so nothing was changed. The file is preserved; fix or restore it before saving.',
     memErrSeatWriteUncertain: 'The seat data may have been saved, but the write could not be confirmed. Reload memberships before trying again.',
     memErrEntitlementWriteUncertain: 'The route relationship may have been saved, but the write could not be confirmed. Reload memberships before trying again.',
+    memErrMembershipWriteUncertain: 'The membership may have been saved, but the write could not be confirmed. Reload memberships before trying again.',
     memErrAuth: 'Your Desktop session has expired. Sign in again, then retry.',
     memErrNamespace: 'The membership plugin is not available on this connection and profile. Choose the right connection, or check that the plugin is enabled here.',
     memErrConflict: 'This membership changed since you loaded it. Reload, then save again.',
@@ -17173,6 +17185,7 @@ const I18N = {
     billErrAuth: 'Your Desktop session has expired. Sign in again, then retry.',
     billErrUnavailable: 'Billing is not available in the running backend. Reload the plugin and check its health.',
     billErrSave: 'The arrangement could not be saved. Please retry; if it persists, check the backend log.',
+    billErrUncertain: 'The arrangement may have been saved, but the write could not be confirmed. Reload, then save again if your change is missing.',
     billKindApi: 'Pay as you go',
     billKindPrepaid: 'Prepaid wallet',
     billKindCustom: 'Custom token rates',
@@ -17687,6 +17700,7 @@ const I18N = {
     budgetEnabled: '启用此护栏', budgetSave: '保存限额', budgetCancel: '取消', budgetEdit: '编辑', budgetDelete: '删除',
     budgetDismiss: '本周期忽略', budgetSaved: '预算设置已保存。', budgetConflict: '限额已在其他位置更改。请重新加载并打开编辑后保存。',
     budgetInvalid: '请检查金额、阈值、货币、线路和时区。',
+    budgetUncertain: '预算可能已保存，但无法确认写入是否完成。请先重新加载预算设置，再重试。',
     budgetOption_total: '全部用量', budgetOption_provider: '供应商线路', budgetOption_model_route: '模型 × 线路', budgetOption_session: '运行／会话',
     budgetOption_api_equivalent: '估算用量价值（目录）', budgetOption_actual_metered: 'API 支出',
     budgetComplete: '记录覆盖完整', budgetPartial: '部分覆盖 · 仅已知小计',
@@ -18237,6 +18251,7 @@ const I18N = {
     memErrStorage: '会员数据无法读取，没有任何内容被更改。文件已保留；保存前请先修复或恢复。',
     memErrSeatWriteUncertain: '席位数据可能已保存，但无法确认写入是否完成。请先重新加载会员，再重试。',
     memErrEntitlementWriteUncertain: '线路关系可能已保存，但无法确认写入是否完成。请先重新加载会员，再重试。',
+    memErrMembershipWriteUncertain: '会员资料可能已保存，但无法确认写入是否完成。请先重新加载会员，再重试。',
     memErrAuth: 'Desktop 会话已过期，请重新登录后再试。',
     memErrNamespace: '该连接和档案下没有会员插件。请选择正确的连接，或检查插件是否已启用。',
     memErrConflict: '该会员在你加载后发生了变化，请重新加载再保存。',
@@ -19017,6 +19032,7 @@ const I18N = {
     billErrAuth: '桌面会话已过期。请重新登录后重试。',
     billErrUnavailable: '运行中的后端不支持计费。请重新加载插件并检查其状态。',
     billErrSave: '该安排未能保存。请重试；如问题持续，请检查后端日志。',
+    billErrUncertain: '该安排可能已保存，但无法确认写入是否完成。请重新加载，确认更改缺失后再保存。',
     billKindApi: '按量付费',
     billKindPrepaid: '预付钱包',
     billKindCustom: '自定义令牌单价',
@@ -19617,7 +19633,7 @@ export default {
 
 /** Pure internals, exported for the node test-suite (the host only reads `default`). */
 export const __test = {
-  Chip, BudgetPanel, BudgetStatusIndicator, budgetLevel, budgetColour, sessionBudgetStatus, usageValueDelta, budgetQuery, budgetWrite, budgetPayload, newBudgetDraft, budgetTooltip, $budgetDraft, $budgetBusy, $budgetNotice, BUDGET_CSS,
+  Chip, BudgetPanel, BudgetStatusIndicator, budgetLevel, budgetColour, sessionBudgetStatus, usageValueDelta, budgetQuery, budgetWrite, budgetError, budgetPayload, newBudgetDraft, budgetTooltip, $budgetDraft, $budgetBusy, $budgetNotice, BUDGET_CSS,
   connectionStatusOf, $connectionBusyBy, $connectionLastSuccessBy, $connectionFailuresBy, ConnectionStatus, ConnectionStatusIcon, CONNECTION_STATUS_CSS, LedgerTabs, ProductShell,
   analyticsDistribution, analyticsTrend, analyticsComposition, analyticsSort, analyticsPricing, analyticsInsights, analyticsExplorerCsv, explorerUnitCosts, deltaText, TOKEN_STREAMS, CHART_COLORS, sharePercent, analyticsListPartial,
   AnalyticsPage, AnalyticsDashboard, AnalyticsCoverageSummary, AnalyticsDistribution, AnalyticsTrendChart, AnalyticsRanking, AnalyticsComposition,

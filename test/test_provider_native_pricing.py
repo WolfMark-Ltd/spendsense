@@ -137,6 +137,15 @@ class ProviderNativeTestCase(unittest.TestCase):
         listed = native.list_rate()
         self.assertEqual((listed.input, listed.output, listed.cache_read), NOUS_LIST)
 
+    def test_native_freshness_is_unknown_rather_than_stamped_with_now(self):
+        # Hermes rows carry no evidence timestamp of their own, so a lookup
+        # must not present the lookup time as the data vintage: a cached row
+        # would otherwise look freshly fetched on the rates endpoint.
+        self.inject({"nous": {"deepseek/deepseek-v4.1-flash-1017": dict(NOUS_ROW)}})
+        native = provider_native.lookup("nous", "deepseek/deepseek-v4.1-flash-1017")
+        self.assertIsNotNone(native)
+        self.assertEqual(native.as_of, "")
+
     def test_row_without_original_falls_back_to_effective_for_the_list_hit(self):
         # A row with no "original" may back the standard list valuation only
         # for sources whose native rows are verifiably standard public API
@@ -304,6 +313,28 @@ class ProviderNativeTestCase(unittest.TestCase):
         self.assertIsNotNone(hit2)
         self.assertEqual(hit2.provenance, "third_party")
         self.assertIsNone(native2)
+
+    def test_every_emitted_provenance_is_in_the_declared_vocabulary(self):
+        from wolfmark_ledger.pricing import PROVENANCES
+
+        card = Rate(input=0.9, output=4.5, cache_read=0.09, cache_write=None)
+        book = Catalogue({"nous": {"other": card}}, "fixture", "test", "2026-11-25", "1")
+        self.inject({"nous": {"m": dict(NOUS_ROW)}})
+        catalogue_hit, _ = resolve_rate(book, "nous", "other")
+        native_hit, _ = resolve_rate(book, "nous", "m")
+        foreign = Catalogue({"openrouter": {"other-model": card}},
+                            "fixture", "test", "2026-11-25", "1")
+        borrowed_hit, _ = resolve_rate(foreign, "nous", "other-model",
+                                       allow_third_party=True, allow_approximate=False)
+        emitted = {catalogue_hit.provenance, native_hit.provenance,
+                   borrowed_hit.provenance}
+        self.assertEqual(emitted, {"models_dev_route", "provider_native", "third_party"})
+        for level in emitted:
+            self.assertIn(level, PROVENANCES)
+        # Compatibility: the pre-existing levels keep their relative order.
+        existing = [level for level in PROVENANCES if level != "provider_native"]
+        self.assertEqual(existing, ["official_verified", "models_dev_route", "third_party",
+                                    "approximate", "unpriced"])
 
     # -- 4. graceful degradation ------------------------------------------
     def test_missing_host_resolver_degrades_to_the_old_behaviour(self):

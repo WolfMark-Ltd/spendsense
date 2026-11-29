@@ -335,6 +335,27 @@ class EvidenceBasisTests(unittest.TestCase):
         report = billing.classify([row], loaded)
         self.assertAlmostEqual(report["incremental_usd"], 0.20, msg="only the overage is extra cash")
 
+    def test_named_defaults_id_never_merges_with_the_global_defaults_pool(self):
+        profiles = {
+            "profiles": [{"id": "defaults", "provider": "x", "kind": "prepaid",
+                          "allowances": {"m": 1.0}, "overage_paid": True,
+                          "billing_cycle": {"day": 15}}],
+            "defaults": {"kind": "prepaid", "allowances": {"m": 100.0},
+                         "overage_paid": True, "billing_cycle": {"day": 15}},
+        }
+
+        def row(provider, value):
+            return {"provider": provider, "model": "m", "list_usd": value,
+                    "_tokens": 1, "_input": 0, "_output": 0,
+                    "_cache_read": 0, "_cache_write": 0, "last_seen": None}
+
+        report = billing.classify([row("x", 5.0), row("other", 7.0)], profiles)
+        pool = report["allowances"]["defaults"]["models"]["m"]
+        self.assertEqual(pool["used_usd"], 5.0)
+        self.assertEqual(pool["allowance_usd"], 1.0)
+        self.assertAlmostEqual(report["incremental_usd"], 4.0,
+                               msg="the money path stays scope-exact")
+
 
 
 
