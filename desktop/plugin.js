@@ -2435,7 +2435,14 @@ function usageCatalog(sessionId, model, identity, lifetime) {
   const cached = queryClient.getQueryData(queryKey) ?? null
   if (!automatic) return cached
 
-  const now = Date.now()
+  // An automatic reading must be recent and name the recorded model. A stale
+  // route could misattribute spend to a membership after a model selection.
+  const updatedAt = queryClient.getQueryState?.(queryKey)?.dataUpdatedAt
+  const age = Date.now() - updatedAt
+  if (cached?.model && sameModel(cached.model, model) && age >= 0 && age < USAGE_CATALOG_REFRESH_MS) {
+    return cached
+  }
+  const now = performance.now()
   if (model && !usageCatalogPending && now - usageCatalogStartedAt >= USAGE_CATALOG_REFRESH_MS) {
     usageCatalogPending = true
     usageCatalogStartedAt = now
@@ -2461,11 +2468,7 @@ function usageCatalog(sessionId, model, identity, lifetime) {
     })()
   }
 
-  // An automatic reading must be recent and name the recorded model. A stale
-  // route could misattribute spend to a membership after a model selection.
-  const updatedAt = queryClient.getQueryState?.(queryKey)?.dataUpdatedAt
-  return cached?.model && sameModel(cached.model, model)
-    && Number.isFinite(updatedAt) && now - updatedAt < USAGE_CATALOG_REFRESH_MS ? cached : null
+  return null
 }
 
 /**

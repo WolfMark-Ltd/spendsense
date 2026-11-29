@@ -899,8 +899,6 @@ test('a stalled catalogue never queues usage or starts repeated intake requests'
  T.$automaticModelOptions.set(true)
  let resolve
  const requests = []
- const now = Date.now
- Date.now = () => now() + 60_000
  globalThis.__catalog = (method, params, timeout) => {
    requests.push({ method, params, timeout })
    return new Promise(r => { resolve = r })
@@ -918,7 +916,6 @@ test('a stalled catalogue never queues usage or starts repeated intake requests'
  } finally {
    resolve?.({ model: 'model', provider: 'test', providers: [] })
    await new Promise(r => setImmediate(r))
-   Date.now = now
    globalThis.analyticsCatalogueCache.clear()
    delete globalThis.__catalog
    T.$automaticModelOptions.set(false)
