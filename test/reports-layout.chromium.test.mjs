@@ -240,7 +240,7 @@ if (WINDOWS) {
 
   test('Windows teardown reports a nonzero browser exit even when the job is empty', async () => {
     const { child, exited } = spawnOwnedChild('process.exit(7)', [], { group: false })
-    await assert.rejects(stopChromium({ child, exited, group: false }), /could not verify cleanup/)
+    await assert.rejects(stopChromium({ child, exited, group: false }), /exited unsuccessfully \(job verified empty\)/)
   })
 
   test('Windows teardown reports natural exit only when the browser job is empty', async () => {

@@ -298,6 +298,7 @@ export async function stopChromium({
     }
     const code = await exited
     if (code.code === 10) throw new Error(`Windows Chromium job required forced termination${formatStderr(stderr)}`)
+    if (code.code === 11) throw new Error(`Windows Chromium exited unsuccessfully (job verified empty)${formatStderr(stderr)}`)
     if (code.code !== 0 || code.signal || code.error) {
       throw new Error(`Windows Chromium job could not verify cleanup (exit ${code.code})${formatStderr(stderr)}`)
     }

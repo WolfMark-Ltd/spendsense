@@ -115,7 +115,8 @@ def supervise_browser(command):
             print(f'Chromium cleanup {message}', file=sys.stderr)
             return 10
         if (code := child.wait(timeout=3)) != 0:
-            raise RuntimeError(f'Chromium exited with status {code}')
+            print(f'Chromium exited with status {code} (Windows job verified empty)', file=sys.stderr)
+            return 11
         return 0
     finally:
         try:
