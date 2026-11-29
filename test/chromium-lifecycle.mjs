@@ -80,9 +80,20 @@ export function formatStderr(stderr) {
 }
 
 const registeredGroups = new WeakMap()
+const windowsBrowserJobs = new WeakSet()
 
 export function spawnRegisteredGroup(binary, args, options) {
   const registry = process.env.SPENDSENSE_TEST_REGISTRY
+  if (process.platform === 'win32') {
+    if (!registry) throw new Error('Windows Chromium requires the managed test runner')
+    const broker = fileURLToPath(new URL('../scripts/test_windows_job.py', import.meta.url))
+    const child = spawn(process.env.SPENDSENSE_TEST_PYTHON, [broker, binary, ...args], {
+      ...options, detached: false, stdio: ['pipe', ...options.stdio.slice(1)],
+    })
+    child.stdin.on('error', () => {})
+    windowsBrowserJobs.add(child)
+    return child
+  }
   if (!registry || !options.detached) return spawn(binary, args, options)
   const gate = fileURLToPath(new URL('../scripts/test_process.py', import.meta.url))
   const child = spawn(process.env.SPENDSENSE_TEST_PYTHON, [gate, '--gate', binary, ...args], {
@@ -172,11 +183,7 @@ export async function launchChromium({
 // renderer children; a bare child.kill() leaves those running.
 export function signalOwnedTree(child, signal, group = false) {
   if (!child?.pid) return false
-  if (process.platform === 'win32') {
-    // Node cannot signal a Windows process tree; taskkill /T is the scoped tool.
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-    return true
-  }
+  if (process.platform === 'win32') throw new Error('Windows Chromium uses an owned job, not PID signalling')
   if (group === true) {
     try {
       process.kill(-child.pid, signal)
@@ -219,7 +226,8 @@ export function groupMembers(pid) {
 }
 
 export function ownedGroupGone(pid, group) {
-  if (!pid || process.platform === 'win32' || group !== true) return true
+  if (process.platform === 'win32') throw new Error('Windows Chromium verifies its owned job')
+  if (!pid || group !== true) return true
   try {
     process.kill(-pid, 0)
   } catch (error) {
@@ -268,7 +276,7 @@ export async function waitForOwnedTreeExit(child, group, timeoutMs, { sleep = wa
  * option on the child and guessing it silently reduces the check to the leader.
  */
 export async function stopChromium({
-  child, exited, group, stderr = () => '',
+  child, exited, group, stderr = () => '', client = null,
   graceMs = BROWSER_TERMINATE_GRACE_MS,
   killTimeoutMs = BROWSER_KILL_TIMEOUT_MS,
   treeSettleMs = BROWSER_TREE_SETTLE_MS,
@@ -276,6 +284,24 @@ export async function stopChromium({
 } = {}) {
   if (typeof group !== 'boolean') {
     throw new Error('stopChromium needs to be told whether it owns the process group')
+  }
+
+  if (process.platform === 'win32') {
+    if (!windowsBrowserJobs.has(child)) throw new Error('Chromium has no owned Windows job')
+    if (client) {
+      try { await client.command('Browser.close', {}, graceMs) }
+      catch { /* Closing the browser can close CDP before the response. Verify the job below. */ }
+    }
+    child.stdin.end()
+    if (!await waitForChildExit(child, treeSettleMs + killTimeoutMs)) {
+      throw new Error(`Windows Chromium job did not report cleanup${formatStderr(stderr)}`)
+    }
+    const code = await exited
+    if (code.code === 10) throw new Error(`Windows Chromium job required forced termination${formatStderr(stderr)}`)
+    if (code.code !== 0 || code.signal || code.error) {
+      throw new Error(`Windows Chromium job could not verify cleanup (exit ${code.code})${formatStderr(stderr)}`)
+    }
+    return { terminated: true, escalated: false, code }
   }
 
   let escalated = false

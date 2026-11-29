@@ -155,13 +155,13 @@ after(async () => {
   if (!SUITE || SUITE.closed) return
   SUITE.closed = true
   const errors = []
-  try { SUITE.socket.close() } catch (error) { errors.push(error) }
   try {
     await stopChromium({
       child: SUITE.browser.child, exited: SUITE.browser.exited,
-      group: SUITE.browser.group, stderr: SUITE.browser.stderr,
+      group: SUITE.browser.group, stderr: SUITE.browser.stderr, client: SUITE.client,
     })
   } catch (error) { errors.push(error) }
+  try { SUITE.socket.close() } catch (error) { errors.push(error) }
   try { await new Promise(resolve => SUITE.server.close(resolve)) } catch (error) { errors.push(error) }
   try {
     // One profile directory for the whole suite: that is the launch count

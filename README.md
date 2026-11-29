@@ -281,7 +281,10 @@ are supervised through their inherited group. Processes that independently
 leave a group without registering, including platform-specific browser helpers,
 are outside this guarantee. On Windows the managed Python runner uses a Job
 Object, releases its startup gate only after assignment, and checks that the job
-is empty after termination. Native Windows Chromium acceptance is outside CI.
+is empty after termination. The shared Chromium lifecycle uses a nested job
+to verify its own descendants independently, and forced termination is
+reported as a failure. Windows CI exercises that lifecycle with real child
+processes. Native Windows Chromium layout acceptance is outside CI.
 
 The OS releases the advisory lock on owner exit. If cleanup is incomplete or the
 supervisor dies during a run, the persistent `active-run` marker blocks new
