@@ -49,7 +49,8 @@ test('Costs keeps mixed financial evidence scannable at 380px and 1200px in both
     await esbuild.build({
       entryPoints: [join(ROOT, 'test/costs-layout.page.jsx')], bundle: true,
       format: 'iife', platform: 'browser', outfile: bundle, jsx: 'automatic',
-      alias: { '@hermes/plugin-sdk': join(ROOT, 'test/overview-layout.sdk.mjs') },
+      alias: { '@hermes/plugin-sdk': join(ROOT, 'test/overview-layout.sdk.mjs'),
+        react: join(MODULES, 'react'), 'react-dom': join(MODULES, 'react-dom') },
       nodePaths: [MODULES], logLevel: 'warning',
     })
     const html = join(work, 'page.html')

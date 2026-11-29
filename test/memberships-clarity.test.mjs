@@ -52,7 +52,8 @@ if (!chrome) {
           entryPoints: [entry],
           bundle: true, format: 'iife', platform: 'browser', outfile: bundle,
           jsx: 'automatic',
-          alias: { '@hermes/plugin-sdk': join(ROOT, 'test', 'memberships-visual.sdk.mjs') },
+          alias: { '@hermes/plugin-sdk': join(ROOT, 'test', 'memberships-visual.sdk.mjs'),
+            react: join(HARNESS_MODULES, 'react'), 'react-dom': join(HARNESS_MODULES, 'react-dom') },
           nodePaths: [HARNESS_MODULES], logLevel: 'warning',
         })
         const html = join(work, `page-${locale}.html`)

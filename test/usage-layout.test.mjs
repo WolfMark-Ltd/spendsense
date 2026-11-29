@@ -25,7 +25,8 @@ test('Usage and shared state paint work at 380px and 1200px in both themes and l
     await esbuild.build({
       entryPoints: [join(ROOT, 'test/usage-layout.page.jsx')], bundle: true,
       format: 'iife', platform: 'browser', outfile: bundle, jsx: 'automatic',
-      alias: { '@hermes/plugin-sdk': join(ROOT, 'test/usage-layout.sdk.mjs') },
+      alias: { '@hermes/plugin-sdk': join(ROOT, 'test/usage-layout.sdk.mjs'),
+        react: join(MODULES, 'react'), 'react-dom': join(MODULES, 'react-dom') },
       nodePaths: [MODULES], logLevel: 'warning',
     })
     const html = join(work, 'page.html')

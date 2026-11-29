@@ -52,7 +52,8 @@ test('Reports stays scannable and keyboard usable from 320px through ledger widt
     await esbuild.build({
       entryPoints: [join(ROOT, 'test/reports-layout.page.jsx')], bundle: true,
       format: 'iife', platform: 'browser', outfile: bundle, jsx: 'automatic',
-      alias: { '@hermes/plugin-sdk': join(ROOT, 'test/reports-layout.sdk.mjs') },
+      alias: { '@hermes/plugin-sdk': join(ROOT, 'test/reports-layout.sdk.mjs'),
+        react: join(MODULES, 'react'), 'react-dom': join(MODULES, 'react-dom') },
       nodePaths: [MODULES], logLevel: 'warning',
     })
     const html = `<!doctype html><html><head><meta charset="utf-8">
