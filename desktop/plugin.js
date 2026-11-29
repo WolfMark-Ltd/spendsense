@@ -10711,7 +10711,7 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
   }
   const submitExhaustion = event => {
     event.preventDefault()
-    if (!exhaustionDraft) return
+    if (!exhaustionDraft || ambiguousExhaustion) return
     let reset_at = null
     if (exhaustionDraft.reset_local) {
       const date = new Date(exhaustionDraft.reset_local)
@@ -10725,18 +10725,22 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
   // field takes focus on open (no smooth scrolling, so reduced-motion safe);
   // Cancel returns focus to the opener. Submit mirrors the fee form: the
   // label switches while saving and a scoped failure renders in place.
+  const ambiguousExhaustion = exhaustionDraft?.scope_kind === 'window' &&
+    rows.some(row => row.id === exhaustionDraft.scope_id && row.ambiguousId)
   const exhaustionForm = exhaustionDraft ? jsxs('form', { className: 'wm-exhaustion-form', onSubmit: submitExhaustion, children: [
     jsx('h3', { children: t('memExhaustionTitle') }),
     notice?.tone === 'warn' && !notice.compatibility && notice.accountId === account.id ? jsx('p', { role: 'alert', className: 'wm-warn-note', children: notice.text }) : null,
-    jsx('p', { className: 'wm-note', children: t('memExhaustionUserReported', exhaustionDraft.label) }),
-    jsx('label', { className: 'wm-filter', children: [
+    ambiguousExhaustion
+      ? jsx('p', { role: 'status', className: 'wm-note', children: t('memQuotaDuplicate') })
+      : jsx('p', { className: 'wm-note', children: t('memExhaustionUserReported', exhaustionDraft.label) }),
+    ambiguousExhaustion ? null : jsx('label', { className: 'wm-filter', children: [
       jsx('span', { children: t('memExhaustionResetLabel') }),
       jsx('input', { type: 'datetime-local', autoFocus: true, value: exhaustionDraft.reset_local || '',
         onChange: event => $exhaustionDraft.set({ ...exhaustionDraft, reset_local: event.target.value }) })
     ] }),
-    jsx('p', { className: 'wm-note', children: t('memExhaustionResetHint') }),
+    ambiguousExhaustion ? null : jsx('p', { className: 'wm-note', children: t('memExhaustionResetHint') }),
     jsx('div', { className: 'wm-setting-action', children: [
-      jsx(ProductButton, { type: 'submit', className: 'wm-button', disabled: !!busy,
+      jsx(ProductButton, { type: 'submit', className: 'wm-button', disabled: !!busy || ambiguousExhaustion,
         children: busy === account.id ? t('memSaving') : t('memSaveManualStatus') }),
       jsx(ProductButton, { type: 'button', className: 'wm-button', disabled: !!busy,
         onClick: () => cancelDraft('exhaustion', () => $exhaustionDraft.set(null)), children: t('memCancel') })
@@ -10744,7 +10748,7 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
   ] }) : null
   const exhaustionAnchored = !exhaustionDraft
     || (exhaustionDraft.scope_kind === 'window'
-      && rows.some(row => row.id === exhaustionDraft.scope_id && !row.accountMark))
+      && rows.some(row => row.id === exhaustionDraft.scope_id && !row.accountMark && !row.ambiguousId))
     || (exhaustionDraft.scope_kind === 'account'
       && (!rows.length || !accountHolderMarked(account) || rows.some(row => row.accountMark)))
   const field = (label, key, options = {}) => jsxs('label', { className: 'wm-filter', children: [

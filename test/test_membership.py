@@ -760,7 +760,17 @@ class QuotaViewTests(unittest.TestCase):
         self.assertEqual(len({row["row_key"] for row in readings}), 2)
         self.assertTrue(all(row["id"] == "window" and row["ambiguous_id"] and not row["manual"]
                             for row in readings))
-        self.assertEqual(sum(bool(row["manual"]) for row in quota["windows"]), 1)
+        [manual] = [row for row in quota["windows"] if row["manual"]]
+        self.assertTrue(manual["ambiguous_id"])
+        self.assertEqual(manual["basis"], ["manual"])
+
+    def test_a_model_mark_cannot_pick_a_duplicate_id_shared_with_an_account_window(self):
+        window = {"id": "example-model", "label": "Example model"}
+        scope = {"id": "example-model", "kind": "model"}
+        model_window = {**window, "scope": "model"}
+        account_window = {**window, "scope": "account"}
+        self.assertIs(M._matching_provider_window(scope, [model_window]), model_window)
+        self.assertIsNone(M._matching_provider_window(scope, [model_window, account_window]))
 
     def test_provider_reading_and_manual_mark_coexist(self):
         member = membership()

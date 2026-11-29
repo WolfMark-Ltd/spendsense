@@ -1089,12 +1089,18 @@ def declare_exhausted(membership: Mapping[str, Any], *, scope_id: str, scope_kin
 def _matching_provider_window(scope: Mapping[str, Any], provider_windows: Iterable[Mapping[str, Any]]):
     sid = str((scope or {}).get("id") or "")
     kind = str((scope or {}).get("kind") or "window")
+    windows = list(provider_windows or [])
     if kind == "model":
-        matches = [window for window in provider_windows or [] if sid and window.get("scope") == "model"
+        matches = [window for window in windows if sid and window.get("scope") == "model"
                    and (sid in _slug(window.get("id") or window.get("label"))
                         or sid in _slug(window.get("label")))]
+        if len(matches) != 1:
+            return None
+        matched_id = _slug(matches[0].get("id"))
+        if matched_id and sum(_slug(window.get("id")) == matched_id for window in windows) > 1:
+            return None
     else:
-        matches = [window for window in provider_windows or []
+        matches = [window for window in windows
                    if _slug(window.get("id")) == sid or _slug(window.get("label")) == sid]
     # A duplicated provider id cannot confirm or contradict an existing mark.
     return matches[0] if len(matches) == 1 else None
@@ -1278,7 +1284,7 @@ def quota_view(membership: Mapping[str, Any], native: Mapping[str, Any] | None,
             continue
         scope = entry.get("scope") or {}
         sid = str(scope.get("id") or "")
-        evaluated = evaluate_exhaustion(entry, provider_windows=view.get("windows") or [],
+        evaluated = evaluate_exhaustion(entry, provider_windows=provider_windows,
                                         plan=plan, provider_state=view.get("state", "absent"), at=moment)
         if evaluated["status"] == "cleared":
             continue
@@ -1306,6 +1312,8 @@ def quota_view(membership: Mapping[str, Any], native: Mapping[str, Any] | None,
                 "manual": evaluated,
                 "conflict": False,
             }
+            if occurrences[sid] > 1:
+                row["ambiguous_id"] = True
             rows[sid] = row
         else:
             row["basis"] = [*row["basis"], "manual"]
