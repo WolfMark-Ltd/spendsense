@@ -3,8 +3,10 @@ import os
 import pathlib
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -64,6 +66,32 @@ class SupervisorTests(unittest.IsolatedAsyncioTestCase):
             while not (self.root / 'ready').exists():
                 await asyncio.sleep(0.02)
         await asyncio.wait_for(poll(), timeout=4)
+
+    @unittest.skipUnless(sys.platform == 'darwin' or sys.platform.startswith('linux'),
+                         'macOS and Linux process-state verification')
+    async def test_unreaped_zombie_is_not_a_live_group(self):
+        registry = pathlib.Path(os.environ['SPENDSENSE_TEST_REGISTRY'])
+        child = subprocess.Popen([sys.executable, str(ROOT / 'scripts' / 'test_process.py'),
+                                  '--gate', sys.executable, '-c', 'pass'],
+                                 start_new_session=True, stdin=subprocess.PIPE)
+        marker = registry / str(child.pid)
+        try:
+            marker.touch(exist_ok=False)
+            with child.stdin:
+                child.stdin.write(b'1')
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                status = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+                if status and status.si_pid == child.pid:
+                    break
+                await asyncio.sleep(0.02)
+            else:
+                self.fail('child did not exit before the zombie probe')
+            self.assertFalse(group_state(child.pid), 'an exited, unreaped child is not live')
+        finally:
+            child.stdin.close()
+            child.wait(timeout=3)
+        marker.unlink()
 
     @unittest.skipIf(os.name == 'nt', 'POSIX signals')
     async def test_ignores_term_and_requires_kill(self):
