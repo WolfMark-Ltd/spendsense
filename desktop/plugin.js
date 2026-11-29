@@ -5007,10 +5007,51 @@ function profileDraftErrors(draft, t = needsAttentionEn) {
   if (!String(draft.id || '').trim()) errors.push(t('advRulesErrName'))
   if (!String(draft.provider || '').trim()) errors.push(t('advRulesErrProvider'))
   if (!String(draft.kind || '')) errors.push(t('advRulesErrKind'))
+  const cycleDay = Number(draft.cycle_day)
+  if ((draft.billing_cycle_invalid || draft.cycle_day) &&
+      (!Number.isInteger(cycleDay) || cycleDay < 1 || cycleDay > 31)) errors.push(t('advRulesInvalidCycle'))
   if (draft.kind === 'unknown' && draft.monthly_fee_usd) errors.push(t('advRulesErrUnknownFee'))
   if (draft.monthly_fee_usd != null && draft.monthly_fee_usd !== '' && !Number.isFinite(Number(draft.monthly_fee_usd))) errors.push(t('advRulesErrFeeNumber'))
   if (draft.allowance_usd != null && draft.allowance_usd !== '' && !Number.isFinite(Number(draft.allowance_usd))) errors.push(t('advRulesErrAllowanceNumber'))
   return errors
+}
+
+const BILLING_DAYS = Array.from({ length: 31 }, (_, index) => index + 1)
+const BILLING_DATE_FORMAT = {
+  en: new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }),
+  zh: new Intl.DateTimeFormat('zh-CN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+}
+
+function billingDateDisplay(value, locale) {
+  // A stored timestamp can carry an effective time or offset. Show its written
+  // calendar date, leaving the original value in the draft until the user edits.
+  const day = String(value ?? '').match(/^(\d{4}-\d{2}-\d{2})(?:$|[Tt ])/u)?.[1] || ''
+  if (!day || day.startsWith('0000-')) return { day: '', text: '' }
+  const date = new Date(day + 'T00:00:00.000Z')
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) return { day: '', text: '' }
+  return { day, text: (BILLING_DATE_FORMAT[locale] || BILLING_DATE_FORMAT.en).format(date) }
+}
+
+function BillingDateField({ label, value, onChange, t }) {
+  const { day, text } = billingDateDisplay(value, uiLocale(t))
+  return jsxs('label', { className: 'wm-filter', children: [
+    jsx('span', { children: label }),
+    jsxs('span', { className: 'wm-billing-date', children: [
+      jsx('input', { type: 'date', value: day, onChange: event => onChange(event.target.value) }),
+      jsx('span', { className: 'wm-billing-date-display', 'aria-hidden': true, children: text || t('billingDateChoose') })
+    ] })
+  ] })
+}
+
+function BillingDayField({ label, value, onChange, t, required = false, emptyLabel }) {
+  const day = Number(value)
+  return jsxs('label', { className: 'wm-filter', children: [
+    jsx('span', { children: label }),
+    jsx('select', { className: 'wm-billing-day', value: BILLING_DAYS.includes(day) ? day : '',
+      required, onChange: event => onChange(event.target.value),
+      children: [jsx('option', { value: '', disabled: required, children: emptyLabel || t('billingDayChoose') }, ''),
+        ...BILLING_DAYS.map(number => jsx('option', { value: number, children: number }, number))] })
+  ] })
 }
 
 function billingNumberStep(options = {}) {
@@ -5923,7 +5964,7 @@ function goLedgerTab(next) {
 function profileDraft(profile, identity) {
     const [allowanceModel, modelAllowance] = Object.entries(profile.allowances || {})[0] || ['', '']
     return { ...profile, origin: identity,
-      cycle_day: profile?.billing_cycle?.day || 1,
+      cycle_day: profile.billing_cycle_invalid ? '' : (profile.billing_cycle?.day ?? ''),
       rate_input: profile.rate_override?.input ?? '', rate_output: profile.rate_override?.output ?? '',
       rate_cache: profile.rate_override?.cache_read ?? '', allowance_model: allowanceModel,
       allowance_usd: allowanceModel ? modelAllowance : (profile.allowance_usd ?? ''),
@@ -6254,6 +6295,7 @@ function AdvancedBillingRules() {
       className: 'wm-cost-row', children: [
         jsxs('div', { children: [
           jsx('strong', { children: profile.label || profile.id }),
+          profile.billing_cycle_invalid ? jsx('small', { children: t('advRulesInvalidCycle') }) : null,
           jsx('small', { children: [profile.provider, profile.model, profile.kind].filter(Boolean).join(' · ') }),
           jsx('small', { children: profile.kind === 'custom' && profile.rate_override
             ? t('advRulesCustomRate', fmtUsd(profile.rate_override.input), fmtUsd(profile.rate_override.output))
@@ -6276,9 +6318,13 @@ function AdvancedBillingRules() {
         field(t('advRulesFieldKind'), 'kind', { choices: KIND_CHOICES.map(([value]) => [value, t(KIND_LABEL_KEYS[value])]) }),
         field(t('advRulesFieldAllowance'), 'allowance_usd', { type: 'number' }),
         field(t('advRulesFieldAllowanceModel'), 'allowance_model', { placeholder: 'provider/model' }),
-        field(t('advRulesFieldCycleDay'), 'cycle_day', { type: 'number', step: '1' }),
-        field(t('advRulesFieldFrom'), 'effective_from', { type: 'date' }),
-        field(t('advRulesFieldTo'), 'effective_to', { type: 'date' }),
+        jsx(BillingDayField, { label: t('advRulesFieldCycleDay'), value: draft.cycle_day, t,
+          onChange: value => update('cycle_day', value), required: !!draft.billing_cycle_invalid,
+          emptyLabel: draft.billing_cycle_invalid ? undefined : t('billingDayUnset') }),
+        jsx(BillingDateField, { label: t('advRulesFieldFrom'), value: draft.effective_from, t,
+          onChange: value => update('effective_from', value) }),
+        jsx(BillingDateField, { label: t('advRulesFieldTo'), value: draft.effective_to, t,
+          onChange: value => update('effective_to', value) }),
         field(t('advRulesFieldRateInput'), 'rate_input', { type: 'number' }),
         field(t('advRulesFieldRateOutput'), 'rate_output', { type: 'number' }),
         field(t('advRulesFieldRateCache'), 'rate_cache', { type: 'number' })
@@ -6467,6 +6513,10 @@ const PRODUCT_CSS = [
   '.wm-product .wm-custom-form h3,.wm-product .wm-exhaustion-form h3{margin:0;font-size:13px;font-weight:600}',
   '.wm-product .wm-custom-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}',
   '.wm-product .wm-custom-form input,.wm-product .wm-allowance-editor input,.wm-product .wm-exhaustion-form input{width:100%;min-height:34px;border:1px solid var(--ui-stroke-secondary);border-radius:6px;padding:7px 9px;background:var(--ui-fill-primary);color:var(--ui-text-primary);font:inherit}',
+  '.wm-product .wm-billing-day,.wm-product .wm-billing-date input{box-sizing:border-box;width:100%;min-width:0;min-height:34px;border:1px solid var(--ui-stroke-secondary);border-radius:6px;padding:7px 9px;background:var(--ui-fill-primary);color:var(--ui-text-primary);font:inherit}',
+  '.wm-product .wm-billing-date{position:relative;display:block}',
+  '.wm-product .wm-billing-date-display{display:none}',
+  '@supports selector(input::-webkit-datetime-edit){.wm-product .wm-billing-date:not(:focus-within) input::-webkit-datetime-edit{visibility:hidden}.wm-product .wm-billing-date:not(:focus-within) .wm-billing-date-display{display:block;position:absolute;inset-inline:10px 32px;top:50%;transform:translateY(-50%);pointer-events:none;color:var(--ui-text-primary);font-size:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}',
   '.wm-product .wm-allowances{display:grid;gap:9px;padding-top:8px;border-top:1px solid var(--ui-stroke-secondary)}',
   '.wm-product .wm-allowance-editor{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));align-items:end;gap:9px;padding:10px 0;border-top:1px solid var(--ui-stroke-secondary)}',
   '.wm-product .wm-confirm-box{margin-top:10px;padding:11px;border:1px solid var(--wm-attention);border-radius:7px;background:color-mix(in srgb,var(--wm-attention) 7%,transparent)}',
@@ -10673,9 +10723,12 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
         field(t('memCurrency'), 'currency', { choices: [ ['', t('memCurrencyUnknown')],
           ...feeCurrencies({ vocabulary: { currencies: ['USD', 'GBP', 'EUR', 'AUD', 'CAD', 'JPY', 'CNY', 'CHF', 'SEK', 'PLN', 'INR'] } }).map(code => [code, code]) ] }),
         field(t('memBillingFrequency'), 'period', { choices: [['month', t('memPeriodMonthly')], ['year', t('memPeriodYearly')], ['quarter', t('memPeriodQuarterly')], ['week', t('memPeriodWeekly')]] }),
-        field(t('memAnchorDay'), 'anchor_day', { type: 'number' }),
-        field(t('memEffectiveFrom'), 'effective_from', { type: 'date' }),
-        field(t('memEffectiveTo'), 'effective_to', { type: 'date' }),
+        jsx(BillingDayField, { label: t('memAnchorDay'), value: customDraft.anchor_day, t,
+          onChange: value => setPlanField('anchor_day', value), emptyLabel: t('billingDayUnset') }),
+        jsx(BillingDateField, { label: t('memEffectiveFrom'), value: customDraft.effective_from, t,
+          onChange: value => setPlanField('effective_from', value) }),
+        jsx(BillingDateField, { label: t('memEffectiveTo'), value: customDraft.effective_to, t,
+          onChange: value => setPlanField('effective_to', value) }),
         field(t('memModelRestrictions'), 'model_restrictions')
       ] }),
       jsx('div', { className: 'wm-allowances', children: [
@@ -10910,16 +10963,10 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
                   children: [['month', t('memPeriodMonthly')], ['year', t('memPeriodYearly')], ['quarter', t('memPeriodQuarterly')], ['week', t('memPeriodWeekly')]]
                     .map(([value, text]) => jsx('option', { value, children: text }, value)) })
               ] }),
-              jsxs('label', { className: 'wm-filter', children: [
-                jsx('span', { children: t('memRenewsDay') }),
-                jsx('input', { type: 'number', min: '1', max: '31', value: draft.anchor_day,
-                  onChange: event => $membershipDraft.set({ ...draft, anchor_day: event.target.value }) })
-              ] }),
-              jsxs('label', { className: 'wm-filter', children: [
-                jsx('span', { children: t('memEffectiveFrom') }),
-                jsx('input', { type: 'date', value: draft.effective_from,
-                  onChange: event => $membershipDraft.set({ ...draft, effective_from: event.target.value }) })
-              ] }),
+              jsx(BillingDayField, { label: t('memRenewsDay'), value: draft.anchor_day, t, required: true,
+                onChange: value => $membershipDraft.set({ ...draft, anchor_day: value }) }),
+              jsx(BillingDateField, { label: t('memEffectiveFrom'), value: draft.effective_from, t,
+                onChange: value => $membershipDraft.set({ ...draft, effective_from: value }) }),
               jsxs('label', { className: 'wm-filter', children: [
                 jsx('span', { children: t('memReason') }),
                 jsx('select', { value: draft.reason, onChange: event => $membershipDraft.set({ ...draft, reason: event.target.value }),
@@ -17097,7 +17144,11 @@ const I18N = {
     advRulesFieldKind: 'Rule type',
     advRulesFieldAllowance: 'Prepaid balance / allowance (USD)',
     advRulesFieldAllowanceModel: 'Allowance model (optional)',
-    advRulesFieldCycleDay: 'Cycle day',
+    advRulesFieldCycleDay: 'Billing day of the month',
+    billingDayChoose: 'Select a day',
+    billingDayUnset: 'No day set',
+    billingDateChoose: 'Select a date',
+    advRulesInvalidCycle: 'Enter a billing day from 1 to 31 to repair this rule.',
     advRulesFieldFrom: 'Effective from',
     advRulesFieldTo: 'Effective to',
     advRulesFieldRateInput: 'Custom input rate per million (USD)',
@@ -18935,7 +18986,11 @@ const I18N = {
     advRulesFieldKind: '规则类型',
     advRulesFieldAllowance: '预付余额 / 额度（美元）',
     advRulesFieldAllowanceModel: '额度模型（可选）',
-    advRulesFieldCycleDay: '账单日',
+    advRulesFieldCycleDay: '每月账单日',
+    billingDayChoose: '选择日期',
+    billingDayUnset: '未设置',
+    billingDateChoose: '选择日期',
+    advRulesInvalidCycle: '请输入 1 至 31 的账单日以修复此规则。',
     advRulesFieldFrom: '生效自',
     advRulesFieldTo: '生效至',
     advRulesFieldRateInput: '自定义输入单价（美元/百万）',
@@ -19525,7 +19580,7 @@ export const __test = {
   OVERRIDE_REASON_FALLBACK, REASON_LABELS, restoreCatalogueFee, MembershipsPage, MembershipCard, MEMBERSHIP_CSS,
   $membershipExpanded, $membershipTarget, arrangementLabel, attentionActionLabel, queueMembershipTarget,
   membershipTargetDom, weatherReadingLi,
-  billingWrite, billingErrorMessage, billingEvidence, evidenceForMode, profileDraftErrors, profilePayload,
+  billingWrite, billingErrorMessage, billingEvidence, evidenceForMode, profileDraftErrors, profilePayload, billingDateDisplay,
   membershipEntitlementSummary,
   billingNumberStep, $billingDraft, $billingNotice,
   economicsQuery, shouldWaitForAnalytics, awaitOverviewAnalyticsSettled, fxQuery, fxWrite, stageFxDraft, fxErrorMessage, fmtDay, econStatusLabel, econCoverageLabel, econFeeLines,

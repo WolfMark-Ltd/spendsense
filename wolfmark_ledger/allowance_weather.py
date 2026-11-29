@@ -528,6 +528,8 @@ def build_weather_report(
             if pid in priced_cycles:
                 continue
             bounds = billing.cycle_bounds(profile, moment)
+            if bounds is None:
+                continue
             start_ts = mem._epoch(bounds["start"]) or moment
             end_ts = mem._epoch(bounds["end"]) or moment
             span = {"start": bounds["start"], "end": bounds["end"],
@@ -546,7 +548,9 @@ def build_weather_report(
     def pools_for(profile: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
         pid = str(profile.get("id"))
         scope = str(profile.get("_scope") or "profiles")
-        cached = priced_cycles[pid]
+        cached = priced_cycles.get(pid)
+        if cached is None:
+            return [], []  # Invalid cycles are reported once in the report notes.
         span = cached["span"]
         notes: list[str] = []
         if not _profile_in_cycle(profile, span["start_ts"], span["end_ts"]):
@@ -656,6 +660,10 @@ def build_weather_report(
     if profiles_doc.get("error"):
         notes.append(f"Cost rules could not be read ({profiles_doc['error']}); "
                      "rule pace is unavailable.")
+    invalid_cycles = billing.invalid_cycles(profiles_doc)
+    for issue in invalid_cycles:
+        notes.append(f"Cost rule {issue['id']} has an invalid billing cycle; "
+                     "its cycle-dependent allowance is unavailable.")
     if legacy_ignored:
         notes.append(f"{legacy_ignored} legacy subscription arrangement(s) are managed "
                      "in Memberships and excluded from rule pace.")
@@ -674,6 +682,7 @@ def build_weather_report(
         "accounts": accounts_out,
         "unlinked_rules": sorted(unlinked, key=lambda e: str(e.get("label"))),
         "rules_error": profiles_doc.get("error") or "",
+        "invalid_billing_cycles": invalid_cycles,
         "legacy_ignored": legacy_ignored,
         "notes": notes,
     }

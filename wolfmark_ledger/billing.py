@@ -76,6 +76,34 @@ def _allowance_errors(value: Any) -> list[str]:
     return []
 
 
+def _cycle_day(cycle: Any, *, legacy: bool = True) -> int | None:
+    """Return the established calendar-month default or a valid explicit day."""
+    if cycle is None or (isinstance(cycle, dict) and "day" not in cycle):
+        return 1
+    if not isinstance(cycle, dict):
+        return None
+    day = cycle["day"]
+    if legacy:
+        if isinstance(day, str) and day.strip().isascii() and day.strip().isdecimal():
+            try:
+                day = int(day)
+            except ValueError:
+                return None
+        elif isinstance(day, float) and day.is_integer() and 1 <= day <= 31:
+            day = int(day)
+    return day if type(day) is int and 1 <= day <= 31 else None
+
+
+def invalid_cycles(profiles: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Identify unusable cycles separately from unreadable store errors."""
+    invalid = [{"scope": "profiles", "id": str(profile["id"])}
+               for profile in profiles.get("profiles") or []
+               if _cycle_day(profile.get("billing_cycle")) is None]
+    if _cycle_day((profiles.get("defaults") or {}).get("billing_cycle")) is None:
+        invalid.append({"scope": "defaults", "id": "defaults"})
+    return invalid
+
+
 def profiles_path(data_dir: Optional[Path | str] = None) -> Path:
     if data_dir:
         return Path(data_dir) / "billing-profiles.json"
@@ -145,7 +173,7 @@ def _load_profiles(path: Optional[Path | str] = None, *, strict: bool) -> dict[s
                 reason = "profiles contains an incomplete record"
                 break
             if any(key in profile and profile[key] is not None and not isinstance(profile[key], dict)
-                   for key in ("allowances", "billing_cycle", "rate_override")):
+                   for key in ("allowances", "rate_override")):
                 reason = "profiles contains malformed nested settings"
                 break
             if _allowance_errors(profile.get("allowances")):
@@ -344,6 +372,8 @@ def _allowance_report(usage_by_model, allowance_meta, profiles):
     for profile_id, allowances in allowance_meta.items():
         profile = next((p for p in profiles if str(p.get("id")) == profile_id), None) or {}
         bounds = cycle_bounds(profile, None)
+        if bounds is None:
+            continue
         rows = {}
         for (pid, model), used in usage_by_model.items():
             if pid != profile_id:
@@ -410,6 +440,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     # rule, and a route with a known kind is never "unknown arrangement".
     evidence_configured = profile_configured or bool(route_kinds)
     excluded_out_of_cycle = 0
+    excluded_invalid_cycle = 0
     usage_by_model: dict[tuple[str, str], float] = {}
     usage_by_rule: dict[tuple[str, str, str], float] = {}
     allowance_meta: dict[str, dict] = {}
@@ -424,12 +455,22 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         provider_cost = row.get("_provider_cost_usd")
         when = _epoch(row.get("last_seen"))
         profile, source = select(profiles, row.get("provider", ""), row.get("model", ""), when)
-        if profile and profile.get("billing_cycle") and when is not None:
+        if profile and profile.get("billing_cycle") is not None:
             bounds = cycle_bounds(profile, None)  # the current cycle, not the row's own month
-            start = _epoch(bounds["start"]); end = _epoch(bounds["end"])
-            if start is not None and end is not None and not (start <= when < end):
-                excluded_out_of_cycle += 1
+            if bounds is None:
+                # Keep selection precedence: an invalid specific rule must not
+                # reassign calls to a broader rule or a guessed cycle.
+                excluded_invalid_cycle += 1
+                unclassified_calls += 1
+                unclassified_rule_state_unknown_calls += 1
+                unclassified_tokens += row.get("_tokens") or 0
+                unknown_seen = True
                 continue
+            if profile["billing_cycle"] and when is not None:
+                start = _epoch(bounds["start"]); end = _epoch(bounds["end"])
+                if start is not None and end is not None and not (start <= when < end):
+                    excluded_out_of_cycle += 1
+                    continue
         ineligible_call = (row.get("_failure") or row.get("_missing")
                            or row.get("outcome") in {"failed", "error", "call_failed",
                                                       "missing_usage", "usage_missing"})
@@ -631,7 +672,9 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     # Basis of the billing api_equivalent subtotal itself, aggregated over
     # exactly the rows summed above. Mirrors the analytics aggregation
     # (analytics.py): unpriced tokens force incomplete, then per-row bounds.
-    if api_unpriced_tokens:
+    if excluded_invalid_cycle:
+        api_basis, api_reason = "incomplete", "invalid_billing_cycle"
+    elif api_unpriced_tokens:
         api_basis, api_reason = "incomplete", "unpriced_tokens"
     elif "incomplete" in api_bounds:
         api_basis = "incomplete"
@@ -680,6 +723,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         "unclassified_missing_evidence_calls": unclassified_missing_evidence_calls,
         "unclassified_rule_state_unknown_calls": unclassified_rule_state_unknown_calls,
         "excluded_out_of_cycle": excluded_out_of_cycle,
+        "excluded_invalid_cycle": excluded_invalid_cycle,
+        "invalid_billing_cycles": invalid_cycles(profiles),
         "cycle_basis": "per-profile billing cycle, not the reporting window",
         "allowances": _allowance_report(usage_by_model, allowance_meta, profiles.get("profiles") or []),
         "evidence": {
@@ -723,7 +768,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     }
 
 
-def cycle_bounds(profile: dict | None, at: float | None) -> dict:
+def cycle_bounds(profile: dict | None, at: float | None) -> dict | None:
     """Monthly cycle anchored on the profile's billing day (UTC).
 
     The anchor is clamped to the month length, so a day-31 cycle still works in
@@ -732,9 +777,10 @@ def cycle_bounds(profile: dict | None, at: float | None) -> dict:
     """
     import calendar, datetime as _dt
     profile = profile or {}
-    cfg = profile.get("billing_cycle") if isinstance(profile.get("billing_cycle"), dict) else {}
-    day = max(1, min(int(cfg.get("day") or 1), 31))
-    moment = _dt.datetime.fromtimestamp(at, _dt.timezone.utc) if at else _dt.datetime.now(_dt.timezone.utc)
+    day = _cycle_day(profile.get("billing_cycle"))
+    if day is None:
+        return None
+    moment = _dt.datetime.fromtimestamp(at, _dt.timezone.utc) if at is not None else _dt.datetime.now(_dt.timezone.utc)
 
     def anchor(year: int, month: int) -> _dt.datetime:
         last = calendar.monthrange(year, month)[1]
@@ -764,9 +810,13 @@ def validation_errors(profile: dict) -> list[str]:
         errors.append("id is required")
     if not str(profile.get("provider") or "").strip():
         errors.append("provider is required")
-    for key in ("billing_cycle", "rate_override"):
-        if key in profile and profile[key] is not None and not isinstance(profile[key], dict):
-            errors.append(f"{key} must be an object")
+    cycle = profile.get("billing_cycle")
+    if cycle is not None and not isinstance(cycle, dict):
+        errors.append("billing_cycle must be an object")
+    elif _cycle_day(cycle, legacy=False) is None:
+        errors.append("billing_cycle.day must be an integer from 1 to 31")
+    if profile.get("rate_override") is not None and not isinstance(profile["rate_override"], dict):
+        errors.append("rate_override must be an object")
     if str(profile.get("kind") or "") not in KINDS:
         errors.append(f"kind must be one of: {', '.join(KINDS)}")
     if str(profile.get("kind") or "") in {"subscription_included", "subscription_credits", "free"}:
@@ -818,7 +868,7 @@ def _save_locked(profile: dict, target: Path, if_rev: str | None) -> dict:
     if existing is not None:
         if if_rev is None:
             raise ProfileConflict("conflict: editing an existing profile requires if_rev")
-        if if_rev != (existing.get("rev") or ""):
+        if if_rev != (existing.get("rev") or profile_revision(existing)):
             raise ProfileConflict("conflict: this profile changed since you loaded it; reload before saving")
         profiles = [p for p in profiles if str(p.get("id")) != str(profile["id"])]
     profile = {**profile, "rev": profile_revision(profile)}

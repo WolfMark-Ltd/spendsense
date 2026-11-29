@@ -756,10 +756,26 @@ def billing_summary(days: int = Query(30, ge=1, le=365)) -> dict[str, Any]:
             "totals": report.get("totals")}
 
 
+def _editable_billing_profiles(data: dict[str, Any]) -> list[dict[str, Any]]:
+    invalid_ids = {issue["id"] for issue in billing.invalid_cycles(data)
+                   if issue["scope"] == "profiles"}
+    result = []
+    for profile in data.get("profiles", []):
+        entry = {**profile, "rev": profile.get("rev") or billing.profile_revision(profile)}
+        if str(entry["id"]) in invalid_ids:
+            # Keep the stored value intact until repair. Invalid values may
+            # include non-finite numbers that cannot be sent as JSON.
+            entry.pop("billing_cycle", None)
+            entry["billing_cycle_invalid"] = True
+        result.append(entry)
+    return result
+
+
 @router.get("/billing/profiles")
 def billing_profiles() -> dict[str, Any]:
     data = billing.load_profiles()
-    return {"ok": True, "profiles": data.get("profiles", []),
+    return {"ok": True, "profiles": _editable_billing_profiles(data),
+            "invalid_billing_cycles": billing.invalid_cycles(data),
             "error": data.get("error") or "", "loaded": bool(data.get("loaded"))}
 
 
@@ -819,13 +835,14 @@ def billing_save(profile_id: str, profile: dict[str, Any],
         raise HTTPException(status_code=503, detail=f"store_unreadable: {exc}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"ok": True, "profiles": result["profiles"]}
+    return {"ok": True, "profiles": _editable_billing_profiles(result)}
 
 
 @router.delete("/billing/profiles/{profile_id}")
 def billing_delete(profile_id: str) -> dict[str, Any]:
     try:
-        return {"ok": True, **billing.delete_profile(profile_id)}
+        result = billing.delete_profile(profile_id)
+        return {"ok": True, **result, "profiles": _editable_billing_profiles(result)}
     except billing.ProfileStoreUnreadable as exc:
         raise HTTPException(status_code=503, detail=f"store_unreadable: {exc}") from exc
 

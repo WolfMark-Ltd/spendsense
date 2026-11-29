@@ -608,6 +608,7 @@ test('every advanced-rule string exists in English and Chinese', () => {
     'advRulesPhName', 'advRulesFieldLabel', 'advRulesPhOptional', 'advRulesFieldProvider', 'advRulesFieldModel',
     'advRulesFieldKind', 'advRulesFieldAllowance', 'advRulesFieldAllowanceModel', 'advRulesFieldCycleDay',
     'advRulesFieldFrom', 'advRulesFieldTo', 'advRulesFieldRateInput', 'advRulesFieldRateOutput',
+    'billingDayChoose', 'billingDayUnset', 'billingDateChoose',
     'advRulesFieldRateCache', 'advRulesEstimatesNote', 'advRulesSave', 'advRulesCancel']
   for (const key of keys) {
     assert.ok(en[key] !== undefined && en[key] !== key, `en has ${key}`)
@@ -639,6 +640,15 @@ test('billing validators and errors follow the chosen language', () => {
   assert.match(T.billingErrorMessage(new Error('conflict: stale'), translator('zh')), /重新加载/)
   assert.match(T.billingErrorMessage(new Error('boom'), translator('zh')), /后端日志/)
   assert.match(T.billingErrorMessage(new Error('conflict: stale')), /Reload, then save again/)
+})
+
+test('billing dates show a readable calendar day without changing the stored timestamp', () => {
+  const stored = '2026-11-29T23:30:00-08:00'
+  assert.deepEqual(T.billingDateDisplay(stored, 'en'), { day: '2026-11-29', text: '29 Nov 2026' })
+  assert.match(T.billingDateDisplay(stored, 'zh').text, /2026年11月29日/)
+  assert.deepEqual(T.billingDateDisplay('2026-02-29', 'en'), { day: '', text: '' })
+  assert.deepEqual(T.billingDateDisplay(null, 'en'), { day: '', text: '' })
+  assert.equal(T.profilePayload({ id: 'rule', effective_from: stored }).effective_from, stored)
 })
 
 test('every settings string exists in English and Chinese', () => {

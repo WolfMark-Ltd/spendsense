@@ -73,6 +73,37 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(captured.get("route_arrangements"), {"codex": "included"})
         self.assertEqual(captured.get("route_kinds"), {"codex": "subscription_included"})
 
+    def test_billing_cycle_rejects_invalid_days_and_repairs_a_stored_rule(self):
+        import json
+
+        prefix = "/api/plugins/spend-sense/billing/profiles"
+        valid = {"id": "valid", "provider": "test", "kind": "api", "billing_cycle": {"day": 31}}
+        invalid = {**valid, "id": "broken", "billing_cycle": {"day": float("inf")}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "billing-profiles.json"
+            path.write_text(json.dumps({"profiles": [valid, invalid]}), encoding="utf-8")
+            with patch.object(plugin_api.billing, "profiles_path", return_value=path):
+                original = path.read_bytes()
+                for day in ("15th", "15", [], {}, None, True, 0, 32, 2.5):
+                    with self.subTest(day=day):
+                        rejected = self.client.put(f"{prefix}/broken",
+                                                   json={**valid, "billing_cycle": {"day": day}})
+                        self.assertEqual(rejected.status_code, 422)
+                        self.assertIn("billing_cycle.day", rejected.json()["detail"])
+                listing = self.client.get(prefix)
+                self.assertEqual(listing.status_code, 200)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(listing.json()["invalid_billing_cycles"],
+                                 [{"scope": "profiles", "id": "broken"}])
+                broken = listing.json()["profiles"][1]
+                self.assertTrue(broken["billing_cycle_invalid"])
+                self.assertNotIn("billing_cycle", broken)
+                repaired = self.client.put(f"{prefix}/broken",
+                                           json={**valid, "rev": broken["rev"]})
+                self.assertEqual(repaired.status_code, 200)
+                self.assertEqual(self.client.get(prefix).json()["invalid_billing_cycles"], [])
+                self.assertEqual(json.loads(path.read_text())["profiles"][0], valid)
+
     def test_ledger_unexpected_failure_hides_exception_details(self):
         with patch.object(plugin_api, "build_ledger_report", side_effect=RuntimeError("private sentinel")):
             response = self.client.get("/api/plugins/spend-sense/ledger")
