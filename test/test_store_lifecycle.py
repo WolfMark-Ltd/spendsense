@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from wolfmark_ledger import store
 
@@ -147,6 +148,15 @@ class CrossProcessTests(StoreLifecycleCase):
         second = store.connect_writer(path=self.db)
         self.assertIsNot(first, second,
                          "a bumped generation must drop the cached handle")
+
+    def test_failed_marker_replacement_preserves_the_previous_generation(self) -> None:
+        store._write_generation(self.db, 12)
+        marker = store._generation_path(self.db)
+        with patch("wolfmark_ledger.atomic_file.os.replace", side_effect=OSError("fixture")):
+            with self.assertRaises(OSError):
+                store._write_generation(self.db, 13)
+        self.assertEqual(marker.read_text(), "12")
+        self.assertEqual(list(marker.parent.glob("*.tmp")), [])
 
     @unittest.skipIf(os.name == "nt", "Windows locks open files, so erasure there "
                                              "reports EraseBusy instead of unlinking")

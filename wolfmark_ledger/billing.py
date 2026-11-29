@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
 from .aggregate import _reported
+from .atomic_file import atomic_writer
 from .expenditure import call_expenditure, zero_usage_row
 from .filelock import locked as _locked
 
@@ -850,7 +851,6 @@ def save_profile(profile: dict, path: Path | None = None, if_rev: str | None = N
     The whole read-modify-write runs under an exclusive lock, so two profiles
     saved concurrently cannot lose each other's update.
     """
-    import json, os, tempfile
     document = {key: value for key, value in profile.items() if key != "rev"}
     errors = validation_errors(document)
     if errors:
@@ -861,7 +861,6 @@ def save_profile(profile: dict, path: Path | None = None, if_rev: str | None = N
 
 
 def _save_locked(profile: dict, target: Path, if_rev: str | None) -> dict:
-    import json, os, tempfile
     data = _load_profiles(target, strict=True)
     profiles = data.get("profiles", [])
     existing = next((p for p in profiles if str(p.get("id")) == str(profile["id"])), None)
@@ -874,36 +873,21 @@ def _save_locked(profile: dict, target: Path, if_rev: str | None) -> dict:
     profile = {**profile, "rev": profile_revision(profile)}
     profiles.append(profile)
     payload = {"version": data.get("version", 1), "profiles": profiles, "defaults": data.get("defaults") or {}}
-    target.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile("w", dir=target.parent, delete=False, suffix=".tmp")
-    try:
+    with atomic_writer(target) as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.flush(); os.fsync(handle.fileno()); handle.close()
-        os.replace(handle.name, target)
-    finally:
-        if not handle.closed:
-            handle.close()
     return {"profiles": profiles, "path": str(target)}
 
 
 def delete_profile(profile_id: str, path: Path | None = None) -> dict:
-    import json, os, tempfile
     target = Path(path) if path else profiles_path()
     with _locked(target):
         return _delete_locked(profile_id, target)
 
 
 def _delete_locked(profile_id: str, target: Path) -> dict:
-    import json, os, tempfile
     data = _load_profiles(target, strict=True)
     profiles = [p for p in data.get("profiles", []) if str(p.get("id")) != str(profile_id)]
     payload = {"version": data.get("version", 1), "profiles": profiles, "defaults": data.get("defaults") or {}}
-    handle = tempfile.NamedTemporaryFile("w", dir=target.parent, delete=False, suffix=".tmp")
-    try:
+    with atomic_writer(target) as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.flush(); os.fsync(handle.fileno()); handle.close()
-        os.replace(handle.name, target)
-    finally:
-        if not handle.closed:
-            handle.close()
     return {"profiles": profiles, "removed": len(data.get("profiles", [])) != len(profiles)}

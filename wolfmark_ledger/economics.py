@@ -41,8 +41,6 @@ import calendar
 import hashlib
 import json
 import math
-import os
-import tempfile
 import time
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
@@ -55,6 +53,7 @@ from . import membership_store as mstore
 from . import store as ustore
 from .aggregate import _event_result
 from .analytics import build_analytics_report
+from .atomic_file import atomic_writer
 from .filelock import locked as _locked
 from .pricing import Catalogue, RateMemo, load_catalogue
 
@@ -586,16 +585,8 @@ def save_fx(entries: list[dict[str, Any]], path: Path | str | None = None, *,
         if current["loaded"]:
             if if_rev is not None and if_rev != current["rev"]:
                 raise FxConflict("conflict: FX rates changed; reload before saving")
-        handle = tempfile.NamedTemporaryFile("w", dir=target.parent, delete=False, suffix=".tmp")
-        try:
+        with atomic_writer(target) as handle:
             json.dump(payload, handle, indent=2, sort_keys=True)
-            handle.flush()
-            os.fsync(handle.fileno())
-            handle.close()
-            os.replace(handle.name, target)
-        finally:
-            if not handle.closed:
-                handle.close()
     return {"rates": payload["rates"], "path": str(target), "rev": fx_revision(payload["rates"])}
 
 

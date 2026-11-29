@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
 from . import membership as mem
+from .atomic_file import atomic_writer
 from .filelock import locked as _locked, shared as _shared
 
 STORE_NAME = "memberships.json"
@@ -769,17 +770,9 @@ def _write(accounts: Iterable[Mapping[str, Any]], target: Path) -> None:
     if errors:
         raise ValueError("; ".join(errors))
     payload = {"version": STORE_VERSION, "accounts": records}
-    target.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile("w", dir=target.parent, delete=False, suffix=".tmp")
-    try:
+    with atomic_writer(target) as handle:
         json.dump(payload, handle, indent=2, sort_keys=True, default=str)
-        handle.flush()
-        os.fsync(handle.fileno())
-        handle.close()
-        os.replace(handle.name, target)
-    finally:
-        if not handle.closed:
-            handle.close()
+
 
 
 def save_account(account: Mapping[str, Any], path: Optional[Path | str] = None,

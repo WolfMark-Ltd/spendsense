@@ -6,7 +6,6 @@ Unreadable existing documents are never repaired or overwritten implicitly.
 """
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import math
@@ -18,6 +17,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import billing, membership
+from .atomic_file import sync_parent_directory as _sync_parent_directory
 from .filelock import locked
 
 DEFAULT_THRESHOLDS = [50, 80, 100]
@@ -43,26 +43,6 @@ class BudgetStoreUnreadable(RuntimeError):
 class BudgetStoreDurabilityError(OSError):
     """The budget file changed, but its directory durability is unconfirmed."""
 
-
-def _sync_parent_directory(directory: Path) -> None:
-    """Sync a replaced budget filename where directory fsync is supported."""
-    if os.name == 'nt':
-        return
-    unsupported = {errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
-    try:
-        fd = os.open(directory, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
-    except OSError as exc:
-        if exc.errno in unsupported:
-            return
-        raise
-    try:
-        try:
-            os.fsync(fd)
-        except OSError as exc:
-            if exc.errno not in unsupported:
-                raise
-    finally:
-        os.close(fd)
 
 
 def store_path() -> Path:

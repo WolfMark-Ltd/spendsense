@@ -22,7 +22,6 @@ import hashlib
 import json
 import math
 import os
-import tempfile
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +32,7 @@ from . import discovery
 from . import membership as mem
 from . import news_briefing
 from . import store as usage_store
+from .atomic_file import atomic_writer
 from .filelock import locked as _locked
 from .pricing import PROVIDER_ALIASES, Catalogue
 
@@ -123,20 +123,8 @@ def _read_json(target: Path) -> tuple[Optional[dict[str, Any]], str]:
 
 
 def _atomic_write_json(target: Path, payload: Mapping[str, Any]) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile("w", dir=target.parent, delete=False,
-                                         suffix=".tmp", encoding="utf-8")
-    try:
+    with atomic_writer(target) as handle:
         json.dump(payload, handle, indent=2, sort_keys=True, default=str)
-        handle.flush()
-        os.fsync(handle.fileno())
-        handle.close()
-        os.replace(handle.name, target)
-    finally:
-        if not handle.closed:
-            handle.close()
-        if os.path.exists(handle.name):
-            os.unlink(handle.name)
 
 
 def _now_iso(now: Optional[float] = None) -> str:
