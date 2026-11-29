@@ -81,8 +81,12 @@ class SupervisorTests(unittest.IsolatedAsyncioTestCase):
                 child.stdin.write(b'1')
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
-                status = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
-                if status and status.si_pid == child.pid:
+                # Inspect the child without waiting or polling Popen, either
+                # of which can reap it. macOS CPython 3.12 has no os.waitid.
+                status = subprocess.check_output(
+                    ['/bin/ps', '-p', str(child.pid), '-o', 'stat='],
+                    text=True, timeout=2).strip()
+                if status.startswith('Z'):
                     break
                 await asyncio.sleep(0.02)
             else:
