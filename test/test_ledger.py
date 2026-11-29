@@ -15,9 +15,13 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from wolfmark_ledger.aggregate import build_report
+from wolfmark_ledger.db import LedgerUnavailable, connect_readonly
+from wolfmark_ledger.expenditure import call_expenditure, zero_usage_row
 from wolfmark_ledger.pricing import Catalogue, Rate, Tier, load_catalogue
 
 
@@ -95,6 +99,23 @@ class LedgerTestCase(unittest.TestCase):
         )
         conn.commit()
         conn.close()
+
+    def test_read_only_uri_treats_hash_as_part_of_the_path(self):
+        target = self.db.with_name("usage #1.db")
+        self.db.rename(target)
+        with closing(connect_readonly(target)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 2)
+            connection.execute("PRAGMA query_only=OFF")
+            with self.assertRaises(sqlite3.OperationalError):
+                connection.execute("CREATE TABLE never_created (id INTEGER)")
+
+    def test_unreadable_database_closes_rejected_handle(self):
+        connection = sqlite3.connect(":memory:")
+        with patch("wolfmark_ledger.db.sqlite3.connect", return_value=connection):
+            with self.assertRaisesRegex(LedgerUnavailable, "no session_model_usage"):
+                connect_readonly(self.db)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            connection.execute("SELECT 1")
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -346,6 +367,23 @@ class SessionTitlePrivacyTests(LedgerTestCase):
         # Session identity and metrics survive; only the free-form title goes.
         ids = {session["session_id"] for session in report["recent_sessions"]}
         self.assertEqual(ids, {"s1", "s2"})
+
+
+
+class ExpenditureTests(unittest.TestCase):
+    def test_evidence_precedence_and_explicit_zero(self):
+        self.assertEqual(call_expenditure(billing_class="included", reported_usd=2,
+                                         native_effective_usd=3, catalogue_usd=4), (0.0, "included"))
+        self.assertEqual(call_expenditure(reported_usd=2, native_effective_usd=3,
+                                         catalogue_usd=4), (2, "reported"))
+        self.assertEqual(call_expenditure(native_effective_usd=0, catalogue_usd=4), (0, "effective"))
+        self.assertEqual(call_expenditure(catalogue_usd=4), (4, "catalogue"))
+        self.assertEqual(call_expenditure(), (None, "unpriced"))
+
+    def test_failed_zero_usage_requires_both_outcome_and_zero_tokens(self):
+        self.assertTrue(zero_usage_row({"outcome": "call_failed", "_tokens": 0}))
+        self.assertFalse(zero_usage_row({"outcome": "call_failed", "_tokens": 1}))
+        self.assertFalse(zero_usage_row({"outcome": "missing_usage", "_tokens": 0}))
 
 
 if __name__ == "__main__":
