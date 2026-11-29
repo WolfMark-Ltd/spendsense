@@ -17,7 +17,7 @@ const suites = {
     ['news-render', 61, true], ['node-runner', 5], ['plugin', 70], ['recount', 16],
     ['overview-render', 11, true],
     ['overview-scheduling', 6, true],
-    ['reports-layout.chromium', { posix: 19, win32: 16 }], ['reports-layout.devtools', 11],
+    ['reports-layout.chromium', { posix: 19, win32: 17 }], ['reports-layout.devtools', 11],
     ['sidebar', 62, true], ['ui-labels', 58], ['connection-status', 9, true],
     ['usage-render', 12, true],
     ['ux-primitives', 35, true], ['weather', 11], ['weather-render', 9, true],

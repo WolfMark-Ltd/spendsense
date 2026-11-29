@@ -238,6 +238,11 @@ if (WINDOWS) {
     }
   })
 
+  test('Windows teardown reports a nonzero browser exit even when the job is empty', async () => {
+    const { child, exited } = spawnOwnedChild('process.exit(7)', [], { group: false })
+    await assert.rejects(stopChromium({ child, exited, group: false }), /could not verify cleanup/)
+  })
+
   test('Windows teardown reports natural exit only when the browser job is empty', async () => {
     const scratch = mkdtempSync(join(tmpdir(), 'wm-job-clean-'))
     const pidFile = join(scratch, 'pid')
