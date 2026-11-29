@@ -25,10 +25,13 @@ from typing import Any, Optional
 
 M = 1_000_000
 
-# Provenance vocabulary. ``models_dev_route`` is the PRIMARY basis: an exact
-# provider/model/variant row in Hermes's models.dev catalogue. ``official_verified``
-# means a rate additionally checked against the provider's own documentation.
-PROVENANCES = ("official_verified", "models_dev_route", "third_party", "approximate", "unpriced")
+# Provenance vocabulary, in resolution precedence. ``models_dev_route`` is the
+# PRIMARY basis: an exact provider/model/variant row in Hermes's models.dev
+# catalogue. ``official_verified`` means a rate additionally checked against
+# the provider's own documentation. ``provider_native`` is a Hermes
+# per-credential resolver row, which resolve_rate emits on native hits.
+PROVENANCES = ("official_verified", "models_dev_route", "provider_native",
+               "third_party", "approximate", "unpriced")
 
 # Hermes billing-route slugs -> models.dev provider ids. Only explicit,
 # documented equivalences belong here. A route that is not listed is looked up
@@ -380,7 +383,9 @@ class RateMemo:
     def _freeze_native(self, native: Any) -> Any:
         if native is None:
             return None
-        if getattr(native, "as_of", None) == self._as_of:
+        if not getattr(native, "as_of", None) or native.as_of == self._as_of:
+            # An honestly unknown stamp stays unknown: freezing it to the
+            # memo time would fabricate a freshness the evidence never had.
             return native
         import dataclasses as _dc
 
@@ -516,7 +521,7 @@ def _num(value: Any) -> Optional[float]:
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) and number >= 0 else None
 
@@ -665,7 +670,7 @@ def _windowed_rate(rate: Rate, windows: tuple, at: Optional[float]) -> Rate:
     return rate
 
 
-def load_official(path: Optional[Path] = None) -> dict[tuple[str, str], tuple[Rate, str]]:
+def load_official(path: Optional[Path] = None) -> dict[tuple[str, str], tuple[Rate, str, tuple]]:
     """Selectively verified rates, checked against a provider's own documentation.
 
     Empty by default. This is an editorial overlay for important rates, gaps and
@@ -678,41 +683,46 @@ def load_official(path: Optional[Path] = None) -> dict[tuple[str, str], tuple[Ra
         raw = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    out: dict[tuple[str, str], tuple[Rate, str]] = {}
-    for row in raw.get("verified") or []:
+    out = {}
+    if not isinstance(raw, dict) or not isinstance(raw.get("verified"), list):
+        return out
+    rate_keys = ("input", "output", "cache_read", "cache_write")
+    for row in raw["verified"]:
         if not isinstance(row, dict):
             continue
         provider = str(row.get("provider") or "").lower().strip()
         model = str(row.get("model") or "").strip()
         if not provider or not model:
             continue
-        try:
-            tiers = [t for t in (_tier_from_dict(raw_tier)
-                                 for raw_tier in row.get("tiers") or []) if t]
-            tiers.sort(key=lambda t: t.threshold)
-            rate = Rate(
-                input=float(row["input"]), output=float(row["output"]),
-                cache_read=float(row["cache_read"]) if row.get("cache_read") is not None else None,
-                cache_write=float(row["cache_write"]) if row.get("cache_write") is not None else None,
-                tiers=tuple(tiers),
-                cache_write_rates=_write_rates(row.get("cache_write_rates")),
-            )
-        except (KeyError, TypeError, ValueError):
+        base = {key: _num(row.get(key)) for key in rate_keys}
+        if base["input"] is None or base["output"] is None or any(
+            row.get(key) is not None and base[key] is None for key in rate_keys
+        ):
             continue
+        raw_tiers = row.get("tiers") or []
+        raw_windows = row.get("windows") or []
+        if not isinstance(raw_tiers, list) or not isinstance(raw_windows, list):
+            continue
+        tiers = [t for t in (_tier_from_dict(raw_tier) for raw_tier in raw_tiers) if t]
+        tiers.sort(key=lambda t: t.threshold)
+        rate = Rate(**base, tiers=tuple(tiers),
+                    cache_write_rates=_write_rates(row.get("cache_write_rates")))
         windows = []
-        for window in row.get("windows") or []:
+        for window in raw_windows:
             try:
-                start = int(window["start_minute"]); end = int(window["end_minute"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            days = window.get("days")
-            days = frozenset(int(d) for d in days) if isinstance(days, list) and days else None
-            def opt(key):
-                value = window.get(key)
-                return float(value) if isinstance(value, (int, float)) else None
-            windows.append((days, start, end, opt("input"), opt("output"),
-                            opt("cache_read"), opt("cache_write")))
-        out[(provider, model)] = (rate, str(row.get("verified_at") or ""), tuple(windows))
+                start = int(window["start_minute"])
+                end = int(window["end_minute"])
+                days = window.get("days")
+                days = frozenset(int(d) for d in days) if isinstance(days, list) and days else None
+            except (KeyError, TypeError, ValueError, OverflowError):
+                break
+            values = tuple(_num(window.get(key)) for key in rate_keys)
+            if any(window.get(key) is not None and value is None
+                   for key, value in zip(rate_keys, values)):
+                break
+            windows.append((days, start, end, *values))
+        else:
+            out[(provider, model)] = (rate, str(row.get("verified_at") or ""), tuple(windows))
     return out
 
 

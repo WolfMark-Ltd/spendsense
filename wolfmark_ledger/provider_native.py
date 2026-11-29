@@ -150,7 +150,7 @@ def _per_mtok(value: Any) -> Optional[float]:
         return None
     try:
         rate = float(value) * 1_000_000.0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(rate) or rate < 0:
         return None
@@ -231,15 +231,12 @@ def _row_rate(provider: str, model: str, row: dict[str, Any], as_of: str) -> Opt
     original: dict[str, Any] = raw_original if isinstance(raw_original, dict) else {}
     list_in = _per_mtok(original.get("prompt"))
     list_out = _per_mtok(original.get("completion"))
-    if list_in is None or list_out is None:
-        original = {}
-        list_in = list_out = None
-        list_read = None
-    else:
-        raw_list_read = original.get("input_cache_read")
-        list_read = _per_mtok(raw_list_read)
-        if raw_list_read is not None and list_read is None:
-            list_read = None
+    raw_list_read = original.get("input_cache_read")
+    list_read = _per_mtok(raw_list_read)
+    # Reject a malformed list basis as a unit while retaining independently
+    # valid effective rates. Omitted cache metadata remains unknown.
+    if list_in is None or list_out is None or (raw_list_read is not None and list_read is None):
+        list_in = list_out = list_read = None
     return NativeRate(
         provider=provider,
         model=model,
@@ -321,5 +318,8 @@ def lookup(provider: str, model: str, *, allow_fetch: bool = True) -> Optional[N
     for candidate in (name, name.split("/")[-1] if "/" in name else name):
         row = rows.get(candidate)
         if row is not None:
-            return _row_rate(route, candidate, row, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            # Hermes rows carry no evidence timestamp of their own, so the
+            # freshness is honestly unknown ("") rather than stamped with the
+            # lookup time, which would present cached rows as freshly fetched.
+            return _row_rate(route, candidate, row, "")
     return None

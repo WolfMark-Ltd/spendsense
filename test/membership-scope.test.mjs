@@ -2533,6 +2533,42 @@ test('PR-C: account exhaustion form opens under the account button; cancel retur
   assert.ok(document.activeElement === button, 'cancel returns focus to the opener')
 })
 
+test('a draft can be cancelled when a refresh makes its window ambiguous', async () => {
+  queryClient.clear(); transportCtl.reset()
+  $testConnectionId.set('gateway-a'); $testProfile.set('default')
+  T.$membershipExpanded.set({ origin: null, ids: [] })
+  T.$ledgerTab.set('memberships')
+  const windowRow = { id: 'weekly', label: 'Weekly', scope: 'account', state: 'live',
+    basis: ['provider_reported'], used_percent: 50 }
+  const sub = account('openai-codex:default', {
+    family: 'openai-codex', label: 'main', effective_arrangement: 'subscription',
+    quota: { windows: [windowRow] }
+  })
+  transportCtl.respond(call => call.path === '/membership/accounts'
+    ? { ok: true, accounts: [sub], store: { loaded: true, error: '' }, notes: [] }
+    : { ok: true })
+  const { container } = await boot()
+  await flush(4)
+  const card = container.querySelector('[data-account="openai-codex:default"]')
+  await openCard(card)
+  const mark = card.querySelector('[data-window="weekly"] [data-action="mark-exhausted"]')
+  await React.act(async () => { mark.click() })
+  assert.ok(card.querySelector('[data-window="weekly"] form.wm-exhaustion-form'))
+  await React.act(async () => {
+    const snapshot = T.$membershipSnapshot.get()
+    T.$membershipSnapshot.set({ ...snapshot, accounts: [{
+      ...sub, quota: { windows: [1, 2].map(n => ({
+        ...windowRow, ambiguous_id: true, row_key: 'weekly:' + n
+      })) }
+    }] })
+  })
+  const form = card.querySelector('form.wm-exhaustion-form')
+  assert.ok(form.querySelector('button[type="submit"]').disabled)
+  assert.match(form.textContent, /Multiple provider windows share this name/)
+  await clickByText(form, 'Cancel')
+  assert.equal(card.querySelector('form.wm-exhaustion-form'), null)
+})
+
 test('PR-C: exhaustion save shows Saving, and a failed save keeps the draft with an alert', async () => {
   queryClient.clear(); transportCtl.reset()
   $testConnectionId.set('gateway-a'); $testProfile.set('default')

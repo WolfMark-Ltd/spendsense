@@ -2,6 +2,10 @@
 import asyncio
 import ctypes as c
 from ctypes import wintypes as w
+import os
+from pathlib import Path
+import subprocess
+import sys
 import time
 
 kernel = c.WinDLL('kernel32', use_last_error=True)
@@ -88,3 +92,41 @@ class Job:
 
     def close(self):
         close_handle(self.handle)
+
+
+def supervise_browser(command):
+    """Keep the browser in its own nested job until the Node owner closes stdin."""
+    if not os.environ.get('SPENDSENSE_TEST_REGISTRY'):
+        raise RuntimeError('Windows browser jobs require the managed test runner')
+    job = Job()
+    child = None
+    try:
+        gate = Path(__file__).with_name('test_process.py')
+        child = subprocess.Popen([sys.executable, str(gate), '--gate', *command],
+                                 stdin=subprocess.PIPE)
+        job.assign(child.pid)
+        with child.stdin:
+            child.stdin.write(b'1')
+        # EOF also covers an interrupted Node owner. The outer managed job
+        # bounds this broker and every child even if this broker dies.
+        sys.stdin.buffer.read(1)
+        message, forced = asyncio.run(job.settle(natural_exit=True))
+        if forced:
+            print(f'Chromium cleanup {message}', file=sys.stderr)
+            return 10
+        if (code := child.wait(timeout=3)) != 0:
+            print(f'Chromium exited with status {code} (Windows job verified empty)', file=sys.stderr)
+            return 11
+        return 0
+    finally:
+        try:
+            if child is not None:
+                child.stdin.close()
+        finally:
+            job.close()
+            if child is not None:
+                child.wait(timeout=3)
+
+
+if __name__ == '__main__':
+    sys.exit(supervise_browser(sys.argv[1:]))

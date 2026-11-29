@@ -120,6 +120,17 @@ class NewsApiTests(unittest.TestCase):
         response = self.client.put(self.base() + "/news/settings", json={})
         self.assertEqual(response.status_code, 422)
 
+    def test_put_settings_directory_sync_failure_reports_uncertain_write(self):
+        from wolfmark_ledger.atomic_file import AtomicWriteUncertain
+
+        with patch.object(plugin_api.news_mod, "save_settings",
+                          side_effect=AtomicWriteUncertain(
+                              "file replaced but directory sync failed")):
+            response = self.client.put(self.base() + "/news/settings",
+                                       json={"live_updates": True})
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("news_write_uncertain", response.json()["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

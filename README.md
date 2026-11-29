@@ -7,7 +7,7 @@
   <a href="https://github.com/WolfMark-Ltd/spendsense/actions/workflows/ci.yml"><img src="https://github.com/WolfMark-Ltd/spendsense/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/Hermes-%3E%3D0.22.5-informational" alt="Requires Hermes 0.22.5 or newer" />
   <img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="GPL-3.0 license" />
-  <img src="https://img.shields.io/badge/version-0.6.50-informational" alt="Version 0.6.50" />
+  <img src="https://img.shields.io/badge/version-0.6.51-informational" alt="Version 0.6.51" />
   <a href="https://coderabbit.ai"><img src="https://img.shields.io/coderabbit/prs/github/WolfMark-Ltd/spendsense?label=Reviewed%20by%20CodeRabbit&logo=coderabbit" alt="Reviewed by CodeRabbit" /></a>
   <a href="https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source"><img src="https://www.greptile.com/badge.svg" alt="Greptile: The War on Bugs" /></a>
   <a href="https://github.com/WolfMark-Ltd/spendsense"><img src="https://img.shields.io/github/stars/WolfMark-Ltd/spendsense?logo=github" alt="GitHub stars" /></a>
@@ -271,7 +271,9 @@ its cleanup and reporting checks.
 
 Each test file or Python suite has a five-minute deadline. Ctrl-C or TERM stops the current
 run. On macOS and Linux, the supervisor sends TERM and then KILL if necessary,
-and checks that the owned groups have no live members. Shared Chromium launches
+and checks that the owned groups have no live members. On macOS the supervisor
+verifies liveness against the process table, which distinguishes an unreaped
+zombie from a live member. Shared Chromium launches
 publish their detached group before the browser can start. Nested supervisors
 publish their registries before launching workers so the outer supervisor can
 verify their groups even if an intermediate worker dies. Legacy browser tests
@@ -279,7 +281,10 @@ are supervised through their inherited group. Processes that independently
 leave a group without registering, including platform-specific browser helpers,
 are outside this guarantee. On Windows the managed Python runner uses a Job
 Object, releases its startup gate only after assignment, and checks that the job
-is empty after termination. Native Windows Chromium acceptance is outside CI.
+is empty after termination. The shared Chromium lifecycle uses a nested job
+to verify its own descendants independently, and forced termination is
+reported as a failure. Windows CI exercises that lifecycle with real child
+processes. Native Windows Chromium layout acceptance is outside CI.
 
 The OS releases the advisory lock on owner exit. If cleanup is incomplete or the
 supervisor dies during a run, the persistent `active-run` marker blocks new

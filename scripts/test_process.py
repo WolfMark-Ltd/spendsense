@@ -4,6 +4,7 @@ import os
 import pathlib
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -14,6 +15,21 @@ class RunFailed(RuntimeError):
 
 
 def group_state(group):
+    if sys.platform == 'darwin':
+        # On macOS, killpg(group, 0) can report EPERM for an unreaped zombie-only
+        # group. Verify liveness from the process table instead. Lookup failures
+        # and permission errors from real signals still fail cleanup.
+        result = subprocess.run(['/bin/ps', '-axo', 'pgid=,stat='], check=True,
+                                capture_output=True, text=True, timeout=2)
+        rows = result.stdout.splitlines()
+        if not rows:
+            raise RuntimeError('macOS process table returned no rows')
+        for row in rows:
+            pgid, state = row.split()
+            if int(pgid) == group and not state.startswith('Z'):
+                return True
+        return False
+
     try:
         os.killpg(group, 0)
     except ProcessLookupError:
@@ -194,6 +210,5 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--gate']:
     if sys.stdin.buffer.read(1) != b'1':
         sys.exit(125)
     if os.name == 'nt':
-        import subprocess
         sys.exit(subprocess.call(sys.argv[2:], stdin=subprocess.DEVNULL))
     os.execvp(sys.argv[2], sys.argv[2:])

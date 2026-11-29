@@ -169,9 +169,12 @@ class RateMemoTests(unittest.TestCase):
         self.assertEqual(peak.rate.input, 3.0)
         self.assertEqual(off.rate.input, 2.0)
 
-    def test_as_of_freezes_per_report(self):
+    def test_unknown_native_as_of_stays_unknown_per_report(self):
         memo = RateMemo(self.book, as_of="2026-10-29T12:00:00Z")
         n1 = memo.native("nouslike", "n0")
         n2 = memo.native("nouslike", "n0")
-        self.assertEqual(n1.as_of, "2026-10-29T12:00:00Z")
+        # Hermes rows carry no evidence timestamp: the memo keeps the honest
+        # unknown stamp (stable and cached per report) instead of freezing
+        # its own build time over it as a fabricated data vintage.
+        self.assertEqual(n1.as_of, "")
         self.assertIs(n1, n2)

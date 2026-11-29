@@ -6,6 +6,7 @@ network. The resolver is injected, so the suite never touches ``hermes_cli``.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 import time
@@ -15,7 +16,30 @@ from contextlib import closing
 from pathlib import Path
 
 from wolfmark_ledger import analytics, provider_native, store
-from wolfmark_ledger.pricing import Catalogue, Rate, load_catalogue, resolve_rate
+from wolfmark_ledger.pricing import Catalogue, Rate, load_catalogue, load_official, resolve_rate
+
+class PricingInputTests(unittest.TestCase):
+    def test_editorial_overlay_rejects_bad_base_and_window_rates(self):
+        base = {"provider": "test", "model": "ok", "input": 0, "output": 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "official.json"
+            path.write_text(json.dumps({"verified": [
+                base, {**base, "model": "bad-base", "input": float("nan")},
+                {**base, "model": "bad-cache", "cache_read": float("inf")},
+                {**base, "model": "bad-window", "windows": [
+                    {"start_minute": 5, "end_minute": 15, "output": float("inf")}
+                ]},
+            ]}), encoding="utf-8")
+            self.assertEqual(list(load_official(path)), [("test", "ok")])
+
+    def test_malformed_native_list_cache_withholds_only_the_list_basis(self):
+        bad = {**NOUS_ROW, "original": {**NOUS_ROW["original"], "input_cache_read": "bad"}}
+        parsed = provider_native._row_rate("nous", "model", bad, "")
+        self.assertIsNone(parsed.list_rate())
+        self.assertEqual(parsed.effective_rate().input, NOUS_EFFECTIVE[0])
+        omitted = {**NOUS_ROW, "original": {"prompt": "0.000001", "completion": "0.000002"}}
+        self.assertIsNotNone(provider_native._row_rate("nous", "model", omitted, "").list_rate())
+
 
 NOW = 1_764_000_000.0
 
@@ -112,6 +136,15 @@ class ProviderNativeTestCase(unittest.TestCase):
                          NOUS_LIST)
         listed = native.list_rate()
         self.assertEqual((listed.input, listed.output, listed.cache_read), NOUS_LIST)
+
+    def test_native_freshness_is_unknown_rather_than_stamped_with_now(self):
+        # Hermes rows carry no evidence timestamp of their own, so a lookup
+        # must not present the lookup time as the data vintage: a cached row
+        # would otherwise look freshly fetched on the rates endpoint.
+        self.inject({"nous": {"deepseek/deepseek-v4.1-flash-1017": dict(NOUS_ROW)}})
+        native = provider_native.lookup("nous", "deepseek/deepseek-v4.1-flash-1017")
+        self.assertIsNotNone(native)
+        self.assertEqual(native.as_of, "")
 
     def test_row_without_original_falls_back_to_effective_for_the_list_hit(self):
         # A row with no "original" may back the standard list valuation only
@@ -280,6 +313,28 @@ class ProviderNativeTestCase(unittest.TestCase):
         self.assertIsNotNone(hit2)
         self.assertEqual(hit2.provenance, "third_party")
         self.assertIsNone(native2)
+
+    def test_every_emitted_provenance_is_in_the_declared_vocabulary(self):
+        from wolfmark_ledger.pricing import PROVENANCES
+
+        card = Rate(input=0.9, output=4.5, cache_read=0.09, cache_write=None)
+        book = Catalogue({"nous": {"other": card}}, "fixture", "test", "2026-11-25", "1")
+        self.inject({"nous": {"m": dict(NOUS_ROW)}})
+        catalogue_hit, _ = resolve_rate(book, "nous", "other")
+        native_hit, _ = resolve_rate(book, "nous", "m")
+        foreign = Catalogue({"openrouter": {"other-model": card}},
+                            "fixture", "test", "2026-11-25", "1")
+        borrowed_hit, _ = resolve_rate(foreign, "nous", "other-model",
+                                       allow_third_party=True, allow_approximate=False)
+        emitted = {catalogue_hit.provenance, native_hit.provenance,
+                   borrowed_hit.provenance}
+        self.assertEqual(emitted, {"models_dev_route", "provider_native", "third_party"})
+        for level in emitted:
+            self.assertIn(level, PROVENANCES)
+        # Compatibility: the pre-existing levels keep their relative order.
+        existing = [level for level in PROVENANCES if level != "provider_native"]
+        self.assertEqual(existing, ["official_verified", "models_dev_route", "third_party",
+                                    "approximate", "unpriced"])
 
     # -- 4. graceful degradation ------------------------------------------
     def test_missing_host_resolver_degrades_to_the_old_behaviour(self):

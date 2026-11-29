@@ -10,10 +10,12 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from wolfmark_ledger import allowance_weather as W
 from wolfmark_ledger import membership as M
@@ -431,6 +433,62 @@ class PoolWeatherTests(WeatherCase):
         pool = self.account_entry(self.report())["rules"][0]
         self.assertEqual(pool["used_usd"], 10.0)
         self.assertEqual(pool["consumed_fraction"], 0.2)
+
+    def test_weather_withholds_only_the_rule_with_an_invalid_cycle(self):
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([
+            {"id": "broken", "provider": "test", "model": "alternate", "kind": "api",
+             "allowance_usd": 10.0, "billing_cycle": {"day": "15th"}},
+            {"id": "valid", "provider": "test", "kind": "api",
+             "allowance_usd": 10.0, "billing_cycle": {"day": 1}},
+        ])
+        self.create_events([{"input_tokens": 1_000_000}], baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        report = self.report()
+        self.assertEqual(report["invalid_billing_cycles"], [{"scope": "profiles", "id": "broken"}])
+        self.assertEqual([rule["profile_id"] for rule in self.account_entry(report)["rules"]], ["valid"])
+        self.assertTrue(any("invalid billing cycle" in note for note in report["notes"]))
+
+    def test_invalid_named_defaults_cannot_borrow_the_global_default_cycle(self):
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([
+            {"id": "defaults", "provider": "test", "model": "alternate", "kind": "api",
+             "allowance_usd": 50.0, "billing_cycle": {"day": "bad"}},
+        ], defaults={"kind": "api", "allowance_usd": 10.0, "billing_cycle": {"day": 1}})
+        self.create_events([{"input_tokens": 1_000_000}], baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        report = self.report()
+        self.assertEqual(self.account_entry(report)["rules"], [])
+        [pool] = report["unlinked_rules"]
+        self.assertEqual((pool["profile_id"], pool["scope"], pool["used_usd"]),
+                         ("defaults", "defaults", 2.0))
+        self.assertEqual(report["invalid_billing_cycles"], [{"scope": "profiles", "id": "defaults"}])
+
+    def test_two_rules_with_the_same_cycle_read_that_window_once(self):
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([
+            {"id": "route", "provider": "test", "kind": "api",
+             "allowance_usd": 10.0, "billing_cycle": {"day": 1}},
+            {"id": "model", "provider": "test", "kind": "api", "model": "m",
+             "allowance_usd": 10.0, "billing_cycle": {"day": 1}},
+        ])
+        self.create_events([{"input_tokens": 1_000_000}], baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        with patch.object(store, "query_calls", wraps=store.query_calls) as query:
+            rules = self.account_entry(self.report())["rules"]
+        self.assertEqual(len(rules), 2)
+        self.assertEqual(sorted(rule["used_usd"] for rule in rules), [0.0, 2.0])
+        query.assert_called_once()
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "requires POSIX time zones")
+    def test_naive_rule_dates_use_the_billing_profile_timezone(self):
+        start = datetime(2026, 6, 30, 23, 30, tzinfo=timezone.utc).timestamp()
+        try:
+            with patch.dict(os.environ, {"TZ": "Europe/London"}):
+                time.tzset()
+                self.assertFalse(W._profile_in_cycle({"effective_to": "2026-07-01"}, start, start + 86400))
+        finally:
+            time.tzset()
 
     def test_rule_outside_its_effective_dates_is_skipped(self):
         self.write_store([account("test:default", "test", plan_id="test.plus")])

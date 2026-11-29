@@ -139,8 +139,8 @@ def _month_span(moment: float) -> dict[str, Any]:
 
 def _profile_in_cycle(profile: Mapping[str, Any], start_ts: float, end_ts: float) -> bool:
     """Whether the rule's effective dates overlap the cycle at all."""
-    start = mem._epoch(profile.get("effective_from"))
-    end = mem._epoch(profile.get("effective_to"))
+    start = billing._epoch(profile.get("effective_from"))
+    end = billing._epoch(profile.get("effective_to"))
     if start is not None and start >= end_ts:
         return False
     if end is not None and end <= start_ts:
@@ -442,7 +442,7 @@ def _window_entry(*, row: Mapping[str, Any], window_def: Mapping[str, Any] | Non
     if manual_status == "reconfirm_due" and not row.get("conflict"):
         notes.append("Manual mark falls due for reconfirmation.")
     return {
-        "id": row.get("id"),
+        "id": row.get("row_key") or row.get("id"),
         "label": row.get("label") or row.get("id"),
         "kind": kind,
         "scope": row.get("scope") or "account",
@@ -520,25 +520,31 @@ def build_weather_report(
     ambiguous = {str(route) for route in mapping.get("ambiguous", {})}
 
     # Price each rule's current cycle once; pools then split disjoint row sets.
-    priced_cycles: dict[str, dict[str, Any]] = {}
+    priced_cycles: dict[tuple[str, str], dict[str, Any]] = {}
+    rows_by_span: dict[tuple[float, float], list] = {}
     reader = ustore.connect_reader(event_db_path)
     try:
         for profile in rules:
-            pid = str(profile.get("id"))
-            if pid in priced_cycles:
+            rule_key = (str(profile["_scope"]), str(profile["id"]))
+            if rule_key in priced_cycles:
                 continue
             bounds = billing.cycle_bounds(profile, moment)
+            if bounds is None:
+                continue
             start_ts = mem._epoch(bounds["start"]) or moment
             end_ts = mem._epoch(bounds["end"]) or moment
             span = {"start": bounds["start"], "end": bounds["end"],
                     **_span(start_ts, end_ts, moment),
                     "start_ts": start_ts, "end_ts": end_ts}
-            raw = ustore.query_calls(reader, since=start_ts, until=end_ts) \
-                if reader is not None else []
-            priced = [_event_result(row, book, "list", statuses, at=row.get("ts"),
-                                   rate_memo=memo)
-                      for row in raw]
-            priced_cycles[pid] = {"profile": profile, "span": span, "rows": priced}
+            key = (start_ts, end_ts)
+            if key not in rows_by_span:
+                raw = ustore.query_calls(reader, since=start_ts, until=end_ts) \
+                    if reader is not None else []
+                rows_by_span[key] = [
+                    _event_result(row, book, "list", statuses, at=row.get("ts"), rate_memo=memo)
+                    for row in raw
+                ]
+            priced_cycles[rule_key] = {"span": span, "rows": rows_by_span[key]}
     finally:
         if reader is not None:
             reader.close()
@@ -546,7 +552,9 @@ def build_weather_report(
     def pools_for(profile: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
         pid = str(profile.get("id"))
         scope = str(profile.get("_scope") or "profiles")
-        cached = priced_cycles[pid]
+        cached = priced_cycles.get((scope, pid))
+        if cached is None:
+            return [], []  # Invalid cycles are reported once in the report notes.
         span = cached["span"]
         notes: list[str] = []
         if not _profile_in_cycle(profile, span["start_ts"], span["end_ts"]):
@@ -555,10 +563,11 @@ def build_weather_report(
             if isinstance(profile.get("allowances"), dict) else {}
         matched: list[dict[str, Any]] = []
         for row in cached["rows"]:
-            selected, _ = billing.select(profiles_doc, row.get("provider", ""),
-                                         row.get("model", ""),
-                                         when=mem._epoch(row.get("last_seen")))
-            if selected is not None and str(selected.get("id")) == pid:
+            selected, source = billing.select(profiles_doc, row.get("provider", ""),
+                                              row.get("model", ""),
+                                              when=mem._epoch(row.get("last_seen")))
+            selected_scope = "defaults" if source == "defaults" else "profiles"
+            if selected is not None and selected_scope == scope and str(selected.get("id")) == pid:
                 matched.append(row)
         out: list[dict[str, Any]] = []
         base_label = str(profile.get("label") or pid)
@@ -620,7 +629,8 @@ def build_weather_report(
                        for w in ((card.get("plan") or {}).get("entitlements") or {}).get("windows", [])
                        if isinstance(w, dict)}
         quota = card.get("quota") or {}
-        windows = [_window_entry(row=row, window_def=window_defs.get(str(row.get("id"))),
+        windows = [_window_entry(row=row, window_def=(None if row.get("ambiguous_id") else
+                                                     window_defs.get(str(row.get("id")))),
                                  account_cycle=account_cycle, moment=moment,
                                  provider_age_seconds=quota.get("age_seconds"))
                    for row in quota.get("windows", [])]
@@ -656,6 +666,10 @@ def build_weather_report(
     if profiles_doc.get("error"):
         notes.append(f"Cost rules could not be read ({profiles_doc['error']}); "
                      "rule pace is unavailable.")
+    invalid_cycles = billing.invalid_cycles(profiles_doc)
+    for issue in invalid_cycles:
+        notes.append(f"Cost rule {issue['id']} has an invalid billing cycle; "
+                     "its cycle-dependent allowance is unavailable.")
     if legacy_ignored:
         notes.append(f"{legacy_ignored} legacy subscription arrangement(s) are managed "
                      "in Memberships and excluded from rule pace.")
@@ -674,6 +688,7 @@ def build_weather_report(
         "accounts": accounts_out,
         "unlinked_rules": sorted(unlinked, key=lambda e: str(e.get("label"))),
         "rules_error": profiles_doc.get("error") or "",
+        "invalid_billing_cycles": invalid_cycles,
         "legacy_ignored": legacy_ignored,
         "notes": notes,
     }

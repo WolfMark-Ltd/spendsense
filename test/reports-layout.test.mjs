@@ -52,7 +52,8 @@ test('Reports stays scannable and keyboard usable from 320px through ledger widt
     await esbuild.build({
       entryPoints: [join(ROOT, 'test/reports-layout.page.jsx')], bundle: true,
       format: 'iife', platform: 'browser', outfile: bundle, jsx: 'automatic',
-      alias: { '@hermes/plugin-sdk': join(ROOT, 'test/reports-layout.sdk.mjs') },
+      alias: { '@hermes/plugin-sdk': join(ROOT, 'test/reports-layout.sdk.mjs'),
+        react: join(MODULES, 'react'), 'react-dom': join(MODULES, 'react-dom') },
       nodePaths: [MODULES], logLevel: 'warning',
     })
     const html = `<!doctype html><html><head><meta charset="utf-8">
@@ -79,12 +80,14 @@ body[data-theme="dark"]{--ui-fill-primary:#12141a;--ui-fill-secondary:#1a1d26;--
     // One Chromium for the whole matrix: the contexts, not the browser, provide
     // the per-combination isolation.
     const browser = await launchChromium({ binary: CHROME, profileDir })
-    teardown.push(() => stopChromium({
-      child: browser.child, exited: browser.exited, group: browser.group, stderr: browser.stderr,
-    }))
+    let connection
+    teardown.push(async () => {
+      try { await stopChromium({ ...browser, client: connection?.client }) }
+      finally { connection?.socket.close() }
+    })
 
-    const { socket, client } = await connectToChromium(browser.port)
-    teardown.push(() => { socket.close() })
+    connection = await connectToChromium(browser.port)
+    const { client } = connection
 
     const deadline = Date.now() + REPORTS_SUITE_BUDGET_MS
     for (const locale of ['en', 'zh']) {

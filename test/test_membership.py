@@ -749,6 +749,29 @@ class ManualExhaustionTests(unittest.TestCase):
 
 
 class QuotaViewTests(unittest.TestCase):
+    def test_duplicate_provider_windows_keep_both_readings_and_a_separate_mark(self):
+        windows = [{"id": "window", "label": "Window", "used_percent": 25, "scope": "account"},
+                   {"id": "window", "label": "Window", "used_percent": 60, "scope": "account"}]
+        mark = M.declare_exhausted({"id": "account"}, scope_id="window", declared_at=NOW)
+        quota = M.quota_view({"id": "account", "manual_exhaustions": [mark]},
+                             {"state": "live", "windows": windows}, at=NOW)
+        readings = [row for row in quota["windows"] if "provider_reported" in row["basis"]]
+        self.assertEqual({row["used_percent"] for row in readings}, {25, 60})
+        self.assertEqual(len({row["row_key"] for row in readings}), 2)
+        self.assertTrue(all(row["id"] == "window" and row["ambiguous_id"] and not row["manual"]
+                            for row in readings))
+        [manual] = [row for row in quota["windows"] if row["manual"]]
+        self.assertTrue(manual["ambiguous_id"])
+        self.assertEqual(manual["basis"], ["manual"])
+
+    def test_a_model_mark_cannot_pick_a_duplicate_id_shared_with_an_account_window(self):
+        window = {"id": "example-model", "label": "Example model"}
+        scope = {"id": "example-model", "kind": "model"}
+        model_window = {**window, "scope": "model"}
+        account_window = {**window, "scope": "account"}
+        self.assertIs(M._matching_provider_window(scope, [model_window]), model_window)
+        self.assertIsNone(M._matching_provider_window(scope, [model_window, account_window]))
+
     def test_provider_reading_and_manual_mark_coexist(self):
         member = membership()
         member["manual_exhaustions"] = [M.declare_exhausted(member, scope_id="session",

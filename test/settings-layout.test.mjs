@@ -65,7 +65,10 @@ globalThis.__settingsCanned = {
   'health': { ok: true, version: '0.6.0-test', db_present: true, build: { contract: 3, revision: '${DIAG_REVISION}', desktop_sha256: '${DIAG_DIGEST}' } },
   'news-settings': { ok: true, settings: { live_updates: false } },
   'budget-status': { ok: true, rev: 'fixture', budgets: [], statuses: [] },
-  'billing-profiles': { ok: true, profiles: [] },
+  'billing-profiles': { ok: true, profiles: [
+    { id: 'synthetic-rule', provider: 'example', kind: 'api', billing_cycle: { day: 31 },
+      effective_from: '2026-11-29T23:30:00-08:00' },
+  ] },
 }
 const cases = ['narrow-dark','wide-dark','narrow-light','wide-light']
 for(const id of cases) {
@@ -151,7 +154,28 @@ const measure = () => {
         const readFail = () => {
           out.copyFail = copyText(1)
           if (out.copyFail !== out.copyFailExpected && ++copyChecks <= 10) return setTimeout(readFail, 50)
-          document.getElementById('result').textContent=JSON.stringify(out)
+          const billing = document.querySelector('#wide-light #settings-billing')
+          const edit = [...billing.querySelectorAll('button')].find(b => b.textContent === globalThis.__settingsT('advRulesEdit'))
+          edit?.click()
+          let billingChecks = 0
+          const readBilling = () => {
+            const date = billing.querySelector('input[type="date"]')
+            if (!date && ++billingChecks <= 10) return setTimeout(readBilling, 50)
+            if (date) {
+              const display = date.parentElement.querySelector('.wm-billing-date-display')
+              const day = billing.querySelector('select.wm-billing-day')
+              out.billing = {
+                date: date.value, dateText: display.textContent,
+                displayVisible: getComputedStyle(display).display !== 'none',
+                nativePicker: typeof date.showPicker === 'function',
+                day: day.value, dayOptions: [...day.options].map(option => option.value),
+              }
+              date.focus()
+              out.billing.keyboardEdit = document.activeElement === date && getComputedStyle(display).display === 'none'
+            }
+            document.getElementById('result').textContent=JSON.stringify(out)
+          }
+          setTimeout(readBilling, 50)
         }
         out.copyFailExpected = globalThis.__settingsT('settingsDiagnosticsCopyFailed')
         setTimeout(readFail, 50)
@@ -208,6 +232,12 @@ begin()
       assert.equal(data.copySecond, CASES[locale].copied, `${locale}: the second identifier copies too`)
       assert.deepEqual(data.copiedValues, [DIAG_REVISION, DIAG_DIGEST], `${locale}: the bridge receives the full values`)
       assert.equal(data.copyFail, CASES[locale].copyFailed, `${locale}: an unavailable clipboard is reported`)
+      assert.deepEqual(data.billing, {
+        date: '2026-11-29',
+        dateText: locale === 'en' ? '29 Nov 2026' : '2026年11月29日',
+        displayVisible: true, nativePicker: true, keyboardEdit: true,
+        day: '31', dayOptions: ['', ...Array.from({ length: 31 }, (_, index) => String(index + 1))],
+      }, `${locale}: billing has a native calendar, keyboard editing and a day selector`)
     }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })

@@ -86,7 +86,7 @@ def connect_readonly(path: Path | str) -> sqlite3.Connection:
     if not path.exists():
         raise LedgerUnavailable(f"usage database not found: {path}")
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=5)
     except sqlite3.Error as exc:
         raise LedgerUnavailable(f"could not open usage database read-only: {exc}") from exc
     conn.row_factory = sqlite3.Row

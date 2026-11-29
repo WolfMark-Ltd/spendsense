@@ -73,6 +73,89 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(captured.get("route_arrangements"), {"codex": "included"})
         self.assertEqual(captured.get("route_kinds"), {"codex": "subscription_included"})
 
+    def test_billing_cycle_rejects_invalid_days_and_repairs_a_stored_rule(self):
+        import json
+
+        prefix = "/api/plugins/spend-sense/billing/profiles"
+        valid = {"id": "valid", "provider": "test", "kind": "api", "billing_cycle": {"day": 31}}
+        invalid = {**valid, "id": "broken", "billing_cycle": {"day": float("inf")}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "billing-profiles.json"
+            path.write_text(json.dumps({"profiles": [valid, invalid]}), encoding="utf-8")
+            with patch.object(plugin_api.billing, "profiles_path", return_value=path):
+                original = path.read_bytes()
+                for day in ("15th", "15", [], {}, None, True, 0, 32, 2.5):
+                    with self.subTest(day=day):
+                        rejected = self.client.put(f"{prefix}/broken",
+                                                   json={**valid, "billing_cycle": {"day": day}})
+                        self.assertEqual(rejected.status_code, 422)
+                        self.assertIn("billing_cycle.day", rejected.json()["detail"])
+                listing = self.client.get(prefix)
+                self.assertEqual(listing.status_code, 200)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(listing.json()["invalid_billing_cycles"],
+                                 [{"scope": "profiles", "id": "broken"}])
+                broken = listing.json()["profiles"][1]
+                self.assertTrue(broken["billing_cycle_invalid"])
+                self.assertEqual(broken["billing_cycle"], {"day": None})
+                repaired = self.client.put(f"{prefix}/broken",
+                                           json={**valid, "rev": broken["rev"]})
+                self.assertEqual(repaired.status_code, 200)
+                self.assertEqual(self.client.get(prefix).json()["invalid_billing_cycles"], [])
+                self.assertEqual(json.loads(path.read_text())["profiles"][0], valid)
+
+    def test_billing_save_directory_sync_failure_reports_uncertain_write(self):
+        import json
+
+        prefix = "/api/plugins/spend-sense/billing/profiles"
+        profile = {"id": "rule", "provider": "test", "kind": "api",
+                   "billing_cycle": {"day": 15}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "billing-profiles.json"
+            path.write_text(json.dumps({"profiles": [profile]}), encoding="utf-8")
+            with patch.object(plugin_api.billing, "profiles_path", return_value=path):
+                rev = self.client.get(prefix).json()["profiles"][0]["rev"]
+                with patch("wolfmark_ledger.atomic_file.sync_parent_directory",
+                           side_effect=OSError("private directory error")):
+                    response = self.client.put(
+                        f"{prefix}/rule",
+                        json={**profile, "rev": rev, "label": "renamed"})
+                self.assertEqual(response.status_code, 503)
+                self.assertIn("billing_write_uncertain", response.json()["detail"])
+                self.assertNotIn("private directory error", response.text)
+                # Uncertain, not failed: the replacement landed, so the same
+                # revision now conflicts instead of silently saving twice.
+                stored = json.loads(path.read_text())["profiles"][0]
+                self.assertEqual(stored["label"], "renamed")
+                retry = self.client.put(f"{prefix}/rule",
+                                        json={**profile, "rev": rev})
+                self.assertEqual(retry.status_code, 409)
+
+    def test_membership_save_directory_sync_failure_reports_uncertain_write(self):
+        from wolfmark_ledger import membership as M
+        from wolfmark_ledger import membership_store as member_store
+
+        prefix = "/api/plugins/spend-sense/membership/accounts"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "memberships.json"
+            seed = member_store.save_account(
+                M.member_from_native({"provider": "openai-codex", "plan": "Plus"}), path)
+            account_id = seed["account"]["id"]
+            with patch.object(plugin_api.members.store, "store_path", return_value=path):
+                stored = member_store.accounts_by_id(path)[account_id]
+                with patch("wolfmark_ledger.atomic_file.sync_parent_directory",
+                           side_effect=OSError("private directory error")):
+                    response = self.client.put(f"{prefix}/{account_id}",
+                                               json={**stored, "label": "renamed"})
+                self.assertEqual(response.status_code, 503)
+                self.assertIn("membership_write_uncertain", response.json()["detail"])
+                self.assertNotIn("private directory error", response.text)
+                self.assertEqual(member_store.accounts_by_id(path)[account_id]["label"],
+                                 "renamed")
+                retry = self.client.put(f"{prefix}/{account_id}",
+                                        json={**stored, "label": "again"})
+                self.assertEqual(retry.status_code, 409)
+
     def test_ledger_unexpected_failure_hides_exception_details(self):
         with patch.object(plugin_api, "build_ledger_report", side_effect=RuntimeError("private sentinel")):
             response = self.client.get("/api/plugins/spend-sense/ledger")
@@ -476,7 +559,7 @@ class VersionConsistencyTests(unittest.TestCase):
         desktop_version = re.search(r"^const PLUGIN_VERSION = '([^']+)'", desktop_source, re.M)
         self.assertIsNotNone(yaml_version)
         self.assertIsNotNone(desktop_version, "Desktop release version declaration is missing")
-        self.assertEqual(yaml_version, "0.6.50", "plugin.yaml does not identify this release")
+        self.assertEqual(yaml_version, "0.6.51", "plugin.yaml does not identify this release")
         self.assertEqual(manifest["version"], yaml_version, "manifest.json drifted from plugin.yaml")
         self.assertEqual(plugin_api.VERSION, yaml_version, "the API reports a different version")
         self.assertEqual(desktop_version.group(1), yaml_version,

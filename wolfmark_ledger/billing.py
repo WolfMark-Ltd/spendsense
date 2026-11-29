@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
 from .aggregate import _reported
+from .atomic_file import atomic_writer
 from .expenditure import call_expenditure, zero_usage_row
 from .filelock import locked as _locked
 
@@ -74,6 +75,34 @@ def _allowance_errors(value: Any) -> list[str]:
     if any(not _nonnegative_number(amount) for amount in value.values()):
         return ["allowance values must be finite non-negative numbers"]
     return []
+
+
+def _cycle_day(cycle: Any, *, legacy: bool = True) -> int | None:
+    """Return the established calendar-month default or a valid explicit day."""
+    if cycle is None or (isinstance(cycle, dict) and "day" not in cycle):
+        return 1
+    if not isinstance(cycle, dict):
+        return None
+    day = cycle["day"]
+    if legacy:
+        if isinstance(day, str):
+            try:
+                day = int(day)
+            except ValueError:
+                return None
+        elif isinstance(day, float) and day.is_integer() and 1 <= day <= 31:
+            day = int(day)
+    return day if type(day) is int and 1 <= day <= 31 else None
+
+
+def invalid_cycles(profiles: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Identify unusable cycles separately from unreadable store errors."""
+    invalid = [{"scope": "profiles", "id": str(profile["id"])}
+               for profile in profiles.get("profiles") or []
+               if _cycle_day(profile.get("billing_cycle")) is None]
+    if _cycle_day((profiles.get("defaults") or {}).get("billing_cycle")) is None:
+        invalid.append({"scope": "defaults", "id": "defaults"})
+    return invalid
 
 
 def profiles_path(data_dir: Optional[Path | str] = None) -> Path:
@@ -145,7 +174,7 @@ def _load_profiles(path: Optional[Path | str] = None, *, strict: bool) -> dict[s
                 reason = "profiles contains an incomplete record"
                 break
             if any(key in profile and profile[key] is not None and not isinstance(profile[key], dict)
-                   for key in ("allowances", "billing_cycle", "rate_override")):
+                   for key in ("allowances", "rate_override")):
                 reason = "profiles contains malformed nested settings"
                 break
             if _allowance_errors(profile.get("allowances")):
@@ -339,21 +368,36 @@ def _allowance_report(usage_by_model, allowance_meta, profiles):
 
     A per-model limit is never treated as an unrestricted shared pool, and an
     overage is inferred from the profile, not confirmed by the provider.
+
+    Pools stay scope-qualified like ``usage_by_rule``: a named profile id
+    never merges with the global defaults pool, even when the stored id is
+    literally "defaults". Output keeps bare-id keys; the explicitly named
+    profile wins its id when both scopes carry allowances.
     """
+    named = list(profiles.get("profiles") or [])
+    defaults = profiles.get("defaults") or {}
     out = {}
-    for profile_id, allowances in allowance_meta.items():
-        profile = next((p for p in profiles if str(p.get("id")) == profile_id), None) or {}
-        bounds = cycle_bounds(profile, None)
-        rows = {}
-        for (pid, model), used in usage_by_model.items():
-            if pid != profile_id:
+    for scope in ("defaults", "profiles"):
+        for (meta_scope, profile_id), allowances in allowance_meta.items():
+            if meta_scope != scope:
                 continue
-            allowance = float(allowances.get(model) or 0.0)
-            overage = max(0.0, used - allowance) if profile.get("overage_paid") else 0.0
-            rows[model] = {"allowance_usd": allowance, "used_usd": round(used, 6),
-                           "overage_usd": round(overage, 6), "basis": "inferred",
-                           "shared_pool": False}
-        out[profile_id] = {"models": rows, "cycle": bounds, "basis": "inferred"}
+            if scope == "defaults":
+                profile = defaults if isinstance(defaults, dict) and defaults.get("kind") in KINDS else {}
+            else:
+                profile = next((p for p in named if str(p.get("id")) == profile_id), None) or {}
+            bounds = cycle_bounds(profile, None)
+            if bounds is None:
+                continue
+            rows = {}
+            for (usage_scope, pid, model), used in usage_by_model.items():
+                if usage_scope != scope or pid != profile_id:
+                    continue
+                allowance = float(allowances.get(model) or 0.0)
+                overage = max(0.0, used - allowance) if profile.get("overage_paid") else 0.0
+                rows[model] = {"allowance_usd": allowance, "used_usd": round(used, 6),
+                               "overage_usd": round(overage, 6), "basis": "inferred",
+                               "shared_pool": False}
+            out[profile_id] = {"models": rows, "cycle": bounds, "basis": "inferred"}
     return out
 
 
@@ -382,7 +426,6 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     if profiles["defaults"].get("kind") in {"subscription_included", "subscription_credits", "free"}:
         profiles["defaults"] = {}
     by_kind: dict[str, dict[str, float]] = {}
-    fees: dict[str, float] = {}
     unclassified_tokens = 0
     unclassified_calls = 0
     unclassified_missing_rule_calls = 0
@@ -410,9 +453,10 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     # rule, and a route with a known kind is never "unknown arrangement".
     evidence_configured = profile_configured or bool(route_kinds)
     excluded_out_of_cycle = 0
-    usage_by_model: dict[tuple[str, str], float] = {}
+    excluded_invalid_cycle = 0
+    usage_by_model: dict[tuple[str, str, str], float] = {}
     usage_by_rule: dict[tuple[str, str, str], float] = {}
-    allowance_meta: dict[str, dict] = {}
+    allowance_meta: dict[tuple[str, str], dict] = {}
 
     for row in rows:
         cid = row.get("call_id") or row.get("id")
@@ -424,12 +468,22 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         provider_cost = row.get("_provider_cost_usd")
         when = _epoch(row.get("last_seen"))
         profile, source = select(profiles, row.get("provider", ""), row.get("model", ""), when)
-        if profile and profile.get("billing_cycle") and when is not None:
+        if profile and profile.get("billing_cycle") is not None:
             bounds = cycle_bounds(profile, None)  # the current cycle, not the row's own month
-            start = _epoch(bounds["start"]); end = _epoch(bounds["end"])
-            if start is not None and end is not None and not (start <= when < end):
-                excluded_out_of_cycle += 1
+            if bounds is None:
+                # Keep selection precedence: an invalid specific rule must not
+                # reassign calls to a broader rule or a guessed cycle.
+                excluded_invalid_cycle += 1
+                unclassified_calls += 1
+                unclassified_rule_state_unknown_calls += 1
+                unclassified_tokens += row.get("_tokens") or 0
+                unknown_seen = True
                 continue
+            if profile["billing_cycle"] and when is not None:
+                start = _epoch(bounds["start"]); end = _epoch(bounds["end"])
+                if start is not None and end is not None and not (start <= when < end):
+                    excluded_out_of_cycle += 1
+                    continue
         ineligible_call = (row.get("_failure") or row.get("_missing")
                            or row.get("outcome") in {"failed", "error", "call_failed",
                                                       "missing_usage", "usage_missing"})
@@ -597,7 +651,9 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
             or profile.get("allowance_usd") is not None))
         if cumulative_scope:
             incremental_row = 0.0  # cumulative over the cycle, applied after the loop
-        key = (str(profile.get("id") if profile else "none"), str(row.get("model")))
+        model_scope = "defaults" if source == "defaults" else ("profiles" if profile else source)
+        model_id = str(profile.get("id") if profile else "none")
+        key = (model_scope, model_id, str(row.get("model")))
         usage_by_model[key] = usage_by_model.get(key, 0.0) + (metered_row or 0.0)
         if profile:
             rule_scope = "defaults" if source == "defaults" else "profiles"
@@ -605,7 +661,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
             rule_key = (rule_scope, rule_id, str(row.get("model")))
             usage_by_rule[rule_key] = usage_by_rule.get(rule_key, 0.0) + (metered_row or 0.0)
         if profile and isinstance(profile.get("allowances"), dict):
-            allowance_meta[str(profile.get("id"))] = profile["allowances"]
+            allowance_meta[(rule_scope, rule_id)] = profile["allowances"]
         total_api += api_arith
         if metered_row is not None:
             metered += metered_row
@@ -631,7 +687,9 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     # Basis of the billing api_equivalent subtotal itself, aggregated over
     # exactly the rows summed above. Mirrors the analytics aggregation
     # (analytics.py): unpriced tokens force incomplete, then per-row bounds.
-    if api_unpriced_tokens:
+    if excluded_invalid_cycle:
+        api_basis, api_reason = "incomplete", "invalid_billing_cycle"
+    elif api_unpriced_tokens:
         api_basis, api_reason = "incomplete", "unpriced_tokens"
     elif "incomplete" in api_bounds:
         api_basis = "incomplete"
@@ -669,8 +727,10 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         "metered_calls": metered_rows,
         "incremental_usd": final_incremental,
         "credits_consumed_usd": round(credits, 6),
-        "subscription_fees_usd": round(sum(fees.values()), 6),
-        "fees_by_profile": {k: round(v, 2) for k, v in sorted(fees.items())},
+        # Reserved legacy fields in raw analytics. Memberships is the only fee
+        # source; /billing/summary supplies its independent fee evidence.
+        "subscription_fees_usd": 0.0,
+        "fees_by_profile": {},
         "legacy_membership_arrangements_ignored": len(ignored_legacy),
         "by_kind": by_kind,
         "applied": applied,
@@ -680,8 +740,10 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         "unclassified_missing_evidence_calls": unclassified_missing_evidence_calls,
         "unclassified_rule_state_unknown_calls": unclassified_rule_state_unknown_calls,
         "excluded_out_of_cycle": excluded_out_of_cycle,
+        "excluded_invalid_cycle": excluded_invalid_cycle,
+        "invalid_billing_cycles": invalid_cycles(profiles),
         "cycle_basis": "per-profile billing cycle, not the reporting window",
-        "allowances": _allowance_report(usage_by_model, allowance_meta, profiles.get("profiles") or []),
+        "allowances": _allowance_report(usage_by_model, allowance_meta, profiles),
         "evidence": {
             "provider_reported": {"usd": round(confirmed_total, 6) if confirmed_calls else None,
                                   "basis": "confirmed" if confirmed_calls else "none",
@@ -709,9 +771,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
                                  "basis": ("unknown" if unknown_seen else
                                            ("inferred" if final_incremental else "none")),
                                  "source": "membership arrangement assumption, not provider-confirmed"},
-            "subscription_fee": {"usd": round(sum(fees.values()), 6) if fees else None,
-                                 "basis": "profile" if fees else "none",
-                                 "source": "user-declared membership"},
+            "subscription_fee": {"usd": None, "basis": "none",
+                                 "source": "use /billing/summary for membership fees"},
         },
         "provider_reported_usd": round(confirmed_total, 6),
         "notes": [
@@ -723,7 +784,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     }
 
 
-def cycle_bounds(profile: dict | None, at: float | None) -> dict:
+def cycle_bounds(profile: dict | None, at: float | None) -> dict | None:
     """Monthly cycle anchored on the profile's billing day (UTC).
 
     The anchor is clamped to the month length, so a day-31 cycle still works in
@@ -732,9 +793,10 @@ def cycle_bounds(profile: dict | None, at: float | None) -> dict:
     """
     import calendar, datetime as _dt
     profile = profile or {}
-    cfg = profile.get("billing_cycle") if isinstance(profile.get("billing_cycle"), dict) else {}
-    day = max(1, min(int(cfg.get("day") or 1), 31))
-    moment = _dt.datetime.fromtimestamp(at, _dt.timezone.utc) if at else _dt.datetime.now(_dt.timezone.utc)
+    day = _cycle_day(profile.get("billing_cycle"))
+    if day is None:
+        return None
+    moment = _dt.datetime.fromtimestamp(at, _dt.timezone.utc) if at is not None else _dt.datetime.now(_dt.timezone.utc)
 
     def anchor(year: int, month: int) -> _dt.datetime:
         last = calendar.monthrange(year, month)[1]
@@ -764,9 +826,13 @@ def validation_errors(profile: dict) -> list[str]:
         errors.append("id is required")
     if not str(profile.get("provider") or "").strip():
         errors.append("provider is required")
-    for key in ("billing_cycle", "rate_override"):
-        if key in profile and profile[key] is not None and not isinstance(profile[key], dict):
-            errors.append(f"{key} must be an object")
+    cycle = profile.get("billing_cycle")
+    if cycle is not None and not isinstance(cycle, dict):
+        errors.append("billing_cycle must be an object")
+    elif _cycle_day(cycle, legacy=False) is None:
+        errors.append("billing_cycle.day must be an integer from 1 to 31")
+    if profile.get("rate_override") is not None and not isinstance(profile["rate_override"], dict):
+        errors.append("rate_override must be an object")
     if str(profile.get("kind") or "") not in KINDS:
         errors.append(f"kind must be one of: {', '.join(KINDS)}")
     if str(profile.get("kind") or "") in {"subscription_included", "subscription_credits", "free"}:
@@ -800,7 +866,6 @@ def save_profile(profile: dict, path: Path | None = None, if_rev: str | None = N
     The whole read-modify-write runs under an exclusive lock, so two profiles
     saved concurrently cannot lose each other's update.
     """
-    import json, os, tempfile
     document = {key: value for key, value in profile.items() if key != "rev"}
     errors = validation_errors(document)
     if errors:
@@ -811,49 +876,33 @@ def save_profile(profile: dict, path: Path | None = None, if_rev: str | None = N
 
 
 def _save_locked(profile: dict, target: Path, if_rev: str | None) -> dict:
-    import json, os, tempfile
     data = _load_profiles(target, strict=True)
     profiles = data.get("profiles", [])
     existing = next((p for p in profiles if str(p.get("id")) == str(profile["id"])), None)
     if existing is not None:
         if if_rev is None:
             raise ProfileConflict("conflict: editing an existing profile requires if_rev")
-        if if_rev != (existing.get("rev") or ""):
+        if if_rev != (existing.get("rev") or profile_revision(existing)):
             raise ProfileConflict("conflict: this profile changed since you loaded it; reload before saving")
         profiles = [p for p in profiles if str(p.get("id")) != str(profile["id"])]
     profile = {**profile, "rev": profile_revision(profile)}
     profiles.append(profile)
     payload = {"version": data.get("version", 1), "profiles": profiles, "defaults": data.get("defaults") or {}}
-    target.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile("w", dir=target.parent, delete=False, suffix=".tmp")
-    try:
+    with atomic_writer(target) as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.flush(); os.fsync(handle.fileno()); handle.close()
-        os.replace(handle.name, target)
-    finally:
-        if not handle.closed:
-            handle.close()
     return {"profiles": profiles, "path": str(target)}
 
 
 def delete_profile(profile_id: str, path: Path | None = None) -> dict:
-    import json, os, tempfile
     target = Path(path) if path else profiles_path()
     with _locked(target):
         return _delete_locked(profile_id, target)
 
 
 def _delete_locked(profile_id: str, target: Path) -> dict:
-    import json, os, tempfile
     data = _load_profiles(target, strict=True)
     profiles = [p for p in data.get("profiles", []) if str(p.get("id")) != str(profile_id)]
     payload = {"version": data.get("version", 1), "profiles": profiles, "defaults": data.get("defaults") or {}}
-    handle = tempfile.NamedTemporaryFile("w", dir=target.parent, delete=False, suffix=".tmp")
-    try:
+    with atomic_writer(target) as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.flush(); os.fsync(handle.fileno()); handle.close()
-        os.replace(handle.name, target)
-    finally:
-        if not handle.closed:
-            handle.close()
     return {"profiles": profiles, "removed": len(data.get("profiles", [])) != len(profiles)}

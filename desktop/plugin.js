@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spend-sense'
-const PLUGIN_VERSION = '0.6.50'
+const PLUGIN_VERSION = '0.6.51'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 4
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -2425,14 +2425,50 @@ function cacheEvidenceIncomplete(bucket) {
     ['unknown', 'partial'].includes(evidence.write)
 }
 
-/** The session's model.options payload (cached; stale data beats none on error). */
-async function getCatalog(sessionId, model) {
-  const q = catalogQuery(sessionId, model)
-  try {
-    return await queryClient.fetchQuery(q)
-  } catch {
-    return queryClient.getQueryData(q.queryKey) ?? null
+const USAGE_CATALOG_REFRESH_MS = 5_000
+let usageCatalogPending = false
+let usageCatalogStartedAt = -Infinity
+
+function usageCatalog(sessionId, model, identity, lifetime) {
+  const automatic = $automaticModelOptions.get()
+  const { queryKey } = catalogQuery(sessionId, model, automatic)
+  const cached = queryClient.getQueryData(queryKey) ?? null
+  if (!automatic) return cached
+
+  // An automatic reading must be recent and name the recorded model. A stale
+  // route could misattribute spend to a membership after a model selection.
+  const updatedAt = queryClient.getQueryState?.(queryKey)?.dataUpdatedAt
+  const age = Date.now() - updatedAt
+  if (cached?.model && sameModel(cached.model, model) && age >= 0 && age < USAGE_CATALOG_REFRESH_MS) {
+    return cached
   }
+  const now = performance.now()
+  if (model && !usageCatalogPending && now - usageCatalogStartedAt >= USAGE_CATALOG_REFRESH_MS) {
+    usageCatalogPending = true
+    usageCatalogStartedAt = now
+    // Hermes owns the RPC deadline and pending resolver. Keep one intake refresh
+    // outstanding, with no retry or queue, even if an older host stalls.
+    void (async () => {
+      try {
+        await queryClient.fetchQuery({
+          queryKey, retry: false, staleTime: USAGE_CATALOG_REFRESH_MS,
+          queryFn: async () => {
+            const result = await host.request('model.options', { session_id: sessionId }, USAGE_CATALOG_REFRESH_MS)
+            if (lifetime !== pluginLifetime || !membershipIdentityCurrent(identity)) {
+              throw new Error('Stale usage catalogue request.')
+            }
+            return result
+          }
+        })
+      } catch {
+        // Optional evidence. The committed ledger already carries its basis.
+      } finally {
+        usageCatalogPending = false
+      }
+    })()
+  }
+
+  return null
 }
 
 /**
@@ -2485,11 +2521,10 @@ function enqueueUsage(sessionId, usage) {
   const storedId = storedIdFor(sessionId)
   const prev = chains.get(sessionId) || Promise.resolve()
   const run = prev
-    .then(async () => {
-      // An ambient SDK request must never settle a reading from another activation.
+    .then(() => {
+      // A queued reading never commits against a different activation.
       if (lifetime !== pluginLifetime || !membershipIdentityCurrent(identity)) return
-      const payload = await getCatalog(sessionId, snapshot.model)
-      if (lifetime !== pluginLifetime || !membershipIdentityCurrent(identity)) return
+      const payload = usageCatalog(sessionId, snapshot.model, identity, lifetime)
       const provider = liveProvider(payload, snapshot.model)
       const led = $ledger.get()
       const next = applyUsage(led, { payload, profile, provider, sessionId, storedId, usage: snapshot })
@@ -5007,10 +5042,51 @@ function profileDraftErrors(draft, t = needsAttentionEn) {
   if (!String(draft.id || '').trim()) errors.push(t('advRulesErrName'))
   if (!String(draft.provider || '').trim()) errors.push(t('advRulesErrProvider'))
   if (!String(draft.kind || '')) errors.push(t('advRulesErrKind'))
+  const cycleDay = Number(draft.cycle_day)
+  if ((draft.billing_cycle_invalid || draft.cycle_day) &&
+      (!Number.isInteger(cycleDay) || cycleDay < 1 || cycleDay > 31)) errors.push(t('advRulesInvalidCycle'))
   if (draft.kind === 'unknown' && draft.monthly_fee_usd) errors.push(t('advRulesErrUnknownFee'))
   if (draft.monthly_fee_usd != null && draft.monthly_fee_usd !== '' && !Number.isFinite(Number(draft.monthly_fee_usd))) errors.push(t('advRulesErrFeeNumber'))
   if (draft.allowance_usd != null && draft.allowance_usd !== '' && !Number.isFinite(Number(draft.allowance_usd))) errors.push(t('advRulesErrAllowanceNumber'))
   return errors
+}
+
+const BILLING_DAYS = Array.from({ length: 31 }, (_, index) => index + 1)
+const BILLING_DATE_FORMAT = {
+  en: new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }),
+  zh: new Intl.DateTimeFormat('zh-CN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+}
+
+function billingDateDisplay(value, locale) {
+  // A stored timestamp can carry an effective time or offset. Show its written
+  // calendar date, leaving the original value in the draft until the user edits.
+  const day = String(value ?? '').match(/^(\d{4}-\d{2}-\d{2})(?:$|[Tt ])/u)?.[1] || ''
+  if (!day || day.startsWith('0000-')) return { day: '', text: '' }
+  const date = new Date(day + 'T00:00:00.000Z')
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) return { day: '', text: '' }
+  return { day, text: (BILLING_DATE_FORMAT[locale] || BILLING_DATE_FORMAT.en).format(date) }
+}
+
+function BillingDateField({ label, value, onChange, t }) {
+  const { day, text } = billingDateDisplay(value, uiLocale(t))
+  return jsxs('label', { className: 'wm-filter', children: [
+    jsx('span', { children: label }),
+    jsxs('span', { className: 'wm-billing-date', children: [
+      jsx('input', { type: 'date', value: day, onChange: event => onChange(event.target.value) }),
+      jsx('span', { className: 'wm-billing-date-display', 'aria-hidden': true, children: text || t('billingDateChoose') })
+    ] })
+  ] })
+}
+
+function BillingDayField({ label, value, onChange, t, required = false, emptyLabel }) {
+  const day = Number(value)
+  return jsxs('label', { className: 'wm-filter', children: [
+    jsx('span', { children: label }),
+    jsx('select', { className: 'wm-billing-day', value: BILLING_DAYS.includes(day) ? day : '',
+      required, onChange: event => onChange(event.target.value),
+      children: [jsx('option', { value: '', disabled: required, children: emptyLabel || t('billingDayChoose') }, ''),
+        ...BILLING_DAYS.map(number => jsx('option', { value: number, children: number }, number))] })
+  ] })
 }
 
 function billingNumberStep(options = {}) {
@@ -5019,6 +5095,8 @@ function billingNumberStep(options = {}) {
 
 function profilePayload(draft) {
   const number = value => (value === '' || value == null ? undefined : Number(value))
+  const cycle = draft.billing_cycle && typeof draft.billing_cycle === 'object' && !Array.isArray(draft.billing_cycle)
+    ? draft.billing_cycle : {}
   const payload = {
     id: String(draft.id).trim(),
     provider: String(draft.provider || '').trim() || undefined,
@@ -5030,7 +5108,8 @@ function profilePayload(draft) {
     count_credits_as_spend: Boolean(draft.count_credits_as_spend),
     effective_from: draft.effective_from || undefined,
     effective_to: draft.effective_to || undefined,
-    billing_cycle: draft.cycle_day ? { ...(draft.billing_cycle || {}), day: Number(draft.cycle_day) } : undefined,
+    billing_cycle: draft.cycle_day ? { ...cycle, day: Number(draft.cycle_day) }
+      : (Object.keys(cycle).length ? { ...cycle } : undefined),
     currency: draft.currency || undefined,
     label: draft.label || undefined,
     account: draft.account || undefined,
@@ -5126,6 +5205,7 @@ async function billingWrite(method, path, body, transport = rest) {
 /** Concise, non-technical messages — never a raw FastAPI/Pydantic payload. */
 function billingErrorMessage(error, t = needsAttentionEn) {
   const raw = typeof error?.message === 'string' ? error.message : ''
+  if (/billing_write_uncertain/i.test(raw)) return t('billErrUncertain')
   if (/conflict|409/i.test(raw)) return t('billErrConflict')
   if (/valid dictionary|422|validation/i.test(raw)) return t('billErrValidation')
   if (/401|unauthori/i.test(raw)) return t('billErrAuth')
@@ -5285,6 +5365,7 @@ const FX_TRANSPORT = /\b[45]\d{2}\b|timeout|timed out|network|failed to fetch|fe
 /** FX failures carry the server's validation sentence; anything else is generic. */
 function fxErrorMessage(t, error) {
   const raw = typeof error?.message === 'string' ? error.message : ''
+  if (/\bfx_write_uncertain\b/i.test(raw)) return t('fxErrUncertain')
   if (/conflict|409/i.test(raw)) return t('fxErrConflict')
   if (/401|unauthori/i.test(raw)) return t('fxErrSession')
   if (/404/i.test(raw)) return t('fxErrUnavailable')
@@ -5923,7 +6004,7 @@ function goLedgerTab(next) {
 function profileDraft(profile, identity) {
     const [allowanceModel, modelAllowance] = Object.entries(profile.allowances || {})[0] || ['', '']
     return { ...profile, origin: identity,
-      cycle_day: profile?.billing_cycle?.day || 1,
+      cycle_day: profile.billing_cycle_invalid ? '' : (profile.billing_cycle?.day ?? ''),
       rate_input: profile.rate_override?.input ?? '', rate_output: profile.rate_override?.output ?? '',
       rate_cache: profile.rate_override?.cache_read ?? '', allowance_model: allowanceModel,
       allowance_usd: allowanceModel ? modelAllowance : (profile.allowance_usd ?? ''),
@@ -6038,6 +6119,7 @@ async function budgetWrite(path, method, body, rev, identity, transport = rest) 
 }
 function budgetError(error, t) {
   const raw = String(error?.message || '')
+  if (/budget_write_uncertain/i.test(raw)) return t('budgetUncertain')
   return /409|conflict/i.test(raw) ? t('budgetConflict') : /422|validation|threshold|amount|currency|timezone/i.test(raw) ? t('budgetInvalid') : t('budgetFailed')
 }
 function newBudgetDraft(identity, rev) {
@@ -6254,6 +6336,7 @@ function AdvancedBillingRules() {
       className: 'wm-cost-row', children: [
         jsxs('div', { children: [
           jsx('strong', { children: profile.label || profile.id }),
+          profile.billing_cycle_invalid ? jsx('small', { children: t('advRulesInvalidCycle') }) : null,
           jsx('small', { children: [profile.provider, profile.model, profile.kind].filter(Boolean).join(' · ') }),
           jsx('small', { children: profile.kind === 'custom' && profile.rate_override
             ? t('advRulesCustomRate', fmtUsd(profile.rate_override.input), fmtUsd(profile.rate_override.output))
@@ -6276,9 +6359,13 @@ function AdvancedBillingRules() {
         field(t('advRulesFieldKind'), 'kind', { choices: KIND_CHOICES.map(([value]) => [value, t(KIND_LABEL_KEYS[value])]) }),
         field(t('advRulesFieldAllowance'), 'allowance_usd', { type: 'number' }),
         field(t('advRulesFieldAllowanceModel'), 'allowance_model', { placeholder: 'provider/model' }),
-        field(t('advRulesFieldCycleDay'), 'cycle_day', { type: 'number', step: '1' }),
-        field(t('advRulesFieldFrom'), 'effective_from', { type: 'date' }),
-        field(t('advRulesFieldTo'), 'effective_to', { type: 'date' }),
+        jsx(BillingDayField, { label: t('advRulesFieldCycleDay'), value: draft.cycle_day, t,
+          onChange: value => update('cycle_day', value), required: !!draft.billing_cycle_invalid,
+          emptyLabel: draft.billing_cycle_invalid ? undefined : t('billingDayUnset') }),
+        jsx(BillingDateField, { label: t('advRulesFieldFrom'), value: draft.effective_from, t,
+          onChange: value => update('effective_from', value) }),
+        jsx(BillingDateField, { label: t('advRulesFieldTo'), value: draft.effective_to, t,
+          onChange: value => update('effective_to', value) }),
         field(t('advRulesFieldRateInput'), 'rate_input', { type: 'number' }),
         field(t('advRulesFieldRateOutput'), 'rate_output', { type: 'number' }),
         field(t('advRulesFieldRateCache'), 'rate_cache', { type: 'number' })
@@ -6467,6 +6554,10 @@ const PRODUCT_CSS = [
   '.wm-product .wm-custom-form h3,.wm-product .wm-exhaustion-form h3{margin:0;font-size:13px;font-weight:600}',
   '.wm-product .wm-custom-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}',
   '.wm-product .wm-custom-form input,.wm-product .wm-allowance-editor input,.wm-product .wm-exhaustion-form input{width:100%;min-height:34px;border:1px solid var(--ui-stroke-secondary);border-radius:6px;padding:7px 9px;background:var(--ui-fill-primary);color:var(--ui-text-primary);font:inherit}',
+  '.wm-product .wm-billing-day,.wm-product .wm-billing-date input{box-sizing:border-box;width:100%;min-width:0;min-height:34px;border:1px solid var(--ui-stroke-secondary);border-radius:6px;padding:7px 9px;background:var(--ui-fill-primary);color:var(--ui-text-primary);font:inherit}',
+  '.wm-product .wm-billing-date{position:relative;display:block}',
+  '.wm-product .wm-billing-date-display{display:none}',
+  '@supports selector(input::-webkit-datetime-edit){.wm-product .wm-billing-date:not(:focus-within) input::-webkit-datetime-edit{visibility:hidden}.wm-product .wm-billing-date:not(:focus-within) .wm-billing-date-display{display:block;position:absolute;inset-inline:10px 32px;top:50%;transform:translateY(-50%);pointer-events:none;color:var(--ui-text-primary);font-size:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}',
   '.wm-product .wm-allowances{display:grid;gap:9px;padding-top:8px;border-top:1px solid var(--ui-stroke-secondary)}',
   '.wm-product .wm-allowance-editor{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));align-items:end;gap:9px;padding:10px 0;border-top:1px solid var(--ui-stroke-secondary)}',
   '.wm-product .wm-confirm-box{margin-top:10px;padding:11px;border:1px solid var(--wm-attention);border-radius:7px;background:color-mix(in srgb,var(--wm-attention) 7%,transparent)}',
@@ -7351,9 +7442,15 @@ function EconomicsPanel({ identity, unknownFees = null }) {
     } catch (error) {
       if (membershipIdentityCurrent(captured)) {
         $fxNotice.set({ tone: 'warn', origin: captured, text: fxErrorMessage(t, error) })
-        // A conflict means someone else saved first: reload silently so a
-        // retry carries the fresh revision; the staged draft is untouched.
-        if (/409|conflict/i.test(String(error?.message || ''))) await fx.refetch?.()
+        const detail = String(error?.message || '')
+        // Refresh the published data without rebasing the staged draft. On an
+        // uncertain write, balances may already use the new rates.
+        if (/\bfx_write_uncertain\b/i.test(detail)) {
+          await Promise.allSettled([fx.refetch?.(), economics.refetch?.(),
+            queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', captured] })])
+        } else if (/409|conflict/i.test(detail)) {
+          await fx.refetch?.()
+        }
       }
     } finally {
       // Release this save's flag even after a connection switch, so the new
@@ -9403,6 +9500,7 @@ function membershipErrorKind(error) {
   const status = Number((raw.match(/\b([45][0-9]{2})\b/) || [])[1] || 0)
   if (/seat_write_uncertain/i.test(raw)) return { kind: 'seat_write_uncertain', status }
   if (/entitlement_write_uncertain/i.test(raw)) return { kind: 'entitlement_write_uncertain', status }
+  if (/membership_write_uncertain/i.test(raw)) return { kind: 'membership_write_uncertain', status }
   if (/store_unreadable|store_busy/i.test(raw)) return { kind: 'storage', status }
   if (status === 401 || /unauthori|sign in/i.test(raw)) return { kind: 'auth', status }
   if (/plugin not found|no such plugin/i.test(raw)) return { kind: 'namespace', status }
@@ -9421,6 +9519,7 @@ function membershipErrorText(error, operation = 'read', t = needsAttentionEn) {
   const { kind } = membershipErrorKind(error)
   if (kind === 'seat_write_uncertain') return t('memErrSeatWriteUncertain')
   if (kind === 'entitlement_write_uncertain') return t('memErrEntitlementWriteUncertain')
+  if (kind === 'membership_write_uncertain') return t('memErrMembershipWriteUncertain')
   if (kind === 'storage') return t('memErrStorage')
   if (kind === 'auth') return t('memErrAuth')
   if (kind === 'namespace') return t('memErrNamespace')
@@ -9465,11 +9564,19 @@ function compareMembershipAccounts(a, b) {
     || by(String(a?.id || ''), String(b?.id || ''))
 }
 
+function currencyDigits(value, currency) {
+  // Whole yen have no minor unit. Keep fractional estimates visible when the
+  // calculation actually produces them, e.g. converted remaining balances.
+  return Math.abs(value).toFixed(currency === 'JPY' && Number.isInteger(value) ? 0 : 2)
+}
+
 function fmtMoney(amount, currency) {
-  if (amount === null || amount === undefined || amount === '' || Number.isNaN(Number(amount))) return null
+  if (amount === null || amount === undefined || amount === '' || !Number.isFinite(Number(amount))) return null
   const value = Number(amount)
   const symbol = { USD: '$', GBP: '£', EUR: '€', JPY: '¥', INR: '₹' }[String(currency || 'USD')] || ''
-  return symbol ? `${symbol}${value.toFixed(2)}` : `${value.toFixed(2)} ${currency || ''}`.trim()
+  const digits = currencyDigits(value, currency)
+  const sign = value < 0 ? '−' : ''
+  return symbol ? `${sign}${symbol}${digits}` : `${sign}${digits} ${currency || ''}`.trim()
 }
 
 function membershipCurrencyCode(currency) {
@@ -9486,8 +9593,9 @@ function fmtMembershipMoney(amount, currency, t = needsAttentionEn) {
   const numeric = Number(amount)
   if (!Number.isFinite(numeric)) return null
   const code = membershipCurrencyCode(currency)
-  const value = numeric.toFixed(2)
-  return code ? `${code} ${value}` : `${t('memCurrencyUnknown')} ${value}`
+  const value = currencyDigits(numeric, code)
+  const sign = numeric < 0 ? '−' : ''
+  return `${sign}${code || t('memCurrencyUnknown')} ${value}`
 }
 
 /** One sentence for the fee, always naming its basis. */
@@ -9568,7 +9676,8 @@ function quotaRows(account, now = Date.now(), t = needsAttentionEn, context = {}
       : state === 'no_data' ? '' : t('memQuotaSrcNone')
     const reset = window.reset_at ? t('memQuotaResets', fmtReset(window.reset_at), fmtCountdown(window.reset_at, now, t)) : ''
     return {
-      id: window.id, label: isAccountMark ? t('memScopeAccount') : (window.label || window.id),
+      id: window.id, rowKey: window.row_key || window.id, ambiguousId: !!window.ambiguous_id,
+      label: isAccountMark ? t('memScopeAccount') : (window.label || window.id),
       scope: window.scope || 'account', accountMark: isAccountMark,
       reading, source, reset, state, basis: bases, providerState: quota.provider_state,
       conflict: !!window.conflict,
@@ -10115,12 +10224,17 @@ function membershipSummary(accounts) {
   const byCurrencyPeriod = {}
   for (const account of accounts) {
     const effective = account.fee?.effective
-    if (!effective || effective.amount === null || effective.amount === undefined) continue
+    const raw = effective?.amount
+    // Mirror fmtMembershipMoney's gate: only numbers and non-blank strings
+    // sum. Anything malformed is absent (counted unknown above), never a NaN
+    // that poisons the whole currency total. Genuine zeros still sum.
+    const value = (typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '')) ? Number(raw) : NaN
+    if (!effective || !Number.isFinite(value)) continue
     const code = membershipCurrencyCode(effective.currency) || 'UNKNOWN'
     const period = String(effective.period || 'month')
-    byCurrency[code] = (byCurrency[code] || 0) + Number(effective.amount)
+    byCurrency[code] = (byCurrency[code] || 0) + value
     const key = `${code}/${period}`
-    byCurrencyPeriod[key] = (byCurrencyPeriod[key] || 0) + Number(effective.amount)
+    byCurrencyPeriod[key] = (byCurrencyPeriod[key] || 0) + value
   }
   return { total, withPlan, exhausted, groups, unknownFee, byCurrency, byCurrencyPeriod,
     monthlyUsd: byCurrencyPeriod['USD/month'] || 0 }
@@ -10407,8 +10521,9 @@ function feeDraft(account) {
 function feeDraftErrors(draft, t = needsAttentionEn) {
   const errors = []
   if (!draft) return [t('memFeeErrNoDraft')]
-  const amount = Number(draft.amount)
-  if (draft.amount === '' || Number.isNaN(amount) || amount < 0) errors.push(t('memFeeErrAmount'))
+  const raw = draft.amount
+  const amount = (typeof raw === 'number' || typeof raw === 'string') ? Number(raw) : NaN
+  if ((typeof raw === 'string' && !raw.trim()) || !Number.isFinite(amount) || amount < 0) errors.push(t('memFeeErrAmount'))
   if (!membershipCurrencyCode(draft.currency)) errors.push(t('memFeeErrCurrency'))
   if (!['month', 'year', 'quarter', 'week'].includes(String(draft.period))) errors.push(t('memFeeErrPeriod'))
   const day = Number(draft.anchor_day)
@@ -10607,7 +10722,7 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
   }
   const submitExhaustion = event => {
     event.preventDefault()
-    if (!exhaustionDraft) return
+    if (!exhaustionDraft || ambiguousExhaustion) return
     let reset_at = null
     if (exhaustionDraft.reset_local) {
       const date = new Date(exhaustionDraft.reset_local)
@@ -10621,18 +10736,22 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
   // field takes focus on open (no smooth scrolling, so reduced-motion safe);
   // Cancel returns focus to the opener. Submit mirrors the fee form: the
   // label switches while saving and a scoped failure renders in place.
+  const ambiguousExhaustion = exhaustionDraft?.scope_kind === 'window' &&
+    rows.some(row => row.id === exhaustionDraft.scope_id && row.ambiguousId)
   const exhaustionForm = exhaustionDraft ? jsxs('form', { className: 'wm-exhaustion-form', onSubmit: submitExhaustion, children: [
     jsx('h3', { children: t('memExhaustionTitle') }),
     notice?.tone === 'warn' && !notice.compatibility && notice.accountId === account.id ? jsx('p', { role: 'alert', className: 'wm-warn-note', children: notice.text }) : null,
-    jsx('p', { className: 'wm-note', children: t('memExhaustionUserReported', exhaustionDraft.label) }),
-    jsx('label', { className: 'wm-filter', children: [
+    ambiguousExhaustion
+      ? jsx('p', { role: 'status', className: 'wm-note', children: t('memQuotaDuplicate') })
+      : jsx('p', { className: 'wm-note', children: t('memExhaustionUserReported', exhaustionDraft.label) }),
+    ambiguousExhaustion ? null : jsx('label', { className: 'wm-filter', children: [
       jsx('span', { children: t('memExhaustionResetLabel') }),
       jsx('input', { type: 'datetime-local', autoFocus: true, value: exhaustionDraft.reset_local || '',
         onChange: event => $exhaustionDraft.set({ ...exhaustionDraft, reset_local: event.target.value }) })
     ] }),
-    jsx('p', { className: 'wm-note', children: t('memExhaustionResetHint') }),
+    ambiguousExhaustion ? null : jsx('p', { className: 'wm-note', children: t('memExhaustionResetHint') }),
     jsx('div', { className: 'wm-setting-action', children: [
-      jsx(ProductButton, { type: 'submit', className: 'wm-button', disabled: !!busy,
+      jsx(ProductButton, { type: 'submit', className: 'wm-button', disabled: !!busy || ambiguousExhaustion,
         children: busy === account.id ? t('memSaving') : t('memSaveManualStatus') }),
       jsx(ProductButton, { type: 'button', className: 'wm-button', disabled: !!busy,
         onClick: () => cancelDraft('exhaustion', () => $exhaustionDraft.set(null)), children: t('memCancel') })
@@ -10640,7 +10759,7 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
   ] }) : null
   const exhaustionAnchored = !exhaustionDraft
     || (exhaustionDraft.scope_kind === 'window'
-      && rows.some(row => row.id === exhaustionDraft.scope_id && !row.accountMark))
+      && rows.some(row => row.id === exhaustionDraft.scope_id && !row.accountMark && !row.ambiguousId))
     || (exhaustionDraft.scope_kind === 'account'
       && (!rows.length || !accountHolderMarked(account) || rows.some(row => row.accountMark)))
   const field = (label, key, options = {}) => jsxs('label', { className: 'wm-filter', children: [
@@ -10673,9 +10792,12 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
         field(t('memCurrency'), 'currency', { choices: [ ['', t('memCurrencyUnknown')],
           ...feeCurrencies({ vocabulary: { currencies: ['USD', 'GBP', 'EUR', 'AUD', 'CAD', 'JPY', 'CNY', 'CHF', 'SEK', 'PLN', 'INR'] } }).map(code => [code, code]) ] }),
         field(t('memBillingFrequency'), 'period', { choices: [['month', t('memPeriodMonthly')], ['year', t('memPeriodYearly')], ['quarter', t('memPeriodQuarterly')], ['week', t('memPeriodWeekly')]] }),
-        field(t('memAnchorDay'), 'anchor_day', { type: 'number' }),
-        field(t('memEffectiveFrom'), 'effective_from', { type: 'date' }),
-        field(t('memEffectiveTo'), 'effective_to', { type: 'date' }),
+        jsx(BillingDayField, { label: t('memAnchorDay'), value: customDraft.anchor_day, t,
+          onChange: value => setPlanField('anchor_day', value), emptyLabel: t('billingDayUnset') }),
+        jsx(BillingDateField, { label: t('memEffectiveFrom'), value: customDraft.effective_from, t,
+          onChange: value => setPlanField('effective_from', value) }),
+        jsx(BillingDateField, { label: t('memEffectiveTo'), value: customDraft.effective_to, t,
+          onChange: value => setPlanField('effective_to', value) }),
         field(t('memModelRestrictions'), 'model_restrictions')
       ] }),
       jsx('div', { className: 'wm-allowances', children: [
@@ -10910,16 +11032,10 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
                   children: [['month', t('memPeriodMonthly')], ['year', t('memPeriodYearly')], ['quarter', t('memPeriodQuarterly')], ['week', t('memPeriodWeekly')]]
                     .map(([value, text]) => jsx('option', { value, children: text }, value)) })
               ] }),
-              jsxs('label', { className: 'wm-filter', children: [
-                jsx('span', { children: t('memRenewsDay') }),
-                jsx('input', { type: 'number', min: '1', max: '31', value: draft.anchor_day,
-                  onChange: event => $membershipDraft.set({ ...draft, anchor_day: event.target.value }) })
-              ] }),
-              jsxs('label', { className: 'wm-filter', children: [
-                jsx('span', { children: t('memEffectiveFrom') }),
-                jsx('input', { type: 'date', value: draft.effective_from,
-                  onChange: event => $membershipDraft.set({ ...draft, effective_from: event.target.value }) })
-              ] }),
+              jsx(BillingDayField, { label: t('memRenewsDay'), value: draft.anchor_day, t, required: true,
+                onChange: value => $membershipDraft.set({ ...draft, anchor_day: value }) }),
+              jsx(BillingDateField, { label: t('memEffectiveFrom'), value: draft.effective_from, t,
+                onChange: value => $membershipDraft.set({ ...draft, effective_from: value }) }),
               jsxs('label', { className: 'wm-filter', children: [
                 jsx('span', { children: t('memReason') }),
                 jsx('select', { value: draft.reason, onChange: event => $membershipDraft.set({ ...draft, reason: event.target.value }),
@@ -10957,6 +11073,7 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
             jsx('span', { className: 'wm-chip', 'data-state': row.state, children: row.stateLabel })
           ] }),
           jsx('div', { className: 'wm-quota-reading', children: row.reading }),
+          row.ambiguousId ? jsx('p', { className: 'wm-note', children: t('memQuotaDuplicate') }) : null,
           [row.source, row.reset, row.manual && !row.reset ? t('memQuotaNoReset') : '']
             .filter(Boolean).length
             ? jsx('div', { className: 'wm-note', children: [row.source, row.reset,
@@ -10964,7 +11081,7 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
             : null,
           jsxs('div', { className: 'wm-quota-actions', children: [
             jsx(ProductButton, { type: 'button', className: 'wm-button', 'data-action': 'mark-exhausted',
-              disabled: !!busy,
+              disabled: !!busy || row.ambiguousId,
               'aria-expanded': row.accountMark
                 ? exhaustionDraft?.scope_kind === 'account'
                 : exhaustionDraft?.scope_kind === 'window' && exhaustionDraft.scope_id === row.id,
@@ -10978,11 +11095,11 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
                   onClick: () => onAction('clear', account, row.manual.id), children: t('memClearMark') })
               : null
           ] }),
-          (row.accountMark
+          (!row.ambiguousId && (row.accountMark
             ? exhaustionDraft?.scope_kind === 'account'
-            : exhaustionDraft?.scope_kind === 'window' && exhaustionDraft.scope_id === row.id)
+            : exhaustionDraft?.scope_kind === 'window' && exhaustionDraft.scope_id === row.id))
             ? exhaustionForm : null
-        ] }, row.id)) })
+        ] }, row.rowKey)) })
       : jsxs('div', { className: 'wm-quota-empty', children: [
           jsx('p', { className: 'wm-note', children: t('memNoWindows') }),
           jsx(ProductButton, { type: 'button', className: 'wm-button', 'data-action': 'exhaust-account',
@@ -15731,6 +15848,7 @@ const I18N = {
     budgetEnabled: 'Enable this guardrail', budgetSave: 'Save limit', budgetCancel: 'Cancel', budgetEdit: 'Edit', budgetDelete: 'Delete',
     budgetDismiss: 'Dismiss for this cycle', budgetSaved: 'Budget settings saved.', budgetConflict: 'Limits changed elsewhere. Reload and reopen the edit before saving.',
     budgetInvalid: 'Check the amount, thresholds, currency, route and timezone.',
+    budgetUncertain: 'The budget may have been saved, but the write could not be confirmed. Reload budget settings before trying again.',
     budgetOption_total: 'All usage', budgetOption_provider: 'Provider route', budgetOption_model_route: 'Model × route', budgetOption_session: 'Session / conversation',
     budgetOption_api_equivalent: 'Estimated usage value (catalogue)', budgetOption_actual_metered: 'API expenditure',
     budgetComplete: 'complete recorded coverage', budgetPartial: 'partial coverage · known subtotal only',
@@ -16210,8 +16328,8 @@ const I18N = {
     memWindowRemove: 'Remove window',
     // Effective-fee line.
     memFeeNoInfo: 'No fee information',
-    memPeriodAbbr: p => p === 'month' ? 'mo' : p === 'year' ? 'yr' : p,
-    memFeesPeriod: p => p === 'month' ? 'mo' : p === 'year' ? 'yr' : p === 'week' ? 'wk' : p,
+    memPeriodAbbr: p => p === 'month' ? 'mo' : p === 'year' ? 'yr' : p === 'quarter' ? 'qtr' : p === 'week' ? 'wk' : p,
+    memFeesPeriod: p => p === 'month' ? 'mo' : p === 'year' ? 'yr' : p === 'quarter' ? 'qtr' : p === 'week' ? 'wk' : p,
     memFeeMetered: 'Metered API · no recurring membership fee',
     memFeePrepaid: 'Prepaid credits · no recurring membership fee',
     memFeeUnconfirmed: 'No confirmed billing arrangement',
@@ -16283,6 +16401,7 @@ const I18N = {
     memErrStorage: 'The membership store could not be read, so nothing was changed. The file is preserved; fix or restore it before saving.',
     memErrSeatWriteUncertain: 'The seat data may have been saved, but the write could not be confirmed. Reload memberships before trying again.',
     memErrEntitlementWriteUncertain: 'The route relationship may have been saved, but the write could not be confirmed. Reload memberships before trying again.',
+    memErrMembershipWriteUncertain: 'The membership may have been saved, but the write could not be confirmed. Reload memberships before trying again.',
     memErrAuth: 'Your Desktop session has expired. Sign in again, then retry.',
     memErrNamespace: 'The membership plugin is not available on this connection and profile. Choose the right connection, or check that the plugin is enabled here.',
     memErrConflict: 'This membership changed since you loaded it. Reload, then save again.',
@@ -16741,6 +16860,7 @@ const I18N = {
     fxSaved: 'Rates saved.',
     fxReadError: 'Saved FX rates could not be read for this connection.',
     fxErrConflict: 'The rates changed since you loaded them. Reload, then save again.',
+    fxErrUncertain: 'The rates may have been saved. Reload saved rates before retrying.',
     fxErrSession: 'Your Desktop session has expired. Sign in again, then retry.',
     fxErrUnavailable: 'FX rates are not available in the running backend. Reload the plugin and check its health.',
     fxErrRejected: 'The rates were rejected. Check each rate and retry.',
@@ -17066,6 +17186,7 @@ const I18N = {
     billErrAuth: 'Your Desktop session has expired. Sign in again, then retry.',
     billErrUnavailable: 'Billing is not available in the running backend. Reload the plugin and check its health.',
     billErrSave: 'The arrangement could not be saved. Please retry; if it persists, check the backend log.',
+    billErrUncertain: 'The arrangement may have been saved, but the write could not be confirmed. Reload, then save again if your change is missing.',
     billKindApi: 'Pay as you go',
     billKindPrepaid: 'Prepaid wallet',
     billKindCustom: 'Custom token rates',
@@ -17097,7 +17218,12 @@ const I18N = {
     advRulesFieldKind: 'Rule type',
     advRulesFieldAllowance: 'Prepaid balance / allowance (USD)',
     advRulesFieldAllowanceModel: 'Allowance model (optional)',
-    advRulesFieldCycleDay: 'Cycle day',
+    advRulesFieldCycleDay: 'Billing day of the month',
+    billingDayChoose: 'Select a day',
+    memQuotaDuplicate: 'Multiple provider windows share this name. A manual mark cannot identify one.',
+    billingDayUnset: 'No day set',
+    billingDateChoose: 'Select a date',
+    advRulesInvalidCycle: 'Enter a billing day from 1 to 31 to repair this rule.',
     advRulesFieldFrom: 'Effective from',
     advRulesFieldTo: 'Effective to',
     advRulesFieldRateInput: 'Custom input rate per million (USD)',
@@ -17575,6 +17701,7 @@ const I18N = {
     budgetEnabled: '启用此护栏', budgetSave: '保存限额', budgetCancel: '取消', budgetEdit: '编辑', budgetDelete: '删除',
     budgetDismiss: '本周期忽略', budgetSaved: '预算设置已保存。', budgetConflict: '限额已在其他位置更改。请重新加载并打开编辑后保存。',
     budgetInvalid: '请检查金额、阈值、货币、线路和时区。',
+    budgetUncertain: '预算可能已保存，但无法确认写入是否完成。请先重新加载预算设置，再重试。',
     budgetOption_total: '全部用量', budgetOption_provider: '供应商线路', budgetOption_model_route: '模型 × 线路', budgetOption_session: '运行／会话',
     budgetOption_api_equivalent: '估算用量价值（目录）', budgetOption_actual_metered: 'API 支出',
     budgetComplete: '记录覆盖完整', budgetPartial: '部分覆盖 · 仅已知小计',
@@ -18125,6 +18252,7 @@ const I18N = {
     memErrStorage: '会员数据无法读取，没有任何内容被更改。文件已保留；保存前请先修复或恢复。',
     memErrSeatWriteUncertain: '席位数据可能已保存，但无法确认写入是否完成。请先重新加载会员，再重试。',
     memErrEntitlementWriteUncertain: '线路关系可能已保存，但无法确认写入是否完成。请先重新加载会员，再重试。',
+    memErrMembershipWriteUncertain: '会员资料可能已保存，但无法确认写入是否完成。请先重新加载会员，再重试。',
     memErrAuth: 'Desktop 会话已过期，请重新登录后再试。',
     memErrNamespace: '该连接和档案下没有会员插件。请选择正确的连接，或检查插件是否已启用。',
     memErrConflict: '该会员在你加载后发生了变化，请重新加载再保存。',
@@ -18579,6 +18707,7 @@ const I18N = {
     fxSaved: '费率已保存。',
     fxReadError: '无法读取此连接已保存的外汇汇率。',
     fxErrConflict: '费率在您加载后已变更。请重新加载后再保存。',
+    fxErrUncertain: '汇率可能已保存。请重新加载已保存的汇率后再试。',
     fxErrSession: '桌面会话已过期。请重新登录后再试。',
     fxErrUnavailable: '运行中的后端不提供外汇汇率。请重新加载插件并检查其状态。',
     fxErrRejected: '费率被拒绝。请检查每条费率后重试。',
@@ -18904,6 +19033,7 @@ const I18N = {
     billErrAuth: '桌面会话已过期。请重新登录后重试。',
     billErrUnavailable: '运行中的后端不支持计费。请重新加载插件并检查其状态。',
     billErrSave: '该安排未能保存。请重试；如问题持续，请检查后端日志。',
+    billErrUncertain: '该安排可能已保存，但无法确认写入是否完成。请重新加载，确认更改缺失后再保存。',
     billKindApi: '按量付费',
     billKindPrepaid: '预付钱包',
     billKindCustom: '自定义令牌单价',
@@ -18935,7 +19065,12 @@ const I18N = {
     advRulesFieldKind: '规则类型',
     advRulesFieldAllowance: '预付余额 / 额度（美元）',
     advRulesFieldAllowanceModel: '额度模型（可选）',
-    advRulesFieldCycleDay: '账单日',
+    advRulesFieldCycleDay: '每月账单日',
+    billingDayChoose: '选择每月账单日',
+    memQuotaDuplicate: '供应商返回了多个同名额度窗口，无法为其中一个添加手动标记。',
+    billingDayUnset: '未设置',
+    billingDateChoose: '选择日期',
+    advRulesInvalidCycle: '请输入 1 至 31 的账单日以修复此规则。',
     advRulesFieldFrom: '生效自',
     advRulesFieldTo: '生效至',
     advRulesFieldRateInput: '自定义输入单价（美元/百万）',
@@ -19499,13 +19634,13 @@ export default {
 
 /** Pure internals, exported for the node test-suite (the host only reads `default`). */
 export const __test = {
-  Chip, BudgetPanel, BudgetStatusIndicator, budgetLevel, budgetColour, sessionBudgetStatus, usageValueDelta, budgetQuery, budgetWrite, budgetPayload, newBudgetDraft, budgetTooltip, $budgetDraft, $budgetBusy, $budgetNotice, BUDGET_CSS,
+  Chip, BudgetPanel, BudgetStatusIndicator, budgetLevel, budgetColour, sessionBudgetStatus, usageValueDelta, budgetQuery, budgetWrite, budgetError, budgetPayload, newBudgetDraft, budgetTooltip, $budgetDraft, $budgetBusy, $budgetNotice, BUDGET_CSS,
   connectionStatusOf, $connectionBusyBy, $connectionLastSuccessBy, $connectionFailuresBy, ConnectionStatus, ConnectionStatusIcon, CONNECTION_STATUS_CSS, LedgerTabs, ProductShell,
   analyticsDistribution, analyticsTrend, analyticsComposition, analyticsSort, analyticsPricing, analyticsInsights, analyticsExplorerCsv, explorerUnitCosts, deltaText, TOKEN_STREAMS, CHART_COLORS, sharePercent, analyticsListPartial,
   AnalyticsPage, AnalyticsDashboard, AnalyticsCoverageSummary, AnalyticsDistribution, AnalyticsTrendChart, AnalyticsRanking, AnalyticsComposition,
   AnalyticsExplorer, AnalyticsEconomics, AnalyticsBaseline, AnalyticsDelegation, ANALYTICS_CSS, ANALYTICS_COLUMNS, AnalyticsSegments,
   usageFilterChipName, USAGE_FILTER_CHIP_KEYS, usageFilterChipValue, USAGE_FILTER_SCOPE_KEYS,
-  backendQuery, catalogQuery, liveProvider, sameModel, getCatalog, ensureBackendRate, $view, $automaticModelOptions,
+  backendQuery, catalogQuery, liveProvider, sameModel, ensureBackendRate, $view, $automaticModelOptions,
   // Memberships: page, scope, error classification and diagnostics are exported
   // so the real-React harness can drive them without a live Desktop.
   membershipScopeOf, membershipScopeNow, membershipScopeCurrent,
@@ -19525,7 +19660,7 @@ export const __test = {
   OVERRIDE_REASON_FALLBACK, REASON_LABELS, restoreCatalogueFee, MembershipsPage, MembershipCard, MEMBERSHIP_CSS,
   $membershipExpanded, $membershipTarget, arrangementLabel, attentionActionLabel, queueMembershipTarget,
   membershipTargetDom, weatherReadingLi,
-  billingWrite, billingErrorMessage, billingEvidence, evidenceForMode, profileDraftErrors, profilePayload,
+  billingWrite, billingErrorMessage, billingEvidence, evidenceForMode, profileDraftErrors, profilePayload, billingDateDisplay,
   membershipEntitlementSummary,
   billingNumberStep, $billingDraft, $billingNotice,
   economicsQuery, shouldWaitForAnalytics, awaitOverviewAnalyticsSettled, fxQuery, fxWrite, stageFxDraft, fxErrorMessage, fmtDay, econStatusLabel, econCoverageLabel, econFeeLines,
@@ -19553,7 +19688,7 @@ export const __test = {
   newsEditorialHeadline, newsEditorialVariant, newsEditorialGroup, newsEditorialCollapse,
   newsEditorialRowKey, newsVariantObservedSuffix, newsEditorialMaterial,
   newsBuildBriefing, newsBriefingFor, newsFilterBriefingPersonal, newsSanitiseBriefing, newsWithinWindow,
-  newsInstant, newsRateText, $newsFocus, $newsDetailsOpen, newsDetailsPanelId,
+  newsInstant, newsRateText, $newsFocus, newsDetailsPanelId,
   newsHeadlineText, newsSectionTitle, newsSectionEntries, newsFocusGroup,
   newsBriefingForCategory, NEWS_SECTION_CATEGORY, newsBriefingItems,
   NEWS_EDITORIAL_SECTIONS, NEWS_EDITORIAL_EVENT_TYPES, NEWS_EDITORIAL_MIN_PCT,
@@ -19574,9 +19709,9 @@ export const __test = {
   costsUnknownFeeAccounts, trendMonthComparable, trendWarrantsInline, costsPricingSourceLabel, scrollToCostsAttention,
   $fxDraft, $fxSaving, $fxNotice,
   AdvancedBillingRules, profileDraft, billingQuery, billingSummaryQuery, pricingStatusQuery, membershipPlansQuery,
-  CostsPage, CostsEvidenceSummary, OverviewPage, SettingsPage, AboutPage, goAboutFaq, goAboutCacheFaq, CopyableDiagnostic, LedgerPage, LedgerTabs, LEDGER_TABS, goLedgerTab, $ledgerTab, ledgerTabForHash, jumpToSettingsSection, $billingPresentation, BrandMark, PRODUCT_CSS,
+  CostsPage, CostsEvidenceSummary, OverviewPage, SettingsPage, AboutPage, goAboutFaq, goAboutCacheFaq, CopyableDiagnostic, LedgerPage, LEDGER_TABS, goLedgerTab, $ledgerTab, ledgerTabForHash, jumpToSettingsSection, $billingPresentation, BrandMark, PRODUCT_CSS,
   $settingsConfirmation, $modelRefreshState, $ledgerEraseState,
-  SHARED_CSS, ProductShell, ProductCard, StatusChip, ProductButton, ProductHeader, AsyncButton, feeBasisMix, certaintyChip,
+  SHARED_CSS, ProductCard, StatusChip, ProductButton, ProductHeader, AsyncButton, feeBasisMix, certaintyChip,
   settledDesktopMonth, analyticsListDisplay, desktopTodayText, desktopTodayAmount, desktopTodayTooltip, overviewTopModels, OverviewEconomics, customPlanDraftFor, customPlanDraftErrors, customPlanPayload, fmtCountdown,
   analyticsInitialState, analyticsReduce, analyticsQuery, analyticsScope, analyticsDispatch, openUsagePricingCoverage, $analytics, $analyticsFocus,
   setRest: value => { $backendCompatibility.set([]); rest = wrapBackendTransport(value) },

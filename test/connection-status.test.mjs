@@ -280,6 +280,22 @@ test('busy requests and failures are scoped to their own identity', async () => 
   }
 })
 
+test('a transport deadline releases busy state and the next response recovers it', async () => {
+  resetHost()
+  const identity = T.membershipIdentityNow()
+  let reject
+  const transport = () => new Promise((_, fail) => { reject = fail })
+  const pending = T.backendRequest('/analytics', {}, transport)
+  assert.equal(T.$connectionBusyBy.get()[identity], 1)
+  reject(new Error('Timed out connecting to Hermes backend'))
+  await assert.rejects(pending, /Timed out/)
+  assert.equal(T.$connectionBusyBy.get()[identity], undefined)
+  assert.equal(T.$connectionFailuresBy.get()[identity], 1)
+  await T.backendRequest('/analytics', {}, async () => ({ ok: true }))
+  assert.equal(T.$connectionBusyBy.get()[identity], undefined)
+  assert.equal(T.$connectionFailuresBy.get()[identity], 0)
+})
+
 test('the shell and the indicator share one health request from a cold cache', async () => {
   // Both observers use the same query key: mounting the shell exercises both
   // and must produce exactly one /health request.

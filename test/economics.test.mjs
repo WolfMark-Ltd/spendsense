@@ -158,6 +158,8 @@ test('fxErrorMessage only treats 400-599 as statuses', () => {
   const rejected = 'The rates were rejected. Check each rate and retry.'
   const generic = 'The rates could not be saved. Please retry; if it persists, check the backend log.'
   assert.equal(S.fxErrorMessage(en, new Error('request failed with status 503')), generic)
+  assert.match(S.fxErrorMessage(en, new Error('503: fx_write_uncertain: reload saved rates')),
+    /may have been saved.*Reload saved rates/)
   assert.equal(S.fxErrorMessage(en, new Error('validation error: upstream returned 500')), rejected)
 })
 

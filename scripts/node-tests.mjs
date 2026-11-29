@@ -7,18 +7,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const suites = {
   browserless: [
     ['about', 18, true],
-    ['analytics', 55], ['budgets', 30, true], ['cache-savings', 37],
+    ['analytics', 57], ['budgets', 31, true], ['cache-savings', 37],
     ['compatibility', 16], ['dashboard-entry', 1], ['digest', 2],
     ['digest-render', 24, true], ['economics', 32], ['economics-render', 64, true],
-    ['membership', 38], ['membership-scope', 99, true], ['memberships-reading', 7, true],
+    ['membership', 40], ['membership-scope', 100, true], ['memberships-reading', 7, true],
     ['news', 24],
     ['news-editorial', 51], ['news-groups', 52], ['news-layout.chromium', 16],
     ['news-layout.harness', 4],
     ['news-render', 61, true], ['node-runner', 5], ['plugin', 70], ['recount', 16],
     ['overview-render', 11, true],
     ['overview-scheduling', 6, true],
-    ['reports-layout.chromium', 19], ['reports-layout.devtools', 11],
-    ['sidebar', 62, true], ['ui-labels', 57], ['connection-status', 8, true],
+    ['reports-layout.chromium', { posix: 19, win32: 17 }], ['reports-layout.devtools', 11],
+    ['sidebar', 62, true], ['ui-labels', 58], ['connection-status', 9, true],
     ['usage-render', 12, true],
     ['ux-primitives', 35, true], ['weather', 11], ['weather-render', 9, true],
     ['wp14-fixes', 9],
@@ -85,7 +85,8 @@ async function main([action, mode, selected, ...args]) {
     return
   }
   if (!selected) throw new Error('managed execution requires one declared file')
-  const [[name, expected, forceExit]] = entries
+  const [[name, count, forceExit]] = entries
+  const expected = typeof count === 'number' ? count : count[process.platform === 'win32' ? 'win32' : 'posix']
   const child = spawn(process.execPath, [
     '--test', isolationFlag, ...(forceExit ? ['--test-force-exit'] : []),
     '--test-reporter=tap', `test/${fileName(name)}`,

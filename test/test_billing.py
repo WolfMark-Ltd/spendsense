@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 import os
 
@@ -15,6 +16,25 @@ def row(provider="commandcode", model="m", value=1.0, tokens=1000, when=None, **
             "_input": 0, "_output": 0, "_cache_read": 0, "_cache_write": 0, "last_seen": when}
     base.update(kw)
     return base
+
+
+class InvalidCycleTests(unittest.TestCase):
+    def test_invalid_specific_rule_withholds_only_its_own_cycle_figures(self):
+        now = datetime.now(timezone.utc).isoformat()
+        rules = {"loaded": True, "profiles": [
+            {"id": "broken", "provider": "commandcode", "model": "bad",
+             "kind": "prepaid", "billing_cycle": {"day": "15th"}, "allowance_usd": 50},
+            {"id": "valid", "provider": "commandcode", "kind": "api",
+             "billing_cycle": {"day": "1"}},
+        ]}
+        result = billing.classify([row(model="bad", when=now), row(model="good", when=now)], rules)
+        self.assertEqual(result["applied"], {"provider:valid": 1})
+        self.assertEqual(result["excluded_invalid_cycle"], 1)
+        self.assertEqual(result["api_equivalent_usd"], 1)
+        self.assertEqual(result["evidence"]["api_equivalent"]["billing_bound_reason"],
+                         "invalid_billing_cycle")
+        self.assertEqual(result["evidence"]["incremental_cash"]["basis"], "unknown")
+        self.assertEqual(result["invalid_billing_cycles"], [{"scope": "profiles", "id": "broken"}])
 
 
 class BillingTests(unittest.TestCase):
@@ -314,6 +334,27 @@ class EvidenceBasisTests(unittest.TestCase):
                "_cache_read": 0, "_cache_write": 0, "last_seen": None}
         report = billing.classify([row], loaded)
         self.assertAlmostEqual(report["incremental_usd"], 0.20, msg="only the overage is extra cash")
+
+    def test_named_defaults_id_never_merges_with_the_global_defaults_pool(self):
+        profiles = {
+            "profiles": [{"id": "defaults", "provider": "x", "kind": "prepaid",
+                          "allowances": {"m": 1.0}, "overage_paid": True,
+                          "billing_cycle": {"day": 15}}],
+            "defaults": {"kind": "prepaid", "allowances": {"m": 100.0},
+                         "overage_paid": True, "billing_cycle": {"day": 15}},
+        }
+
+        def row(provider, value):
+            return {"provider": provider, "model": "m", "list_usd": value,
+                    "_tokens": 1, "_input": 0, "_output": 0,
+                    "_cache_read": 0, "_cache_write": 0, "last_seen": None}
+
+        report = billing.classify([row("x", 5.0), row("other", 7.0)], profiles)
+        pool = report["allowances"]["defaults"]["models"]["m"]
+        self.assertEqual(pool["used_usd"], 5.0)
+        self.assertEqual(pool["allowance_usd"], 1.0)
+        self.assertAlmostEqual(report["incremental_usd"], 4.0,
+                               msg="the money path stays scope-exact")
 
 
 

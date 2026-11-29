@@ -59,6 +59,7 @@ from __future__ import annotations
 import calendar
 import hashlib
 import json
+from collections import Counter
 import math
 import time
 from datetime import datetime, timezone
@@ -1088,19 +1089,21 @@ def declare_exhausted(membership: Mapping[str, Any], *, scope_id: str, scope_kin
 def _matching_provider_window(scope: Mapping[str, Any], provider_windows: Iterable[Mapping[str, Any]]):
     sid = str((scope or {}).get("id") or "")
     kind = str((scope or {}).get("kind") or "window")
+    windows = list(provider_windows or [])
     if kind == "model":
-        for window in provider_windows or []:
-            if window.get("scope") != "model":
-                continue
-            if sid and sid in _slug(window.get("id") or window.get("label")):
-                return window
-            if sid and sid in _slug(window.get("label")):
-                return window
-        return None
-    for window in provider_windows or []:
-        if _slug(window.get("id")) == sid or _slug(window.get("label")) == sid:
-            return window
-    return None
+        matches = [window for window in windows if sid and window.get("scope") == "model"
+                   and (sid in _slug(window.get("id") or window.get("label"))
+                        or sid in _slug(window.get("label")))]
+        if len(matches) != 1:
+            return None
+        matched_id = _slug(matches[0].get("id"))
+        if matched_id and sum(_slug(window.get("id")) == matched_id for window in windows) > 1:
+            return None
+    else:
+        matches = [window for window in windows
+                   if _slug(window.get("id")) == sid or _slug(window.get("label")) == sid]
+    # A duplicated provider id cannot confirm or contradict an existing mark.
+    return matches[0] if len(matches) == 1 else None
 
 
 def _reconfirm_hours(scope: Mapping[str, Any], plan: Mapping[str, Any] | None) -> float:
@@ -1237,11 +1240,16 @@ def quota_view(membership: Mapping[str, Any], native: Mapping[str, Any] | None,
                     for w in ((plan or {}).get("entitlements") or {}).get("windows") or []
                     if isinstance(w, dict)}
 
-    for window in view.get("windows") or []:
+    provider_windows = view.get("windows") or []
+    occurrences = Counter(window["id"] for window in provider_windows)
+    duplicates = []
+    for index, window in enumerate(provider_windows):
+        window_id = window["id"]
+        ambiguous = occurrences[window_id] > 1
         scope = window.get("scope", "account")
         assumed = bool(window.get("scope_assumed", False))
         scope_source = window.get("scope_source") or ("provider" if not assumed else "default")
-        if assumed:
+        if assumed and not ambiguous:
             match = plan_windows.get(str(window.get("id") or ""))
             match_scope = (match or {}).get("scope") if isinstance(match, dict) else None
             # Only an explicitly stated plan scope backfills: a defaulted
@@ -1249,8 +1257,8 @@ def quota_view(membership: Mapping[str, Any], native: Mapping[str, Any] | None,
             if match_scope in WINDOW_SCOPES and (match or {}).get("scope_explicit"):
                 scope = match_scope
                 scope_source = "plan_catalogue"
-        rows[window["id"]] = {
-            "id": window["id"],
+        row = {
+            "id": window_id,
             "label": window.get("label"),
             "scope": scope,
             "scope_assumed": assumed,
@@ -1265,12 +1273,18 @@ def quota_view(membership: Mapping[str, Any], native: Mapping[str, Any] | None,
             "conflict": False,
         }
 
+        if ambiguous:
+            duplicates.append({**row, "ambiguous_id": True,
+                               "row_key": f"provider:{index}:{window_id}"})
+        else:
+            rows[window_id] = row
+
     for entry in membership.get("manual_exhaustions") or []:
         if not isinstance(entry, dict):
             continue
         scope = entry.get("scope") or {}
         sid = str(scope.get("id") or "")
-        evaluated = evaluate_exhaustion(entry, provider_windows=view.get("windows") or [],
+        evaluated = evaluate_exhaustion(entry, provider_windows=provider_windows,
                                         plan=plan, provider_state=view.get("state", "absent"), at=moment)
         if evaluated["status"] == "cleared":
             continue
@@ -1298,6 +1312,8 @@ def quota_view(membership: Mapping[str, Any], native: Mapping[str, Any] | None,
                 "manual": evaluated,
                 "conflict": False,
             }
+            if occurrences[sid] > 1:
+                row["ambiguous_id"] = True
             rows[sid] = row
         else:
             row["basis"] = [*row["basis"], "manual"]
@@ -1310,7 +1326,7 @@ def quota_view(membership: Mapping[str, Any], native: Mapping[str, Any] | None,
 
     for window in ((plan or {}).get("entitlements") or {}).get("windows") or []:
         wid = str(window.get("id") or "")
-        if not wid or wid in rows:
+        if not wid or wid in rows or wid in occurrences:
             continue
         rows[wid] = {
             "id": wid,
@@ -1328,7 +1344,8 @@ def quota_view(membership: Mapping[str, Any], native: Mapping[str, Any] | None,
             "conflict": False,
         }
 
-    ordered = sorted(rows.values(), key=lambda r: (0 if r["scope"] == "account" else 1, r["id"]))
+    ordered = sorted([*rows.values(), *duplicates],
+                     key=lambda r: (0 if r["scope"] == "account" else 1, r["id"]))
     notes = list(view.get("notes") or [])
     if auto_cleared:
         notes.append("Cleared automatically because their reset time passed: " + ", ".join(auto_cleared) + ".")

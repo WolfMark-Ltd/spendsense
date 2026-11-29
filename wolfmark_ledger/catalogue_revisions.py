@@ -14,15 +14,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
 from . import catalogue_sources as sources_mod
 from . import membership as mem
+from .atomic_file import atomic_writer
 from .filelock import locked as _locked
 
 REVISIONS_DIR = "revisions"
@@ -372,18 +371,9 @@ def load_revision(catalogue_dir: Path | str, revision_id: str) -> dict[str, Any]
 
 
 def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, suffix=".tmp")
-    try:
+    with atomic_writer(path) as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
         handle.write("\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-        handle.close()
-        os.replace(handle.name, path)
-    finally:
-        if not handle.closed:
-            handle.close()
 
 
 def _read_raw(path: Path | str) -> tuple[bytes, dict[str, Any]]:
@@ -399,17 +389,8 @@ def _read_raw(path: Path | str) -> tuple[bytes, dict[str, Any]]:
 
 def _write_bytes_atomic(path: Path, data: bytes) -> None:
     """Write bytes atomically: temp file in the destination directory, then replace."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile("wb", dir=path.parent, delete=False, suffix=".tmp")
-    try:
+    with atomic_writer(path, "wb") as handle:
         handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-        handle.close()
-        os.replace(handle.name, path)
-    finally:
-        if not handle.closed:
-            handle.close()
 
 
 def _ensure_archive(hist: Path | str, version: str, raw_bytes: bytes) -> Path:

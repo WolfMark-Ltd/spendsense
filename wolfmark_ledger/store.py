@@ -21,8 +21,10 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 try:
+    from .atomic_file import atomic_writer
     from .db import LedgerUnavailable, default_db_path
 except ImportError:  # isolated capability probe loads store as top-level
+    from atomic_file import atomic_writer  # type: ignore
     from db import LedgerUnavailable, default_db_path  # type: ignore
 
 log = logging.getLogger(__name__)
@@ -224,8 +226,8 @@ def _read_generation(target: Path) -> int:
 
 
 def _write_generation(target: Path, generation: int) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    _generation_path(target).write_text(str(generation), encoding="utf-8")
+    with atomic_writer(_generation_path(target)) as handle:
+        handle.write(str(generation))
 
 
 def connect_writer(path: Optional[Path | str] = None) -> sqlite3.Connection:
