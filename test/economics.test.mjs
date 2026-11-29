@@ -267,17 +267,20 @@ test('attribution notes and arrangement explanations render from stable keys', (
 // --- WP19: Costs attention classification --------------------------------------
 test('costsBlockerCategory separates fixable, historical and unavailable causes', () => {
   // "Needs attention" carries only what the user can resolve themselves.
+  // Usage-evidence gaps count: their sentence names the affected calls to
+  // review in Usage, where a misconfigured route or missing evidence shows.
   for (const code of ['subscription_fee_missing', 'dated_fx_rate_missing',
     'window_fee_history_missing', 'window_fee_allocation_unavailable',
     'provider_unidentified', 'provider_not_recorded', 'model_unidentified',
+    'usage_price_incomplete', 'usage_unknown', 'usage_missing',
     'historical_ownership_billing_rule_incomplete']) {
     assert.equal(S.costsBlockerCategory(code), 'fix', code)
   }
   // Pricing-source gaps are context, not fixes: the catalogue and the
   // provider's own snapshot decide them, and the user cannot configure either.
-  for (const code of ['usage_price_incomplete', 'usage_unknown', 'usage_missing',
-    'missing_base_rate', 'price_evidence_missing', 'model_not_in_catalogue',
-    'provider_price_catalogue_missing', 'provider_not_in_catalogue']) {
+  for (const code of ['missing_base_rate', 'price_evidence_missing',
+    'model_not_in_catalogue', 'provider_price_catalogue_missing',
+    'provider_not_in_catalogue']) {
     assert.ok(S.COSTS_CONTEXT_CODES.has(code), `${code} is context`)
     assert.notEqual(S.costsBlockerCategory(code), 'fix', `${code} never asks for attention`)
   }
@@ -293,6 +296,11 @@ test('costsAttentionActionFor offers only actions that can resolve the cause', (
   assert.equal(S.costsAttentionActionFor('subscription_fee_missing'), 'memberships')
   assert.equal(S.costsAttentionActionFor('dated_fx_rate_missing'), 'fx')
   assert.equal(S.costsAttentionActionFor('model_unidentified'), 'usage')
+  // Usage-evidence gaps route to Usage too: that is where the affected calls
+  // and the routes lacking evidence are named.
+  for (const code of ['usage_price_incomplete', 'usage_unknown', 'usage_missing']) {
+    assert.equal(S.costsAttentionActionFor(code), 'usage', code)
+  }
   // Catalogue gaps open the diagnostic log: no destination can add a price
   // source that does not list the route.
   assert.equal(S.costsAttentionActionFor('provider_price_catalogue_missing'), 'log')

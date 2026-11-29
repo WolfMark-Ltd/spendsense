@@ -5506,6 +5506,8 @@ function econBlockerDestination(blocker) {
 
 /** Blocker codes whose text names a user-side check that can genuinely
  * resolve the issue, so the Costs attention summary may offer an action.
+ * Usage-evidence gaps belong here: their sentence sends the reader to Usage,
+ * where the affected calls and the routes lacking evidence are named.
  * Catalogue-side rate gaps and unknown codes are never 'fix': they render
  * under 'unavailable' with the blocker log for diagnosis instead of a
  * misleading fix link. */
@@ -5513,15 +5515,15 @@ const COSTS_ATTENTION_FIX_CODES = new Set([
   'subscription_fee_missing', 'dated_fx_rate_missing',
   'window_fee_history_missing', 'window_fee_allocation_unavailable',
   'provider_unidentified', 'provider_not_recorded', 'model_unidentified',
+  'usage_price_incomplete', 'usage_unknown', 'usage_missing',
   'historical_ownership_billing_rule_incomplete'
 ])
-/** Pricing-side gaps the user does not control: the published catalogue and
+/** Pricing-source gaps the user does not control: the published catalogue and
  * the provider's own rate snapshot decide them, and a provider missing from
  * the catalogue may still be priced from its own rates. They are recorded in
  * the per-account blocker log as context, never under "What needs attention?" —
  * an item there must be something the user can actually resolve. */
 const COSTS_CONTEXT_CODES = new Set([
-  'usage_price_incomplete', 'usage_unknown', 'usage_missing',
   'missing_base_rate', 'price_evidence_missing', 'model_not_in_catalogue',
   'provider_price_catalogue_missing', 'provider_not_in_catalogue'
 ])
