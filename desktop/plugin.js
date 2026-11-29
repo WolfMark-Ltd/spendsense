@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spend-sense'
-const PLUGIN_VERSION = '0.6.48'
+const PLUGIN_VERSION = '0.6.49'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 4
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -6641,6 +6641,14 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
     : apiCoverageUnknown ? t('costsApiCoverageUnknownExplain')
     : apiBounded ? t('costsApiBoundExplain') : api.explanation
   const additional = ['credits_consumed', 'incremental_cash'].map(key => evidence[key])
+  // API expenditure (owner terminology): estimated ACTUAL spend, never the
+  // API-equivalent value. Same source and gate as the Overview card — the
+  // classified metered figure over the calls that carry one — so the two
+  // surfaces cannot disagree about what was spent.
+  const meteredCalls = finiteValue(billing?.metered_calls) ?? 0
+  const expenditureUsd = meteredCalls > 0 ? finiteValue(billing?.metered_usd) : null
+  const countedCalls = finiteValue(totals?.calls)
+  const expenditurePartial = expenditureUsd != null && countedCalls != null && countedCalls > meteredCalls
   const feeValue = feeLines.length ? jsx('ul', { className: 'wm-cost-detail-fees', children: feeLines.map(line =>
     jsx('li', { children: line.label }, `${line.currency}/${line.period}`)) })
     : accountsReady ? unknownFees ? t('costsFeesUnknown') : t('ovNoFees') : t('costsEvidenceUnavailable')
@@ -6656,8 +6664,13 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
         jsx('p', { children: `${t('costsBasisLabel')}: ${reported.basis}` }),
         reported.source ? jsx('p', { children: `${t('costsSourceLabel')}: ${reported.source}` }) : null
       ].filter(Boolean) }) }, 'reported'),
-    jsx(CostsEvidenceDetail, { label: t('costsActualCharges'), value: t('ovNotRecorded'),
-      children: jsx('p', { children: t('costsActualChargesDetail') }) }, 'charges'),
+    jsx(CostsEvidenceDetail, { label: t('costsExpenditureLabel'),
+      value: expenditureUsd == null ? '—' : fmtUsd(expenditureUsd),
+      children: jsxs('div', { children: [
+        jsx('p', { children: t('costsExpenditureDetail') }),
+        jsx('p', { children: t('costsExpenditureRows', exactTokens(meteredCalls),
+          exactTokens(countedCalls ?? meteredCalls)) })
+      ] }) }, 'expenditure'),
     jsx(CostsEvidenceDetail, { label: t('costsCacheLabel'),
       value: savings === null ? '—' : savingsDisplay, children: cacheDetails }, 'cache'),
     jsx(CostsEvidenceDetail, { label: t('readBenefitLabel'),
@@ -6692,14 +6705,18 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
         value: summaryLoading ? '—' : unreadable ? t('costsEvidenceUnavailable')
           : api.usd == null ? api.empty : fmtUsd(api.usd),
         status: apiStatus, note: apiNote }),
+      jsx(CostsEvidenceCard, { kind: 'charges', label: t('costsExpenditureLabel'),
+        value: summaryLoading ? '—' : unreadable ? t('costsEvidenceUnavailable')
+          : expenditureUsd == null ? '—' : fmtUsd(expenditureUsd),
+        status: summaryLoading ? t('costsLoadingShort')
+          : expenditurePartial ? t('costsPartialTag') : null,
+        note: unreadable ? t('costsEvidenceUnavailable') : summaryLoading ? t('costsEvidenceLoading')
+          : expenditureUsd == null ? t('costsExpenditureNone') : t('costsExpenditureShort') }),
       jsx(CostsEvidenceCard, { kind: 'reported', label: reported.label,
         value: summaryLoading ? '—' : unreadable ? t('costsEvidenceUnavailable')
           : reported.usd == null ? reported.empty : fmtUsd(reported.usd),
-        status: t('costsReportedTag'), note: t('costsReportedShort') }),
-      jsx(CostsEvidenceCard, { kind: 'charges', label: t('costsActualCharges'),
-        value: summaryLoading ? '—' : summaryReady ? t('ovNotRecorded') : t('costsEvidenceUnavailable'),
-        status: summaryLoading ? t('costsLoadingShort') : null,
-        note: unreadable ? t('costsEvidenceUnavailable') : summaryLoading ? t('costsEvidenceLoading') : null }),
+        status: reported.usd == null ? null : t('costsReportedTag'),
+        note: t('costsReportedShort') }),
       jsx(CostsEvidenceCard, { kind: cacheTone === 'wm-warn' ? 'cache-negative' : 'cache',
         label: benefitShown ? t('readBenefitLabel') : t('costsCacheLabel'),
         value: summaryLoading ? '—'
@@ -16939,11 +16956,13 @@ const I18N = {
     costsApiCoverageCounts: (pricedTokens, pricedCalls, unpricedTokens, unpricedCalls) =>
       `Rows used for this estimate: ${pricedTokens} tokens priced across ${pricedCalls} calls; ${unpricedTokens} tokens across ${unpricedCalls} calls have no API-equivalent price.`,
     costsApiCoverageUnavailable: 'Coverage counts are unavailable for these rows. The displayed API-equivalent amount may be partial.',
+    costsExpenditureLabel: 'API expenditure',
+    costsExpenditureShort: 'Estimated actual spend · not a charge',
+    costsExpenditureNone: 'No recorded call in this window could be priced as spend.',
+    costsExpenditureDetail: 'Estimated actual spend: recorded provider debits first, otherwise the provider’s own rates, then the applicable catalogue rate. Usage a paid membership covers carries no expenditure; its value stays in the API-equivalent figure.',
+    costsExpenditureRows: (spendCalls, allCalls) => `${spendCalls} of ${allCalls} calls carry an expenditure figure.`,
     costsReportedTag: 'Provider reported',
-    costsReportedShort: 'Reported use · not a payment',
-    costsActualCharges: 'Actual provider charges',
-    costsActualChargesShort: 'Per-call charge evidence unavailable',
-    costsActualChargesDetail: 'This analytics endpoint does not supply actual-charge evidence. Unknown is not zero.',
+    costsReportedShort: 'Confirmed by the provider · not a payment',
     costsUnknownTag: 'Unknown',
     costsPartialTag: 'Partial',
     costsCoverageUnknownTag: 'Coverage unknown',
@@ -17008,7 +17027,7 @@ const I18N = {
     costsEntEffective: (from, to) => `effective ${from} to ${to}`,
     costsEntAnyTime: 'any time',
     costsEntOngoing: 'ongoing',
-    billEvProviderLabel: 'Provider-reported use',
+    billEvProviderLabel: 'Provider-reported charges',
     billEvProviderExplain: 'Confirmed by the provider’s own request history.',
     billEvProviderEmpty: 'Not recorded',
     billEvApiLabel: 'API-equivalent value',
@@ -18775,11 +18794,13 @@ const I18N = {
     costsApiCoverageCounts: (pricedTokens, pricedCalls, unpricedTokens, unpricedCalls) =>
       `此估算所用记录：${pricedTokens} 个 token 已定价，涉及 ${pricedCalls} 次调用；${unpricedTokens} 个 token、${unpricedCalls} 次调用缺少 API 等值价格。`,
     costsApiCoverageUnavailable: '这些记录的覆盖计数不可用。显示的 API 等值金额可能只包含已定价用量。',
+    costsExpenditureLabel: 'API 支出',
+    costsExpenditureShort: '估计实际支出 · 非账单',
+    costsExpenditureNone: '本窗口内没有可按支出计价的已记录调用。',
+    costsExpenditureDetail: '估计实际支出：优先已记录的服务商扣费，其次服务商自身费率，再次为适用的目录价。付费会员已覆盖的用量不产生支出，其价值保留在 API 等值中。',
+    costsExpenditureRows: (spendCalls, allCalls) => `${allCalls} 次调用中有 ${spendCalls} 次带支出数字。`,
     costsReportedTag: '供应商上报',
-    costsReportedShort: '上报用量 · 非付款',
-    costsActualCharges: '供应商实际费用',
-    costsActualChargesShort: '无法获取逐次调用的费用证据',
-    costsActualChargesDetail: '此分析接口不提供实际费用证据。未知不等于零。',
+    costsReportedShort: '经服务商确认 · 非付款',
     costsUnknownTag: '未知',
     costsPartialTag: '部分',
     costsCoverageUnknownTag: '覆盖情况未知',
@@ -18844,7 +18865,7 @@ const I18N = {
     costsEntEffective: (from, to) => `有效期 ${from} 至 ${to}`,
     costsEntAnyTime: '任何时间',
     costsEntOngoing: '持续有效',
-    billEvProviderLabel: '供应商上报用量',
+    billEvProviderLabel: '服务商上报费用',
     billEvProviderExplain: '经供应商自有请求历史确认。',
     billEvProviderEmpty: '未记录',
     billEvApiLabel: 'API 等值价值',

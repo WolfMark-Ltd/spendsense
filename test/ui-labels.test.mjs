@@ -585,7 +585,7 @@ test('billing evidence and entitlement summaries follow the chosen language', ()
     return typeof entry === 'function' ? entry(...args) : entry ?? key
   }
   const rows = T.billingEvidence({ evidence: { provider_reported: { usd: 1 } } }, translator('zh'))
-  assert.equal(rows[0].label, '供应商上报用量')
+  assert.equal(rows[0].label, '服务商上报费用')
   assert.equal(rows[0].empty, '未记录')
   assert.equal(rows[0].usd, 1)
   assert.equal(rows[0].basis, 'none')

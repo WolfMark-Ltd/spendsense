@@ -53,7 +53,7 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-VERSION = "0.6.48"
+VERSION = "0.6.49"
 
 #: Pairing level between the two halves of one release. A ``VERSION`` string
 #: alone does not establish build compatibility; this integer is what a Desktop
@@ -720,7 +720,14 @@ def billing_summary(days: int = Query(30, ge=1, le=365)) -> dict[str, Any]:
         if profile.get("billing_cycle"):
             span = max(span, 32)
     try:
-        report = build_analytics_report(days=span)
+        # The evidence must be classified with the same membership scope the
+        # analytics endpoints use: without it a paid membership's routes price
+        # as catalogue spend and every call falls to the unknown billing kind.
+        route_arrangements = members.route_arrangements_payload()
+        route_kinds = members.route_kinds_payload()
+        report = build_analytics_report(days=span,
+                                        route_arrangements=route_arrangements or None,
+                                        route_kinds=route_kinds or None)
     except LedgerUnavailable as exc:
         raise HTTPException(status_code=503, detail="billing call store unavailable") from exc
     try:

@@ -49,6 +49,30 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(plain.json()["rate"]["cache_write"], 3)
         self.assertTrue(tiered.json()["rate"]["has_tiers"])
 
+    def test_billing_summary_classifies_with_the_membership_scope(self):
+        # The Costs evidence reads this endpoint: without the arrangement and
+        # kind maps a paid membership's routes price as catalogue spend (the
+        # pre-fix figure) and every call falls to the unknown billing kind.
+        captured = {}
+
+        def fake_report(**kwargs):
+            captured.update(kwargs)
+            return {"billing": {"evidence": {}}, "totals": {}, "window": {}}
+
+        with patch.object(plugin_api, "build_analytics_report", side_effect=fake_report), \
+                patch.object(plugin_api.billing, "load_profiles", return_value={"profiles": []}), \
+                patch.object(plugin_api.members, "route_arrangements_payload",
+                             return_value={"codex": "included"}), \
+                patch.object(plugin_api.members, "route_kinds_payload",
+                             return_value={"codex": "subscription_included"}), \
+                patch.object(plugin_api.members, "fee_summary_payload",
+                             return_value={"fees": [], "totals_by_currency_period": {}}):
+            response = self.client.get("/api/plugins/spend-sense/billing/summary")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(captured.get("route_arrangements"), {"codex": "included"})
+        self.assertEqual(captured.get("route_kinds"), {"codex": "subscription_included"})
+
     def test_ledger_unexpected_failure_hides_exception_details(self):
         with patch.object(plugin_api, "build_ledger_report", side_effect=RuntimeError("private sentinel")):
             response = self.client.get("/api/plugins/spend-sense/ledger")
@@ -452,7 +476,7 @@ class VersionConsistencyTests(unittest.TestCase):
         desktop_version = re.search(r"^const PLUGIN_VERSION = '([^']+)'", desktop_source, re.M)
         self.assertIsNotNone(yaml_version)
         self.assertIsNotNone(desktop_version, "Desktop release version declaration is missing")
-        self.assertEqual(yaml_version, "0.6.48", "plugin.yaml does not identify this release")
+        self.assertEqual(yaml_version, "0.6.49", "plugin.yaml does not identify this release")
         self.assertEqual(manifest["version"], yaml_version, "manifest.json drifted from plugin.yaml")
         self.assertEqual(plugin_api.VERSION, yaml_version, "the API reports a different version")
         self.assertEqual(desktop_version.group(1), yaml_version,
