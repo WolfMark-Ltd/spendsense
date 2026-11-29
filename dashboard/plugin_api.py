@@ -54,7 +54,7 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-VERSION = "0.6.50"
+VERSION = "0.6.51"
 
 #: Pairing level between the two halves of one release. A ``VERSION`` string
 #: alone does not establish build compatibility; this integer is what a Desktop
