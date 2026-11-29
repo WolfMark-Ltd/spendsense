@@ -449,6 +449,21 @@ class PoolWeatherTests(WeatherCase):
         self.assertEqual([rule["profile_id"] for rule in self.account_entry(report)["rules"]], ["valid"])
         self.assertTrue(any("invalid billing cycle" in note for note in report["notes"]))
 
+    def test_invalid_named_defaults_cannot_borrow_the_global_default_cycle(self):
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([
+            {"id": "defaults", "provider": "test", "model": "alternate", "kind": "api",
+             "allowance_usd": 50.0, "billing_cycle": {"day": "bad"}},
+        ], defaults={"kind": "api", "allowance_usd": 10.0, "billing_cycle": {"day": 1}})
+        self.create_events([{"input_tokens": 1_000_000}], baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        report = self.report()
+        self.assertEqual(self.account_entry(report)["rules"], [])
+        [pool] = report["unlinked_rules"]
+        self.assertEqual((pool["profile_id"], pool["scope"], pool["used_usd"]),
+                         ("defaults", "defaults", 2.0))
+        self.assertEqual(report["invalid_billing_cycles"], [{"scope": "profiles", "id": "defaults"}])
+
     def test_two_rules_with_the_same_cycle_read_that_window_once(self):
         self.write_store([account("test:default", "test", plan_id="test.plus")])
         self.write_profiles([

@@ -520,13 +520,13 @@ def build_weather_report(
     ambiguous = {str(route) for route in mapping.get("ambiguous", {})}
 
     # Price each rule's current cycle once; pools then split disjoint row sets.
-    priced_cycles: dict[str, dict[str, Any]] = {}
+    priced_cycles: dict[tuple[str, str], dict[str, Any]] = {}
     rows_by_span: dict[tuple[float, float], list] = {}
     reader = ustore.connect_reader(event_db_path)
     try:
         for profile in rules:
-            pid = str(profile.get("id"))
-            if pid in priced_cycles:
+            rule_key = (str(profile["_scope"]), str(profile["id"]))
+            if rule_key in priced_cycles:
                 continue
             bounds = billing.cycle_bounds(profile, moment)
             if bounds is None:
@@ -544,7 +544,7 @@ def build_weather_report(
                     _event_result(row, book, "list", statuses, at=row.get("ts"), rate_memo=memo)
                     for row in raw
                 ]
-            priced_cycles[pid] = {"profile": profile, "span": span, "rows": rows_by_span[key]}
+            priced_cycles[rule_key] = {"span": span, "rows": rows_by_span[key]}
     finally:
         if reader is not None:
             reader.close()
@@ -552,7 +552,7 @@ def build_weather_report(
     def pools_for(profile: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
         pid = str(profile.get("id"))
         scope = str(profile.get("_scope") or "profiles")
-        cached = priced_cycles.get(pid)
+        cached = priced_cycles.get((scope, pid))
         if cached is None:
             return [], []  # Invalid cycles are reported once in the report notes.
         span = cached["span"]
@@ -563,10 +563,11 @@ def build_weather_report(
             if isinstance(profile.get("allowances"), dict) else {}
         matched: list[dict[str, Any]] = []
         for row in cached["rows"]:
-            selected, _ = billing.select(profiles_doc, row.get("provider", ""),
-                                         row.get("model", ""),
-                                         when=mem._epoch(row.get("last_seen")))
-            if selected is not None and str(selected.get("id")) == pid:
+            selected, source = billing.select(profiles_doc, row.get("provider", ""),
+                                              row.get("model", ""),
+                                              when=mem._epoch(row.get("last_seen")))
+            selected_scope = "defaults" if source == "defaults" else "profiles"
+            if selected is not None and selected_scope == scope and str(selected.get("id")) == pid:
                 matched.append(row)
         out: list[dict[str, Any]] = []
         base_label = str(profile.get("label") or pid)
