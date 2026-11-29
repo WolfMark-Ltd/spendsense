@@ -85,7 +85,7 @@ def _cycle_day(cycle: Any, *, legacy: bool = True) -> int | None:
         return None
     day = cycle["day"]
     if legacy:
-        if isinstance(day, str) and day.strip().isascii() and day.strip().isdecimal():
+        if isinstance(day, str):
             try:
                 day = int(day)
             except ValueError:
@@ -413,7 +413,6 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     if profiles["defaults"].get("kind") in {"subscription_included", "subscription_credits", "free"}:
         profiles["defaults"] = {}
     by_kind: dict[str, dict[str, float]] = {}
-    fees: dict[str, float] = {}
     unclassified_tokens = 0
     unclassified_calls = 0
     unclassified_missing_rule_calls = 0
@@ -713,8 +712,10 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         "metered_calls": metered_rows,
         "incremental_usd": final_incremental,
         "credits_consumed_usd": round(credits, 6),
-        "subscription_fees_usd": round(sum(fees.values()), 6),
-        "fees_by_profile": {k: round(v, 2) for k, v in sorted(fees.items())},
+        # Reserved legacy fields in raw analytics. Memberships is the only fee
+        # source; /billing/summary supplies its independent fee evidence.
+        "subscription_fees_usd": 0.0,
+        "fees_by_profile": {},
         "legacy_membership_arrangements_ignored": len(ignored_legacy),
         "by_kind": by_kind,
         "applied": applied,
@@ -755,9 +756,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
                                  "basis": ("unknown" if unknown_seen else
                                            ("inferred" if final_incremental else "none")),
                                  "source": "membership arrangement assumption, not provider-confirmed"},
-            "subscription_fee": {"usd": round(sum(fees.values()), 6) if fees else None,
-                                 "basis": "profile" if fees else "none",
-                                 "source": "user-declared membership"},
+            "subscription_fee": {"usd": None, "basis": "none",
+                                 "source": "use /billing/summary for membership fees"},
         },
         "provider_reported_usd": round(confirmed_total, 6),
         "notes": [

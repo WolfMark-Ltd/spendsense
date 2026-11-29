@@ -71,6 +71,11 @@ test('a null fee is never rendered as zero', () => {
   assert.equal(T.fmtMoney(null, 'USD'), null)
   assert.equal(T.fmtMoney(undefined, 'GBP'), null)
   assert.equal(T.fmtMoney(0, 'USD'), '$0.00')
+  assert.equal(T.fmtMoney(Infinity, 'USD'), null)
+  assert.equal(T.fmtMoney(-5, 'USD'), '−$5.00')
+  assert.equal(T.fmtMoney(1000, 'JPY'), '¥1000')
+  assert.equal(T.fmtMoney(.25, 'JPY'), '¥0.25')
+  assert.equal(T.fmtMembershipMoney(1000, 'JPY'), 'JPY 1000')
 })
 
 test('quota rows keep provider, manual and credit readings distinct', () => {

@@ -111,6 +111,19 @@ SpendSense never shows unknown as zero. Each label is an instruction:
 
 A dash means unknown or unavailable, never zero. Zeros appear only where recording genuinely observed nothing.
 
+## Enter or repair billing dates
+
+Use the calendar in the effective-date fields, or focus the field to edit it
+with the keyboard. For a recurring cycle, select a billing day from 1 to 31.
+The cycle uses the last day in months shorter than the selected day.
+
+If an advanced rule has an invalid stored billing day, find it in Settings
+under Advanced billing rules. Select the correct day and save, or delete the
+rule if it no longer applies. Cycle-dependent reports mark affected
+calculations incomplete until the rule is corrected. Rules with valid dates
+remain usable. If the invalid cycle is in a hand-edited defaults entry, repair
+that entry in `billing-profiles.json`.
+
 ## If something goes wrong
 
 | Symptom | Likely cause | Fix |

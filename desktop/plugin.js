@@ -5095,6 +5095,8 @@ function billingNumberStep(options = {}) {
 
 function profilePayload(draft) {
   const number = value => (value === '' || value == null ? undefined : Number(value))
+  const cycle = draft.billing_cycle && typeof draft.billing_cycle === 'object' && !Array.isArray(draft.billing_cycle)
+    ? draft.billing_cycle : {}
   const payload = {
     id: String(draft.id).trim(),
     provider: String(draft.provider || '').trim() || undefined,
@@ -5106,7 +5108,7 @@ function profilePayload(draft) {
     count_credits_as_spend: Boolean(draft.count_credits_as_spend),
     effective_from: draft.effective_from || undefined,
     effective_to: draft.effective_to || undefined,
-    billing_cycle: draft.cycle_day ? { ...(draft.billing_cycle || {}), day: Number(draft.cycle_day) } : undefined,
+    billing_cycle: draft.cycle_day ? { ...cycle, day: Number(draft.cycle_day) } : undefined,
     currency: draft.currency || undefined,
     label: draft.label || undefined,
     account: draft.account || undefined,
@@ -9550,11 +9552,19 @@ function compareMembershipAccounts(a, b) {
     || by(String(a?.id || ''), String(b?.id || ''))
 }
 
+function currencyDigits(value, currency) {
+  // Whole yen have no minor unit. Keep fractional estimates visible when the
+  // calculation actually produces them, e.g. converted remaining balances.
+  return Math.abs(value).toFixed(currency === 'JPY' && Number.isInteger(value) ? 0 : 2)
+}
+
 function fmtMoney(amount, currency) {
-  if (amount === null || amount === undefined || amount === '' || Number.isNaN(Number(amount))) return null
+  if (amount === null || amount === undefined || amount === '' || !Number.isFinite(Number(amount))) return null
   const value = Number(amount)
   const symbol = { USD: '$', GBP: '£', EUR: '€', JPY: '¥', INR: '₹' }[String(currency || 'USD')] || ''
-  return symbol ? `${symbol}${value.toFixed(2)}` : `${value.toFixed(2)} ${currency || ''}`.trim()
+  const digits = currencyDigits(value, currency)
+  const sign = value < 0 ? '−' : ''
+  return symbol ? `${sign}${symbol}${digits}` : `${sign}${digits} ${currency || ''}`.trim()
 }
 
 function membershipCurrencyCode(currency) {
@@ -9571,8 +9581,9 @@ function fmtMembershipMoney(amount, currency, t = needsAttentionEn) {
   const numeric = Number(amount)
   if (!Number.isFinite(numeric)) return null
   const code = membershipCurrencyCode(currency)
-  const value = numeric.toFixed(2)
-  return code ? `${code} ${value}` : `${t('memCurrencyUnknown')} ${value}`
+  const value = currencyDigits(numeric, code)
+  const sign = numeric < 0 ? '−' : ''
+  return `${sign}${code || t('memCurrencyUnknown')} ${value}`
 }
 
 /** One sentence for the fee, always naming its basis. */
@@ -9653,7 +9664,8 @@ function quotaRows(account, now = Date.now(), t = needsAttentionEn, context = {}
       : state === 'no_data' ? '' : t('memQuotaSrcNone')
     const reset = window.reset_at ? t('memQuotaResets', fmtReset(window.reset_at), fmtCountdown(window.reset_at, now, t)) : ''
     return {
-      id: window.id, label: isAccountMark ? t('memScopeAccount') : (window.label || window.id),
+      id: window.id, rowKey: window.row_key || window.id, ambiguousId: !!window.ambiguous_id,
+      label: isAccountMark ? t('memScopeAccount') : (window.label || window.id),
       scope: window.scope || 'account', accountMark: isAccountMark,
       reading, source, reset, state, basis: bases, providerState: quota.provider_state,
       conflict: !!window.conflict,
@@ -11039,6 +11051,7 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
             jsx('span', { className: 'wm-chip', 'data-state': row.state, children: row.stateLabel })
           ] }),
           jsx('div', { className: 'wm-quota-reading', children: row.reading }),
+          row.ambiguousId ? jsx('p', { className: 'wm-note', children: t('memQuotaDuplicate') }) : null,
           [row.source, row.reset, row.manual && !row.reset ? t('memQuotaNoReset') : '']
             .filter(Boolean).length
             ? jsx('div', { className: 'wm-note', children: [row.source, row.reset,
@@ -11046,7 +11059,7 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
             : null,
           jsxs('div', { className: 'wm-quota-actions', children: [
             jsx(ProductButton, { type: 'button', className: 'wm-button', 'data-action': 'mark-exhausted',
-              disabled: !!busy,
+              disabled: !!busy || row.ambiguousId,
               'aria-expanded': row.accountMark
                 ? exhaustionDraft?.scope_kind === 'account'
                 : exhaustionDraft?.scope_kind === 'window' && exhaustionDraft.scope_id === row.id,
@@ -11060,11 +11073,11 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
                   onClick: () => onAction('clear', account, row.manual.id), children: t('memClearMark') })
               : null
           ] }),
-          (row.accountMark
+          (!row.ambiguousId && (row.accountMark
             ? exhaustionDraft?.scope_kind === 'account'
-            : exhaustionDraft?.scope_kind === 'window' && exhaustionDraft.scope_id === row.id)
+            : exhaustionDraft?.scope_kind === 'window' && exhaustionDraft.scope_id === row.id))
             ? exhaustionForm : null
-        ] }, row.id)) })
+        ] }, row.rowKey)) })
       : jsxs('div', { className: 'wm-quota-empty', children: [
           jsx('p', { className: 'wm-note', children: t('memNoWindows') }),
           jsx(ProductButton, { type: 'button', className: 'wm-button', 'data-action': 'exhaust-account',
@@ -17181,6 +17194,7 @@ const I18N = {
     advRulesFieldAllowanceModel: 'Allowance model (optional)',
     advRulesFieldCycleDay: 'Billing day of the month',
     billingDayChoose: 'Select a day',
+    memQuotaDuplicate: 'Multiple provider windows share this name. A manual mark cannot identify one.',
     billingDayUnset: 'No day set',
     billingDateChoose: 'Select a date',
     advRulesInvalidCycle: 'Enter a billing day from 1 to 31 to repair this rule.',
@@ -19022,7 +19036,8 @@ const I18N = {
     advRulesFieldAllowance: '预付余额 / 额度（美元）',
     advRulesFieldAllowanceModel: '额度模型（可选）',
     advRulesFieldCycleDay: '每月账单日',
-    billingDayChoose: '选择日期',
+    billingDayChoose: '选择每月账单日',
+    memQuotaDuplicate: '供应商返回了多个同名额度窗口，无法为其中一个添加手动标记。',
     billingDayUnset: '未设置',
     billingDateChoose: '选择日期',
     advRulesInvalidCycle: '请输入 1 至 31 的账单日以修复此规则。',
@@ -19643,7 +19658,7 @@ export const __test = {
   newsEditorialHeadline, newsEditorialVariant, newsEditorialGroup, newsEditorialCollapse,
   newsEditorialRowKey, newsVariantObservedSuffix, newsEditorialMaterial,
   newsBuildBriefing, newsBriefingFor, newsFilterBriefingPersonal, newsSanitiseBriefing, newsWithinWindow,
-  newsInstant, newsRateText, $newsFocus, $newsDetailsOpen, newsDetailsPanelId,
+  newsInstant, newsRateText, $newsFocus, newsDetailsPanelId,
   newsHeadlineText, newsSectionTitle, newsSectionEntries, newsFocusGroup,
   newsBriefingForCategory, NEWS_SECTION_CATEGORY, newsBriefingItems,
   NEWS_EDITORIAL_SECTIONS, NEWS_EDITORIAL_EVENT_TYPES, NEWS_EDITORIAL_MIN_PCT,
@@ -19664,9 +19679,9 @@ export const __test = {
   costsUnknownFeeAccounts, trendMonthComparable, trendWarrantsInline, costsPricingSourceLabel, scrollToCostsAttention,
   $fxDraft, $fxSaving, $fxNotice,
   AdvancedBillingRules, profileDraft, billingQuery, billingSummaryQuery, pricingStatusQuery, membershipPlansQuery,
-  CostsPage, CostsEvidenceSummary, OverviewPage, SettingsPage, AboutPage, goAboutFaq, goAboutCacheFaq, CopyableDiagnostic, LedgerPage, LedgerTabs, LEDGER_TABS, goLedgerTab, $ledgerTab, ledgerTabForHash, jumpToSettingsSection, $billingPresentation, BrandMark, PRODUCT_CSS,
+  CostsPage, CostsEvidenceSummary, OverviewPage, SettingsPage, AboutPage, goAboutFaq, goAboutCacheFaq, CopyableDiagnostic, LedgerPage, LEDGER_TABS, goLedgerTab, $ledgerTab, ledgerTabForHash, jumpToSettingsSection, $billingPresentation, BrandMark, PRODUCT_CSS,
   $settingsConfirmation, $modelRefreshState, $ledgerEraseState,
-  SHARED_CSS, ProductShell, ProductCard, StatusChip, ProductButton, ProductHeader, AsyncButton, feeBasisMix, certaintyChip,
+  SHARED_CSS, ProductCard, StatusChip, ProductButton, ProductHeader, AsyncButton, feeBasisMix, certaintyChip,
   settledDesktopMonth, analyticsListDisplay, desktopTodayText, desktopTodayAmount, desktopTodayTooltip, overviewTopModels, OverviewEconomics, customPlanDraftFor, customPlanDraftErrors, customPlanPayload, fmtCountdown,
   analyticsInitialState, analyticsReduce, analyticsQuery, analyticsScope, analyticsDispatch, openUsagePricingCoverage, $analytics, $analyticsFocus,
   setRest: value => { $backendCompatibility.set([]); rest = wrapBackendTransport(value) },

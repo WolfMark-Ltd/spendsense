@@ -139,8 +139,8 @@ def _month_span(moment: float) -> dict[str, Any]:
 
 def _profile_in_cycle(profile: Mapping[str, Any], start_ts: float, end_ts: float) -> bool:
     """Whether the rule's effective dates overlap the cycle at all."""
-    start = mem._epoch(profile.get("effective_from"))
-    end = mem._epoch(profile.get("effective_to"))
+    start = billing._epoch(profile.get("effective_from"))
+    end = billing._epoch(profile.get("effective_to"))
     if start is not None and start >= end_ts:
         return False
     if end is not None and end <= start_ts:
@@ -442,7 +442,7 @@ def _window_entry(*, row: Mapping[str, Any], window_def: Mapping[str, Any] | Non
     if manual_status == "reconfirm_due" and not row.get("conflict"):
         notes.append("Manual mark falls due for reconfirmation.")
     return {
-        "id": row.get("id"),
+        "id": row.get("row_key") or row.get("id"),
         "label": row.get("label") or row.get("id"),
         "kind": kind,
         "scope": row.get("scope") or "account",
@@ -521,6 +521,7 @@ def build_weather_report(
 
     # Price each rule's current cycle once; pools then split disjoint row sets.
     priced_cycles: dict[str, dict[str, Any]] = {}
+    rows_by_span: dict[tuple[float, float], list] = {}
     reader = ustore.connect_reader(event_db_path)
     try:
         for profile in rules:
@@ -535,12 +536,15 @@ def build_weather_report(
             span = {"start": bounds["start"], "end": bounds["end"],
                     **_span(start_ts, end_ts, moment),
                     "start_ts": start_ts, "end_ts": end_ts}
-            raw = ustore.query_calls(reader, since=start_ts, until=end_ts) \
-                if reader is not None else []
-            priced = [_event_result(row, book, "list", statuses, at=row.get("ts"),
-                                   rate_memo=memo)
-                      for row in raw]
-            priced_cycles[pid] = {"profile": profile, "span": span, "rows": priced}
+            key = (start_ts, end_ts)
+            if key not in rows_by_span:
+                raw = ustore.query_calls(reader, since=start_ts, until=end_ts) \
+                    if reader is not None else []
+                rows_by_span[key] = [
+                    _event_result(row, book, "list", statuses, at=row.get("ts"), rate_memo=memo)
+                    for row in raw
+                ]
+            priced_cycles[pid] = {"profile": profile, "span": span, "rows": rows_by_span[key]}
     finally:
         if reader is not None:
             reader.close()
@@ -624,7 +628,8 @@ def build_weather_report(
                        for w in ((card.get("plan") or {}).get("entitlements") or {}).get("windows", [])
                        if isinstance(w, dict)}
         quota = card.get("quota") or {}
-        windows = [_window_entry(row=row, window_def=window_defs.get(str(row.get("id"))),
+        windows = [_window_entry(row=row, window_def=(None if row.get("ambiguous_id") else
+                                                     window_defs.get(str(row.get("id")))),
                                  account_cycle=account_cycle, moment=moment,
                                  provider_age_seconds=quota.get("age_seconds"))
                    for row in quota.get("windows", [])]

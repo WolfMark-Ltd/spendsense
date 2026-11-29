@@ -765,7 +765,12 @@ def _editable_billing_profiles(data: dict[str, Any]) -> list[dict[str, Any]]:
         if str(entry["id"]) in invalid_ids:
             # Keep the stored value intact until repair. Invalid values may
             # include non-finite numbers that cannot be sent as JSON.
-            entry.pop("billing_cycle", None)
+            try:
+                json.dumps(entry["billing_cycle"], allow_nan=False)
+            except (TypeError, ValueError):
+                # The recovery export uses this same payload. Keep an explicit
+                # invalid day in it so restoring the export cannot imply day 1.
+                entry["billing_cycle"] = {"day": None}
             entry["billing_cycle_invalid"] = True
         result.append(entry)
     return result

@@ -6,8 +6,8 @@ state, official sources, and automation tier for Live Intelligence checks.
 Source of truth for prices remains `plans.json` (59 plans, 21 families;
 verified 48 / provisional 1 / unverified 9 / retired 1). Source registry is
 `sources.json` (31 entries; 5 rows `parsed=true`). Token-rate identity is
-`PROVIDER_ALIASES` in `wolfmark_ledger/pricing.py` (47 entries, covering 8
-of 24 route slugs; the rest resolve under their own slug). Token lookups
+`PROVIDER_ALIASES` in `wolfmark_ledger/pricing.py`. Routes without an alias
+resolve under their own slug. Token lookups
 read the Hermes `models_dev_cache.json` first with `catalogue/rates.json`
 as fallback, and never fall back across providers.
 

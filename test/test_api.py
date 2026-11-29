@@ -97,7 +97,7 @@ class ApiTests(unittest.TestCase):
                                  [{"scope": "profiles", "id": "broken"}])
                 broken = listing.json()["profiles"][1]
                 self.assertTrue(broken["billing_cycle_invalid"])
-                self.assertNotIn("billing_cycle", broken)
+                self.assertEqual(broken["billing_cycle"], {"day": None})
                 repaired = self.client.put(f"{prefix}/broken",
                                            json={**valid, "rev": broken["rev"]})
                 self.assertEqual(repaired.status_code, 200)

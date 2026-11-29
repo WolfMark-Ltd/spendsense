@@ -6,6 +6,7 @@ network. The resolver is injected, so the suite never touches ``hermes_cli``.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 import time
@@ -15,7 +16,30 @@ from contextlib import closing
 from pathlib import Path
 
 from wolfmark_ledger import analytics, provider_native, store
-from wolfmark_ledger.pricing import Catalogue, Rate, load_catalogue, resolve_rate
+from wolfmark_ledger.pricing import Catalogue, Rate, load_catalogue, load_official, resolve_rate
+
+class PricingInputTests(unittest.TestCase):
+    def test_editorial_overlay_rejects_bad_base_and_window_rates(self):
+        base = {"provider": "test", "model": "ok", "input": 0, "output": 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "official.json"
+            path.write_text(json.dumps({"verified": [
+                base, {**base, "model": "bad-base", "input": float("nan")},
+                {**base, "model": "bad-cache", "cache_read": float("inf")},
+                {**base, "model": "bad-window", "windows": [
+                    {"start_minute": 5, "end_minute": 15, "output": float("inf")}
+                ]},
+            ]}), encoding="utf-8")
+            self.assertEqual(list(load_official(path)), [("test", "ok")])
+
+    def test_malformed_native_list_cache_withholds_only_the_list_basis(self):
+        bad = {**NOUS_ROW, "original": {**NOUS_ROW["original"], "input_cache_read": "bad"}}
+        parsed = provider_native._row_rate("nous", "model", bad, "")
+        self.assertIsNone(parsed.list_rate())
+        self.assertEqual(parsed.effective_rate().input, NOUS_EFFECTIVE[0])
+        omitted = {**NOUS_ROW, "original": {"prompt": "0.000001", "completion": "0.000002"}}
+        self.assertIsNotNone(provider_native._row_rate("nous", "model", omitted, "").list_rate())
+
 
 NOW = 1_764_000_000.0
 

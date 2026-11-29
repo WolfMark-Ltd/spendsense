@@ -29,6 +29,7 @@ SOURCES_PATH = ROOT / "catalogue" / "sources.json"
 
 USER_AGENT = "WolfMarkCatalogueCheck/1.0 (+https://wolfmark.co.uk)"
 FETCH_TIMEOUT = 20.0
+SOURCE_MAX_BYTES = 2 * 1024 * 1024
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +90,9 @@ def fetch(source: Mapping[str, Any], *, offline_dir: Optional[Path | str] = None
     request = urllib.request.Request(str(source.get("url")), headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT) as response:
-            raw = response.read()
+            raw = response.read(SOURCE_MAX_BYTES + 1)
+            if len(raw) > SOURCE_MAX_BYTES:
+                raise ValueError("source response exceeds the size cap")
             body = raw.decode("utf-8", errors="replace")
             return {"source_id": sid, "url": source.get("url"), "retrieved_at": now,
                     "http_status": getattr(response, "status", 200), "status": "fetched",

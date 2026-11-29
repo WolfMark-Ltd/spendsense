@@ -6,11 +6,13 @@ no price is changed when the evidence is not solid.
 """
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from wolfmark_ledger import catalogue_money as CM
 from wolfmark_ledger import catalogue_revisions as R
@@ -24,6 +26,20 @@ CATALOGUE = ROOT / "catalogue"
 
 def body(path: Path) -> str:
     return path.read_text(encoding="utf-8")
+
+
+class FetchTests(unittest.TestCase):
+    def test_source_read_is_bounded_and_oversize_is_unreadable(self):
+        with patch.object(S, "SOURCE_MAX_BYTES", 4), patch.object(
+            S.urllib.request, "urlopen", return_value=io.BytesIO(b"0123456789")
+        ) as urlopen:
+            response = urlopen.return_value
+            with patch.object(response, "read", wraps=response.read) as read:
+                result = S.fetch({"id": "test", "url": "https://example.test", "status": "verified"})
+            read.assert_called_once_with(5)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("size cap", result["error"])
+        self.assertEqual(result["body"], "")
 
 
 class MoneyTests(unittest.TestCase):
