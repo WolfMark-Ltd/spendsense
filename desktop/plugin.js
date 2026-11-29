@@ -5363,6 +5363,7 @@ const FX_TRANSPORT = /\b[45]\d{2}\b|timeout|timed out|network|failed to fetch|fe
 /** FX failures carry the server's validation sentence; anything else is generic. */
 function fxErrorMessage(t, error) {
   const raw = typeof error?.message === 'string' ? error.message : ''
+  if (/\bfx_write_uncertain\b/i.test(raw)) return t('fxErrUncertain')
   if (/conflict|409/i.test(raw)) return t('fxErrConflict')
   if (/401|unauthori/i.test(raw)) return t('fxErrSession')
   if (/404/i.test(raw)) return t('fxErrUnavailable')
@@ -7438,9 +7439,15 @@ function EconomicsPanel({ identity, unknownFees = null }) {
     } catch (error) {
       if (membershipIdentityCurrent(captured)) {
         $fxNotice.set({ tone: 'warn', origin: captured, text: fxErrorMessage(t, error) })
-        // A conflict means someone else saved first: reload silently so a
-        // retry carries the fresh revision; the staged draft is untouched.
-        if (/409|conflict/i.test(String(error?.message || ''))) await fx.refetch?.()
+        const detail = String(error?.message || '')
+        // Refresh the published data without rebasing the staged draft. On an
+        // uncertain write, balances may already use the new rates.
+        if (/\bfx_write_uncertain\b/i.test(detail)) {
+          await Promise.allSettled([fx.refetch?.(), economics.refetch?.(),
+            queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', captured] })])
+        } else if (/409|conflict/i.test(detail)) {
+          await fx.refetch?.()
+        }
       }
     } finally {
       // Release this save's flag even after a connection switch, so the new
@@ -16836,6 +16843,7 @@ const I18N = {
     fxSaved: 'Rates saved.',
     fxReadError: 'Saved FX rates could not be read for this connection.',
     fxErrConflict: 'The rates changed since you loaded them. Reload, then save again.',
+    fxErrUncertain: 'The rates may have been saved. Reload saved rates before retrying.',
     fxErrSession: 'Your Desktop session has expired. Sign in again, then retry.',
     fxErrUnavailable: 'FX rates are not available in the running backend. Reload the plugin and check its health.',
     fxErrRejected: 'The rates were rejected. Check each rate and retry.',
@@ -18679,6 +18687,7 @@ const I18N = {
     fxSaved: '费率已保存。',
     fxReadError: '无法读取此连接已保存的外汇汇率。',
     fxErrConflict: '费率在您加载后已变更。请重新加载后再保存。',
+    fxErrUncertain: '汇率可能已保存。请重新加载已保存的汇率后再试。',
     fxErrSession: '桌面会话已过期。请重新登录后再试。',
     fxErrUnavailable: '运行中的后端不提供外汇汇率。请重新加载插件并检查其状态。',
     fxErrRejected: '费率被拒绝。请检查每条费率后重试。',

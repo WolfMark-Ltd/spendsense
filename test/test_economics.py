@@ -1188,6 +1188,22 @@ class EconomicsApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertIn("conflict", response.text)
 
+    def test_fx_directory_sync_failure_reports_a_published_but_uncertain_save(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fx.json"
+            rates = [{"currency": "GBP", "usd_per_unit": 1.25,
+                      "as_of": "2026-10-31", "source": "Example Bank"}]
+            with patch.object(plugin_api.economics, "fx_path", return_value=path), patch(
+                "wolfmark_ledger.atomic_file.sync_parent_directory",
+                side_effect=OSError("private directory error"),
+            ):
+                response = self.client.put("/api/plugins/spend-sense/membership/fx", json={"rates": rates})
+                saved = self.client.get("/api/plugins/spend-sense/membership/fx")
+            self.assertEqual(response.status_code, 503)
+            self.assertIn("fx_write_uncertain", response.json()["detail"])
+            self.assertNotIn("private directory error", response.text)
+            self.assertEqual(saved.json()["rates"], rates)
+
     def test_fx_save_passes_if_rev_through(self):
         with patch.object(plugin_api.economics, "save_fx",
                           return_value={"rates": [], "rev": "new"}) as saver:

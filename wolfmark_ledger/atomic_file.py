@@ -6,6 +6,10 @@ from pathlib import Path
 import tempfile
 
 
+class AtomicWriteUncertain(OSError):
+    """The replacement reached the filesystem, but its durability is unconfirmed."""
+
+
 def sync_parent_directory(directory: Path) -> None:
     """Sync a replaced filename where directory fsync is supported."""
     if os.name == 'nt':
@@ -41,6 +45,9 @@ def atomic_writer(path: Path, mode: str = "w"):
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(staging, path)
-        sync_parent_directory(path.parent)
+        try:
+            sync_parent_directory(path.parent)
+        except OSError as error:
+            raise AtomicWriteUncertain("file replaced but directory sync failed") from error
     finally:
         staging.unlink(missing_ok=True)

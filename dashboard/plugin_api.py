@@ -33,6 +33,7 @@ if str(_ROOT) not in sys.path:
 
 from wolfmark_ledger import LedgerUnavailable, build_ledger_report, default_db_path, load_catalogue  # noqa: E402
 from wolfmark_ledger.pricing import resolve_rate  # noqa: E402
+from wolfmark_ledger.atomic_file import AtomicWriteUncertain  # noqa: E402
 from wolfmark_ledger import store  # noqa: E402
 from wolfmark_ledger.analytics import build_analytics_report, build_session_summary  # noqa: E402
 from wolfmark_ledger import allowance_weather  # noqa: E402
@@ -707,6 +708,8 @@ def fx_save(body: dict[str, Any], if_rev: str | None = Query(None)) -> dict[str,
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except economics.FxConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except AtomicWriteUncertain as exc:
+        raise HTTPException(status_code=503, detail="fx_write_uncertain: reload saved rates before retrying") from exc
     except (StoreUnreadable, LockUnavailable) as exc:
         raise _store_unreadable(exc) from exc
     return {"ok": True, **result}
