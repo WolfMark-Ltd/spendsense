@@ -22,11 +22,7 @@ def sync_parent_directory(directory: Path) -> None:
             return
         raise
     try:
-        try:
-            os.fsync(fd)
-        except OSError as exc:
-            if exc.errno not in unsupported:
-                raise
+        os.fsync(fd)
     finally:
         os.close(fd)
 
