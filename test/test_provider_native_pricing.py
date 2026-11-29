@@ -532,6 +532,9 @@ class CommandCodeCatalogueCoverage(ProviderNativeTestCase):
                "ts": NOW, "outcome": "ok"}
         result = _event_result(row, empty_book, "hybrid", {}, at=row["ts"])
         self.assertIsNone(result["list_usd"])
-        self.assertEqual(result["pricing_miss"], "provider_not_in_catalogue")
+        # The provider IS served (its native rows exist); what is missing is a
+        # published list price for this model. A provider-level gap would blame
+        # catalogue coverage the user cannot configure.
+        self.assertEqual(result["pricing_miss"], "model_not_in_catalogue")
         self.assertIsNotNone(result["expenditure_usd"],
                              "the effective basis still prices the call")

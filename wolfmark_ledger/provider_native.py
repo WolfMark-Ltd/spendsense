@@ -267,6 +267,42 @@ NATIVE_PUBLIC_LIST_SOURCES = frozenset(
     {"openrouter", "ai-gateway", "fireworks", "deepinfra"})
 
 
+def _support_status(provider: str) -> Optional[bool]:
+    """Whether the host resolver serves a native source for this provider.
+
+    ``True``/``False`` are definitive verdicts; ``None`` means it cannot be
+    established (internals unavailable), or that a resolver was injected and
+    therefore carries no support metadata.
+    """
+    if _resolver is not _real_resolver:
+        return None
+    return _has_native_fetcher(provider)
+
+
+def covers_provider(provider: str) -> bool:
+    """Whether a native price source serves this provider at all.
+
+    The published catalogue not naming a provider is not itself a gap: the
+    native layer may price it (Nous, whose rates models.dev does not carry).
+    Callers use this to tell "no source knows this provider" apart from "this
+    model has no published price".
+
+    Only a DEFINITIVE "no native fetcher" answers absence. An empty snapshot
+    proves nothing — the fetch may have failed or returned nothing this window,
+    and a supported provider must never be reported as uncovered because of a
+    temporary outage. Unknown support status is treated the same way: absence
+    is never inferred from it.
+    """
+    route = (provider or "").strip()
+    if not route:
+        return False
+    # Same fetch policy as a price lookup; the TTL cache makes the repeat call
+    # cheap, and a cold process must not mistake "not fetched yet" for absence.
+    if _native_rates(route, allow_fetch=True):
+        return True
+    return _support_status(route) is not False
+
+
 def lookup(provider: str, model: str, *, allow_fetch: bool = True) -> Optional[NativeRate]:
     """One route's provider-native price row, by explicit model identity.
 

@@ -1085,6 +1085,28 @@ test('the attention summary lists only fixable blockers', async () => {
     'an id without a friendly label falls back inside the deliberate expander only')
 })
 
+test('usage-evidence gaps stay under attention with a Usage action', async () => {
+  const { container, text } = await renderAttention({
+    groups: [{ currency: 'USD', blockers: [
+      { account_id: 'a', code: 'usage_missing' },
+      { account_id: 'b', code: 'usage_price_incomplete' },
+      { account_id: 'c', code: 'provider_not_in_catalogue' },
+    ] }],
+    econAccounts: [
+      { account_id: 'a', label: 'First account', family: 'a' },
+      { account_id: 'b', label: 'Second account', family: 'b' },
+      { account_id: 'c', label: 'Third account', family: 'c' },
+    ],
+  })
+  const rows = [...container.querySelectorAll('.wm-cost-attn-rows > li')]
+  assert.equal(rows.length, 2, 'both usage-evidence gaps are reported')
+  for (const row of rows) {
+    assert.equal(row.querySelector('.wm-cost-attn-action').textContent, 'Review in Usage')
+  }
+  assert.doesNotMatch(text(), /Catalogue coverage is not something you can configure/,
+    'the pricing-source gap stays in the blocker log')
+})
+
 test('attention actions navigate, open FX and retry the failed read', async () => {
   const calls = []
   const { container } = await renderAttention({

@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spend-sense'
-const PLUGIN_VERSION = '0.6.49'
+const PLUGIN_VERSION = '0.6.50'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 4
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -5506,6 +5506,8 @@ function econBlockerDestination(blocker) {
 
 /** Blocker codes whose text names a user-side check that can genuinely
  * resolve the issue, so the Costs attention summary may offer an action.
+ * Usage-evidence gaps belong here: their sentence sends the reader to Usage,
+ * where the affected calls and the routes lacking evidence are named.
  * Catalogue-side rate gaps and unknown codes are never 'fix': they render
  * under 'unavailable' with the blocker log for diagnosis instead of a
  * misleading fix link. */
@@ -5513,8 +5515,15 @@ const COSTS_ATTENTION_FIX_CODES = new Set([
   'subscription_fee_missing', 'dated_fx_rate_missing',
   'window_fee_history_missing', 'window_fee_allocation_unavailable',
   'provider_unidentified', 'provider_not_recorded', 'model_unidentified',
-  'historical_ownership_billing_rule_incomplete',
   'usage_price_incomplete', 'usage_unknown', 'usage_missing',
+  'historical_ownership_billing_rule_incomplete'
+])
+/** Pricing-source gaps the user does not control: the published catalogue and
+ * the provider's own rate snapshot decide them, and a provider missing from
+ * the catalogue may still be priced from its own rates. They are recorded in
+ * the per-account blocker log as context, never under "What needs attention?" —
+ * an item there must be something the user can actually resolve. */
+const COSTS_CONTEXT_CODES = new Set([
   'missing_base_rate', 'price_evidence_missing', 'model_not_in_catalogue',
   'provider_price_catalogue_missing', 'provider_not_in_catalogue'
 ])
@@ -5526,6 +5535,7 @@ const COSTS_ATTENTION_HISTORY_CODES = new Set([
  * per-account blocker log. */
 const COSTS_KNOWN_BLOCKER_CODES = new Set([
   ...COSTS_ATTENTION_FIX_CODES, ...COSTS_ATTENTION_HISTORY_CODES,
+  ...COSTS_CONTEXT_CODES,
   'tier_rate_unavailable', 'cache_rate_unavailable', 'missing_cache_rate',
   'missing_cache_read_rate', 'missing_cache_write_rate', 'call_failed'
 ])
@@ -5547,9 +5557,10 @@ function costsAttentionActionFor(code) {
   if (['subscription_fee_missing', 'window_fee_history_missing',
     'window_fee_allocation_unavailable', 'historical_ownership_billing_rule_incomplete'].includes(code)) return 'memberships'
   if (['provider_unidentified', 'provider_not_recorded', 'model_unidentified',
-    'usage_price_incomplete', 'usage_unknown', 'usage_missing',
-    'missing_base_rate', 'price_evidence_missing', 'model_not_in_catalogue',
-    'provider_price_catalogue_missing', 'provider_not_in_catalogue'].includes(code)) return 'usage'
+    'usage_price_incomplete', 'usage_unknown', 'usage_missing'].includes(code)) return 'usage'
+  // Catalogue-side gaps open the diagnostic log: no user action resolves a
+  // price source that does not list the route.
+  if (COSTS_CONTEXT_CODES.has(code)) return 'log'
   if (code === 'fx_read_error') return 'retry'
   if (code === 'no_usage_recorded' || code === 'insufficient_comparison_history') return null
   return 'log'
@@ -15912,7 +15923,7 @@ const I18N = {
     econBlockHistory: 'Recording history does not cover this window. Continue recording before comparing.',
     econBlockProviderMissing: 'Provider is unidentified on recorded calls; confirm the provider in Usage.',
     econBlockModelMissing: 'Model is unidentified on recorded calls; confirm the model in Usage.',
-    econBlockProviderPrice: 'This provider is missing from the pricing catalogue; confirm its route or wait for catalogue support.',
+    econBlockProviderPrice: 'No published catalogue entry and no provider-native rate covers this provider, so its usage stays unpriced. Catalogue coverage is not something you can configure.',
     econBlockModelPrice: 'No catalogue price matches this provider and model; check the recorded model and provider in Usage.',
     econBlockOwnership: 'Historical route ownership or billing rules are incomplete; confirm the arrangement in Memberships and Costs.',
     econBlockUsageEvidence: 'Some calls lack complete usage or price evidence; review the affected calls in Usage.',
@@ -17755,7 +17766,7 @@ const I18N = {
     econBlockHistory: '记录历史未覆盖此窗口。请延长记录时间后再比较。',
     econBlockProviderMissing: '记录的调用没有可识别的供应商；请在“用量”中确认供应商。',
     econBlockModelMissing: '记录的调用没有可识别的模型；请在“用量”中确认模型。',
-    econBlockProviderPrice: '价格目录中没有此供应商；请确认线路或等待目录支持。',
+    econBlockProviderPrice: '已发布目录和服务商自有费率都没有覆盖此供应商，因此其用量保持未定价。目录覆盖范围无法由你配置。',
     econBlockModelPrice: '价格目录中没有匹配此供应商和模型的价格；请在“用量”中检查记录。',
     econBlockOwnership: '历史线路归属或计费规则不完整；请在“会员”和“费用”中确认安排。',
     econBlockUsageEvidence: '部分调用缺少完整用量或价格证据；请在“用量”中查看相关调用。',
@@ -19557,7 +19568,7 @@ export const __test = {
   econNoteText, econNotesText, econSingularNoteText, econExplanationText, ECON_NOTE_KEYS, ECON_EXPLANATION_KEYS,
   NEWS_CATEGORIES, $newsScope, $newsCategory, $newsLiveState,
   EconomicsPanel, EconomicsSection, EconomicsBars, EconomicsAccountRow, EconomicsTrend, EconomicsFx, ECONOMICS_CSS,
-  EconomicsGroupRow, CostsAttention, costsBlockerCategory, costsAttentionActionFor, collectCostsBlockers,
+  EconomicsGroupRow, CostsAttention, costsBlockerCategory, costsAttentionActionFor, collectCostsBlockers, COSTS_CONTEXT_CODES,
   econBlockerText, econBlockerDestination, openPricingCatalogue, openCostsBlockerLog, COSTS_NON_ATTENTION_CODES,
   econGroupFeeScope, econVerdict,
   costsUnknownFeeAccounts, trendMonthComparable, trendWarrantsInline, costsPricingSourceLabel, scrollToCostsAttention,
