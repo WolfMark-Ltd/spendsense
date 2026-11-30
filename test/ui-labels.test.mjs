@@ -744,7 +744,9 @@ test('every settings string exists in English and Chinese', () => {
   // The extended FAQ keeps owner financial terminology in both languages.
   assert.match(en.aboutFaqEquivalentA, /comparison price/)
   assert.match(en.aboutFaqExpenditureA, /estimate of actual spend/)
-  assert.match(en.aboutFaqBenefitA, /never claims savings/)
+  assert.match(en.aboutFaqBenefitA, /before write costs/)
+  assert.match(en.aboutFaqBenefitA, /Theoretical net savings subtracts/)
+  assert.match(zh.aboutFaqBenefitA, /理论净节省/)
   assert.match(en.aboutFaqCodexWritesA1, /GPT-6\.1 Terra calls made via OpenRouter/)
   assert.match(en.aboutFaqCodexWritesA2, /monitoring upstream OpenAI reporting/)
   assert.match(en.aboutFaqAppServerA1, /fully supported/)
