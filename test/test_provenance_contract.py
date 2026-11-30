@@ -785,6 +785,26 @@ class ProvenanceContractTests(unittest.TestCase):
         self.assertEqual(totals["cache_hit_rate_basis"], "reported_calls")
         self.assertIn("savings_basis", totals["economics"])
 
+    def test_mixed_write_coverage_keeps_filtered_totals_bucket_and_price(self):
+        self.create_events([
+            {"input_tokens": 100, "cache_read_tokens": 200, "cache_write_tokens": 300,
+             "output_tokens": 10},
+            {"input_tokens": 20, "output_tokens": 5},
+            {"provider": "discount", "input_tokens": 30, "cache_write_tokens": 50},
+        ])
+        report = analytics.build_analytics_report(self.events, state_db_path=self.state,
+                                                 now=NOW, catalogue=self.book, days=1,
+                                                 provider="premium")
+        self.assertEqual(report["totals"]["cache_write_tokens"], 300)
+        self.assertEqual(report["totals"]["cache_write_state"], "partial")
+        self.assertEqual(report["totals"]["tokens"], 635)
+        self.assertAlmostEqual(report["totals"]["list_usd"], .00116)
+        bucket = next(item for item in report["trend"]["buckets"] if item["calls"])
+        self.assertEqual(bucket["cache_write_tokens"], 300)
+        self.assertEqual(bucket["cache_write_state"], "partial")
+        self.assertEqual(bucket["tokens"], 635)
+        self.assertAlmostEqual(bucket["list_usd"], .00116)
+
     def test_api_contract_is_four(self):
         from dashboard import plugin_api
         self.assertEqual(plugin_api.API_CONTRACT, 4)

@@ -523,8 +523,8 @@ test('Overview labels separate the all-profile ledger from the active-profile es
     'Filtered Usage · 2026-11-22 → 2026-11-23 · Europe/London · API-equivalent')
   assert.equal(T.desktopTodayTooltip(today, translate('zh'), true),
     '筛选后的用量 · 2026-11-22 → 2026-11-23 · Europe/London · API 等值')
-  assert.equal(T.desktopTodayAmount({ totals: { list_usd: 3.75, unpriced_calls: 1 } }), '$3.75+')
-  assert.equal(T.desktopTodayAmount({ totals: { list_usd: 3.75, missing_usage_calls: 1 } }), '$3.75+')
+  assert.equal(T.desktopTodayAmount({ totals: { list_usd: 3.75, unpriced_calls: 1 } }), '$3.75')
+  assert.equal(T.desktopTodayAmount({ totals: { list_usd: 3.75, missing_usage_calls: 1 } }), '$3.75')
   assert.equal(T.desktopTodayAmount({ totals: { list_usd: null } }), '—')
   assert.equal(T.desktopTodayText(null, translate('en')), 'Today —')
   assert.equal(T.desktopTodayTooltip(null, translate('en')), 'Usage for today is unavailable.')
@@ -876,7 +876,7 @@ test('granularity and filter-chip labels translate while English stays identical
 })
 
 test('the unpriced note has no stray brace', () => {
-  assert.equal(en.unpricedNote(5), '5 tokens had no known rate and are not in the total (shown as ≥).')
+  assert.equal(en.unpricedNote(5), '5 tokens had no known rate and are not in the total.')
   assert.ok(!en.unpricedNote(5).includes('}'))
 })
 

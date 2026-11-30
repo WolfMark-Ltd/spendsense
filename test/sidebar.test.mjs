@@ -852,7 +852,7 @@ test('a retained stale reading keeps the current fallback reason, not the saved 
     'a saved reason never hides a new backend failure')
 })
 
-test('a bounded read benefit keeps its bound wording without a Partial chip', async () => {
+test('a bounded read benefit keeps the direction in its existing info control', async () => {
   resetHost()
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -868,7 +868,11 @@ test('a bounded read benefit keeps its bound wording without a Partial chip', as
     root.render(React.createElement(T.CacheGauge, { t: key => key, view }))
   })
   const saved = container.querySelector('[data-kind="saved"] .wm-metric-value')
-  assert.match(saved.textContent, /savingsLowerBoundValue/, 'the bound wording is untouched')
+  assert.equal(saved.textContent, '$1.50')
+  await React.act(async () => {
+    container.querySelector('[aria-controls="wm-info-read-benefit"]').click()
+  })
+  assert.match(container.textContent, /savedLowerBoundNote/)
   assert.equal(saved.querySelector('[data-certainty="partial"]'), null,
     'bounds carry their own meaning and take no chip')
 })

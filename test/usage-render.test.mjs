@@ -121,6 +121,7 @@ test('read benefit uses backend basis and coverage, and unknown writes stay unkn
     const dict = T.I18N[locale]
     const data = usageAnalytics()
     data.totals.cache_write_state = 'unknown'
+    data.totals.cache_write_tokens = 0
     data.economics = { ...data.economics, savings_basis: 'indeterminate', savings_usd: 99,
       read_benefit_usd: 1.25, read_benefit_basis: 'exact', read_benefit_calls: 5, read_benefit_tokens: 188224 }
     const container = await boot({ locale, analyticsData: data })
@@ -142,6 +143,20 @@ test('read benefit uses backend basis and coverage, and unknown writes stay unkn
     await click(composition.querySelector(`button[aria-label="${dict.usageCompSelect(dict.usageStreamInput)}"]`))
     assert.doesNotMatch(composition.textContent, /unknown|unclassified/i,
       `${locale}: selecting a known stream does not add a technical coverage warning`)
+  }
+})
+
+test('Usage keeps observed writes in a bucket with incomplete coverage', async () => {
+  for (const locale of LOCALES) {
+    const data = usageAnalytics()
+    const bucket = { ts:'2026-11-01T05:00:00Z', input_tokens:120, output_tokens:15,
+      cache_read_tokens:200, cache_write_tokens:300, cache_write_state:'partial', calls:2 }
+    data.trend = { granularity:'hour', buckets:[bucket] }
+    Object.assign(data.totals, bucket)
+    const container = await boot({ locale, analyticsData:data })
+    const detail = flat(container.querySelector('.wm-chartdetail')?.textContent)
+    assert.match(detail, /300/, `${locale}: bucket includes writes`)
+    assert.match(detail, /635/, `${locale}: total includes writes`)
   }
 })
 

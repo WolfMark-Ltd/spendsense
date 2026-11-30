@@ -135,7 +135,9 @@ test('partial estimates prove reached thresholds but cannot claim within limit',
   const partial = T.sessionBudgetStatus({ guardrailValue: bucket }, [b()])
   assert.equal(partial.level, 'warning')
   assert.equal(T.sessionBudgetFigure(partial), T.fmtUsd(partial.spend),
-    'rule 62: a partial session subtotal renders bare in the taskbar; the tooltip carries the qualifier')
+    'rule 62: a partial session subtotal renders bare in the taskbar')
+  assert.doesNotMatch(T.budgetTooltip(partial, key => key), /\+/,
+    'the tooltip must not append a coverage marker either')
   const complete = T.sessionBudgetStatus({ guardrailValue: T.$ledger.get().sessions.conversation }, [b()])
   assert.equal(T.sessionBudgetFigure(complete), T.fmtUsd(complete.spend))
   assert.equal(T.sessionBudgetStatus({ guardrailValue: bucket }, [b({ amount: 10 })]).level, 'unavailable')

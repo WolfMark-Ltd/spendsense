@@ -106,7 +106,7 @@ SpendSense never shows unknown as zero. Each label is an instruction:
 | Label | Meaning | What to do |
 | --- | --- | --- |
 | Unknown | No evidence yet. | Use Hermes normally, then recheck. For fees, confirm the plan or add a fee override in Memberships. |
-| Partial (≈, lower bound) | A priced subtotal; some usage could not be priced. | Treat it as a minimum. Check Usage for the unpriced share and its reason (no rate, no cache evidence, tiered pricing). |
+| Partial | A priced subtotal; some usage could not be priced. | Treat it as a minimum. Check Usage for the unpriced share and its reason (no rate, no cache evidence, tiered pricing). |
 | Not recorded | The hook evidence does not exist. | For actual charges, nothing to fix — the endpoint carries no charge evidence. For backend usage, check you are on the installed profile. |
 
 A dash means unknown or unavailable, never zero. Zeros appear only where recording genuinely observed nothing.

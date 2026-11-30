@@ -181,7 +181,7 @@ test('taskbar Today uses the same one-day filtered analytics query as Usage', as
  assert.ok(todayButton)
  assert.match(text(todayButton),/Today · filtered \$0\.949/,'rule 62: the taskbar figure renders bare')
  assert.doesNotMatch(text(todayButton),/Today · filtered \$0\.949\+/,'rule 62: no + suffix in the taskbar')
- assert.equal(T.desktopTodayAmount(report),'$0.949+','the tooltip helper keeps the qualified amount')
+ assert.equal(T.desktopTodayAmount(report),'$0.949','the tooltip figure also remains unqualified')
  assert.match(tree.props.label,/Filtered Usage · 2026-11-22 → 2026-11-23 · Europe\/London · API-equivalent/)
 
  const previousRest=T.getRest()
@@ -204,21 +204,70 @@ test('taskbar Today uses the same one-day filtered analytics query as Usage', as
  assert.match(staleTree.props.label,/Filtered Usage for today is unavailable/)
 })
 
-test('API-equivalent figures preserve backend bounds and mark incomplete totals', () => {
+test('API-equivalent figures display recorded values without coverage qualifiers', () => {
  const value=(economics,extra={})=>T.analyticsListDisplay({list_usd:1.25,economics,...extra})
  assert.equal(value({api_equivalent_basis:'exact'}),'$1.25')
- assert.equal(value({api_equivalent_basis:'lower_bound'}),'≥$1.25')
- assert.equal(value({api_equivalent_basis:'upper_bound'}),'≤$1.25')
+ assert.equal(value({api_equivalent_basis:'lower_bound'}),'$1.25')
+ assert.equal(value({api_equivalent_basis:'upper_bound'}),'$1.25')
  assert.equal(value({api_equivalent_basis:'range',api_equivalent_usd_high:1.75}),'$1.25–$1.75')
  assert.equal(value({api_equivalent_basis:'range'}),'—','a missing range endpoint cannot be shown as a complete amount')
- assert.equal(value({api_equivalent_basis:'incomplete'}),'$1.25+')
- assert.equal(value({api_equivalent_basis:'exact'},{unpriced_calls:1}),'$1.25+')
- assert.equal(value({}), '$1.25+', 'an absent basis is treated as incomplete')
+ assert.equal(value({api_equivalent_basis:'incomplete'}),'$1.25')
+ assert.equal(value({api_equivalent_basis:'exact'},{unpriced_calls:1}),'$1.25')
+ assert.equal(value({}), '$1.25')
  const plain=(economics,extra={})=>T.analyticsListDisplay({list_usd:1.25,economics,...extra},true)
  assert.equal(plain({api_equivalent_basis:'exact'},{unpriced_calls:1}),'$1.25','rule 62: default figures render bare')
  assert.equal(plain({}), '$1.25', 'rule 62: an absent basis renders bare in the default view')
- assert.equal(plain({api_equivalent_basis:'lower_bound'}),'≥$1.25','bounds keep their honest wording')
+ assert.equal(plain({api_equivalent_basis:'lower_bound'}),'$1.25')
  assert.equal(plain({api_equivalent_basis:'range',api_equivalent_usd_high:1.75}),'$1.25–$1.75')
+})
+
+test('shared metric formatters never add coverage symbols in either locale', () => {
+ // Also guard generated strings and translation literals, including encoded
+ // spellings. Mathematical comments and the unrelated Value navigation icon
+ // are not metric qualifiers.
+ const forbidden=/[≥≈]|\\u(?:\{0*(?:2265|2248)\}|0*(?:2265|2248))|&#(?:x0*(?:2265|2248)|0*(?:8805|8776));?|&(?:ge|geq|greaterequal|approx|asymp|tildetilde);/i
+ for (const spelling of ['≥', '≈', '\\u2265', '\\u{2248}', '&#8805;', '&#x2248;', '&ge;', '&GreaterEqual;', '&approx;', '&TildeTilde;']) {
+  assert.match(spelling, forbidden)
+ }
+ const offenders=source.split('\n').map((line,index)=>({line,index:index+1}))
+  .filter(({line})=>!/^\s*(?:\/\/|\/\*|\*)/.test(line))
+  .filter(({line})=>!line.includes("const icons = { usage: '↗'"))
+  .filter(({line})=>forbidden.test(line))
+ assert.deepEqual(offenders,[], 'display strings must not introduce encoded or literal qualifiers')
+ for (const language of ['en', 'zh']) {
+  const t=(key,...args)=>typeof T.I18N[language][key]==='function'
+    ? T.I18N[language][key](...args) : T.I18N[language][key]
+  for (const basis of ['exact','lower_bound','upper_bound']) {
+   const values=[
+    T.analyticsListDisplay({list_usd:1.25,economics:{api_equivalent_basis:basis},unpriced_calls:1}),
+    T.analyticsSavingsDisplay({savings_usd:1.25,savings_basis:basis},t),
+    T.readBenefitDisplay(t,{available:true,value:1.25,basis,partial:true}),
+    T.savedDisplay(t,{savedBound:{kind:basis==='upper_bound'?'upper':'lower',value:1.25}}),
+   ]
+   for (const value of values) {
+    assert.match(value,/1\.25/)
+    assert.doesNotMatch(value,/[≥≤≈~+]/,`${language} ${basis}: ${value}`)
+   }
+  }
+ }
+})
+
+test('incomplete write coverage preserves observed tokens in charts and explorer', () => {
+ for (const state of ['partial', 'unknown', 'reported']) {
+  const row = {ts:'2026-11-01T05:00:00Z', input_tokens:120, output_tokens:15,
+   cache_read_tokens:200, cache_write_tokens:300, cache_write_state:state}
+  const point = T.analyticsTrend([row], 'tokens').points[0]
+  assert.equal(point.values[3], 300, state)
+  assert.equal(point.total, 635, state)
+  const parts = T.analyticsComposition(row)
+  assert.equal(parts.find(x=>x.id==='cache_write_tokens').value, 300, state)
+  assert.equal(parts.reduce((sum,x)=>sum+x.value,0), 635, state)
+  const explorer=render(T.AnalyticsExplorer({data:{by_model:[{...row,model:'fixture',provider:'fixture'}]},
+   state:{sortKey:'tokens',sortDirection:'desc',columnMode:'all',showAllModels:false},dispatch:()=>{}}))
+  assert.ok(nodes(explorer,n=>n.type==='span'&&n.props.title==='300').length, `${state}: explorer shows recorded writes`)
+ }
+ assert.equal(T.analyticsComposition({cache_write_tokens:0,cache_write_state:'unknown'}).find(x=>x.id==='cache_write_tokens').unknown,true)
+ assert.equal(T.analyticsComposition({cache_write_tokens:0,cache_write_state:'reported'}).find(x=>x.id==='cache_write_tokens').unknown,false)
 })
 
 const metric = (i=0) => ({tokens:10000-i*100,calls:12-i,input_tokens:2000,output_tokens:1000,cache_read_tokens:6000-i*100,cache_write_tokens:1000,cache_write_state:'reported',

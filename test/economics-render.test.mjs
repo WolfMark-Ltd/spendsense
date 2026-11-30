@@ -735,8 +735,7 @@ test('Costs keeps negative cache savings and unknown coverage distinct in both l
     const partialCard = partialCoverage.container.querySelector('[data-cost-kind="cache"]')
     assert.equal(partialCard.querySelector('.wm-cost-card-status'), null,
       'rule 62: the bound wording on the value replaces the routine badge')
-    assert.match(partialCard.querySelector('.wm-cost-card-value').textContent, /^≥/,
-      'a supported lower bound keeps its honest wording')
+    assert.equal(partialCard.querySelector('.wm-cost-card-value').textContent, '$0.00')
     assert.equal(partialCoverage.container.querySelectorAll('.wm-cost-evidence-scope').length, 1,
       'known coverage below 100% is still disclosed once globally even with no excluded calls')
 
@@ -747,8 +746,7 @@ test('Costs keeps negative cache savings and unknown coverage distinct in both l
     const unknownCoverageCard = unknownCoverage.container.querySelector('[data-cost-kind="cache"]')
     assert.equal(unknownCoverageCard.querySelector('.wm-cost-card-status'), null,
       'rule 62: the bound wording on the value replaces the routine badge')
-    assert.match(unknownCoverageCard.querySelector('.wm-cost-card-value').textContent, /^≥/,
-      'a bounded value keeps its honest wording without a coverage badge')
+    assert.equal(unknownCoverageCard.querySelector('.wm-cost-card-value').textContent, '$0.100')
     assert.doesNotMatch(unknownCoverageCard.textContent, new RegExp(partial))
   }
 })
@@ -1494,8 +1492,7 @@ test('an unavailable comparison still shows its known fee and usage components',
   const { container } = await renderSection(data)
   const verdict = container.querySelector('[data-econ-verdict="partial"]')
   assert.ok(verdict, 'known components render even though the full comparison is unavailable')
-  assert.match(verdict.textContent, /Partial evidence: ≥USD 19\.37 in known fees vs \$5\.00 of attributed usage/,
-    'the incomplete window allocation keeps its lower-bound marker in the partial story')
+  assert.match(verdict.textContent, /Partial evidence: USD 19\.37 in known fees vs \$5\.00 of attributed usage/)
   assert.match(verdict.textContent, /full comparison is unavailable/)
   assert.equal(verdict.querySelector('.wm-econ-verdict-link').textContent, 'See what blocks it')
   assert.match(container.querySelector('.wm-product-stat strong').textContent, /USD/,

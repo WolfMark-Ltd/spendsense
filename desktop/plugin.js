@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spend-sense'
-const PLUGIN_VERSION = '0.6.51'
+const PLUGIN_VERSION = '0.6.53'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 4
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -2998,17 +2998,13 @@ function analyticsListDisplay(totals, plain = false) {
   const economics = totals?.economics || {}
   const basis = economics.api_equivalent_basis
   const value = analyticMoney(amount)
-  if (basis === 'lower_bound') return `≥${value}`
-  if (basis === 'upper_bound') return `≤${value}`
   if (basis === 'range') {
     const high = finiteValue(economics.api_equivalent_usd_high)
     return high == null || high < amount ? '—' : `${value}–${analyticMoney(high)}`
   }
-  if (basis && !['exact', 'incomplete'].includes(basis)) return '—'
-  // Rule 62: default figures render bare; bounds keep their honest wording.
-  // The qualified form survives for tooltips only (plain === false).
-  if (plain) return value
-  return `${value}${analyticsListPartial(totals) ? '+' : ''}`
+  if (basis && !['exact', 'incomplete', 'lower_bound', 'upper_bound'].includes(basis)) return '—'
+  // Coverage is carried separately, not appended to the recorded figure.
+  return value
 }
 
 /** True when the API-equivalent figure is a priced subtotal rather than a
@@ -3585,8 +3581,6 @@ function apiEquivalentDisplay(view) {
   if (basis === 'range' && high != null && high >= value) {
     return `${fmtUsd(value)}–${fmtUsd(high)}`
   }
-  if (basis === 'lower_bound') return `≥${fmtUsd(value)}`
-  if (basis === 'upper_bound') return `≤${fmtUsd(value)}`
   return fmtUsd(value)
 }
 
@@ -3596,8 +3590,6 @@ function sidebarCostDisplay(view) {
   const high = finiteValue(view.costHigh)
   if (view.costBasis === 'range' && high != null && high >= value) return `${fmtUsd(value)}–${fmtUsd(high)}`
   if (value === 0 && view.costPartial) return '—'
-  if (view.costBasis === 'lower_bound') return `≥${fmtUsd(value)}`
-  if (view.costBasis === 'upper_bound') return `≤${fmtUsd(value)}`
   return fmtUsd(value)
 }
 
@@ -3666,11 +3658,11 @@ function savedNote(t, view, estimated) {
   if (view.saved != null) {
     if (view.savedPartial) {
       const covered = savedCoveragePct(view)
-      const notes = [covered == null ? `≈ ${t('estimatedLabel')}` : t('savedPartialNote', covered)]
+      const notes = [covered == null ? t('estimatedLabel') : t('savedPartialNote', covered)]
       if (view.excludedCalls > 0) notes.push(t('savedPartialCallsNote', view.excludedCalls))
       return append(notes.join(' · '))
     }
-    return append(estimated ? `≈ ${t('estimatedLabel')}` : t('exactLabel'))
+    return append(estimated ? t('estimatedLabel') : t('exactLabel'))
   }
   if (!view.savedReason) return qualification
   return append(`${t('savedNotEstablished')} · ${t(SAVED_REASON_KEYS[view.savedReason] || 'savedReasonSplitUnknown')}`)
@@ -3679,16 +3671,15 @@ function savedNote(t, view, estimated) {
 function savedDisplay(t, view) {
   const range = view.savedRange || view.range
   if (range) {
-    return `≈${t('savedRangeValue', fmtUsd(range.min), fmtUsd(range.max))}`
+    return t('savedRangeValue', fmtUsd(range.min), fmtUsd(range.max))
   }
   const bound = view.savedBound || view.bound
   if (bound) {
-    const prefix = bound.kind === 'upper' ? '≤' : '≥'
-    return `${view.savedPartial || view.savedEstimated ? '≈' : ''}${prefix}${fmtUsd(bound.value)}`
+    return fmtUsd(bound.value)
   }
   const saved = finiteValue(view.saved) ?? finiteValue(view.value)
   if (saved == null) return '—'
-  return `${view.savedPartial || view.savedEstimated || view.estimated ? '≈' : ''}${fmtUsd(saved)}`
+  return fmtUsd(saved)
 }
 
 const RING_R = 26
@@ -3746,7 +3737,9 @@ function CacheGauge({ t, view }) {
             jsx('span', { children: t('readBenefitLabel') }, 't'),
             jsx(InfoTip, { id: 'read-benefit', label: t('infoLabel'),
               text: [t('readBenefitSessionExplanation'), readBenefit?.available
-                ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens)) : ''].filter(Boolean).join(' '),
+                ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens)) : '',
+                readBenefit?.basis === 'lower_bound' ? t('savedLowerBoundNote')
+                  : readBenefit?.basis === 'upper_bound' ? t('savedUpperBoundNote') : ''].filter(Boolean).join(' '),
               wide: true, dir: 'up' }, 'info')
           ] }, 'l'),
           jsx('span', { className: 'wm-metric-value',
@@ -4111,9 +4104,13 @@ const STREAM_LABEL_KEYS = {
   cache_read_tokens: 'usageStreamCacheRead',
   cache_write_tokens: 'usageStreamCacheWrite',
 }
+// Population coverage does not erase a positive recorded subtotal.
+function cacheWriteUnavailable(row) {
+  return row?.cache_write_state !== 'reported' && num(row?.cache_write_tokens) <= 0
+}
 function analyticsComposition(totals = {}, t = needsAttentionEn) {
   const parts = TOKEN_STREAMS.map(([key,,color])=>({id:key,label:t(STREAM_LABEL_KEYS[key]),color,
-    unknown:key==='cache_write_tokens' && totals.cache_write_state !== 'reported',value:num(totals[key])}))
+    unknown:key==='cache_write_tokens' && cacheWriteUnavailable(totals),value:num(totals[key])}))
   const total = parts.reduce((s,row)=>s+(row.unknown?0:row.value),0)
   return parts.map(row=>({...row,value:row.unknown?0:row.value,share:total && !row.unknown?row.value/total:0}))
 }
@@ -4123,7 +4120,7 @@ function analyticsTrend(buckets, metric = 'tokens') {
   const start = valid.length ? Date.parse(valid[0].ts) : 0
   const end = valid.length ? Date.parse(valid.at(-1).ts) : start
   const points = valid.map(row=>{
-    const values = metric === 'tokens' ? TOKEN_STREAMS.map(([key])=>key === 'cache_write_tokens' && row.cache_write_state !== 'reported' ? 0 : num(row[key]))
+    const values = metric === 'tokens' ? TOKEN_STREAMS.map(([key])=>num(row[key]))
       : ['input_usd','output_usd','cache_read_usd','cache_write_usd'].every(key=>finiteValue(row[key])!=null)
         ? ['input_usd','output_usd','cache_read_usd','cache_write_usd'].map(key=>row[key]) : null
     return {row,ts:row.ts,x:end===start?.5:(Date.parse(row.ts)-start)/(end-start),values,
@@ -4411,9 +4408,7 @@ function readBenefitState(economics, totalCalls) {
 }
 function readBenefitDisplay(t, benefit, plain = false) {
   if (!benefit?.available) return '—'
-  if (benefit.basis === 'lower_bound') return t('savingsLowerBoundValue', analyticMoney(benefit.value))
-  if (benefit.basis === 'upper_bound') return t('savingsUpperBoundValue', analyticMoney(benefit.value))
-  return `${analyticMoney(benefit.value)}${benefit.partial && !plain ? '+' : ''}`
+  return analyticMoney(benefit.value)
 }
 function analyticsSavingsTone(economics) {
   const value = analyticsSavingsValue(economics)
@@ -4630,7 +4625,7 @@ function AnalyticsTrendChart({data,state,dispatch}) {
     jsx('div',{className:'wm-chartdetail','aria-live':'polite',children:active?[
       jsx('span',{className:'wm-mono',children:(active.row.ts_local || active.ts).replace('T',' ').replace('Z',' UTC')},'ts'),
       jsx('strong',{className:'wm-mono',children:t('usageTrendTotal', exact(active.total), num(active.row.unpriced_tokens))},'total'),
-      ...TOKEN_STREAMS.map(([key])=>jsx('span',{children:t('usageTrendStream', t(STREAM_LABEL_KEYS[key]), key==='cache_write_tokens' && active.row.cache_write_state !== 'reported' ? t('unknown') : exactTokens(active.row[key]))},key))
+      ...TOKEN_STREAMS.map(([key])=>jsx('span',{children:t('usageTrendStream', t(STREAM_LABEL_KEYS[key]), key==='cache_write_tokens' && cacheWriteUnavailable(active.row) ? t('unknown') : exactTokens(active.row[key]))},key))
     ]:null})]}),
     footer:metric==='cost'?t('usageTrendFooterCost'):t('usageTrendFooterTokens')})
 }
@@ -4772,7 +4767,7 @@ function AnalyticsExplorer({data,state,dispatch}) {
         else if(key==='provider') content=jsx('span',{className:'wm-subtle',children:row.provider || t('usageUnknown')})
         else if(key==='billing') content=jsx('span',{className:'wm-badge',title:t('usageExplorerBillingTitle'),children:Object.keys(row.billing_mix || {}).filter(kind=>row.billing_mix[kind]>0).sort().join(' + ') || t('unknown')})
         else if(key==='cache_hit_rate') content=jsxs('div',{title:t('usageExplorerCacheTitle', row.cache_known_calls || 0, row.cache_unknown_calls || 0),children:[percent(row.cache_hit_rate),row.cache_hit_rate!=null?jsx('div',{className:'wm-meter',children:jsx('span',{style:{width:`${Math.max(0,Math.min(1,row.cache_hit_rate))*100}%`}})}):null]})
-        else if(key==='cache_write_tokens' && row.cache_write_state !== 'reported') content=jsx('span',{children:t('unknown')})
+        else if(key==='cache_write_tokens' && cacheWriteUnavailable(row)) content=jsx('span',{children:t('unknown')})
         else if(key==='savings') content=jsx('span',{className:analyticsSavingsTone(row.economics),children:analyticsSavingsDisplay(row.economics,t)})
         else if(key==='list_usd') content=jsxs('span',{className:partial?'wm-warn':'',children:[analyticMoney(row.list_usd),partial&&row.list_usd!=null?jsx('small',{children:t('usageExplorerPartial')}):null]})
         else if(key==='per_call'||key==='per_million') {
@@ -5795,7 +5790,7 @@ function EconomicsBlockers({ blockers = [], notes = [], t, onOpenFx, showCodes =
 function econMoneyValue(amount, currency, complete = true, t = needsAttentionEn) {
   const money = fmtMembershipMoney(amount, currency, t)
   if (!money || (!complete && finiteValue(amount) === 0)) return '—'
-  return complete ? money : `≥${money}`
+  return money
 }
 
 /** Window-allocated expenditure lines, one per currency — never summed here. */
@@ -6098,7 +6093,7 @@ function budgetTooltip(row, t) {
   const b = row.budget
   const amount = row.spend == null ? '—' : fmtMoney(row.spend, b.currency)
   const percent = row.percentage == null ? '—' : `${Math.round(row.percentage)}%`
-  return `${b.label} · ${budgetMetric(t, b.measurement)} · ${amount}${row.partial || row.complete === false ? '+' : ''} / ${fmtMoney(b.amount, b.currency)} (${percent}) · ${t('budgetLevel_' + row.level)}`
+  return `${b.label} · ${budgetMetric(t, b.measurement)} · ${amount} / ${fmtMoney(b.amount, b.currency)} (${percent}) · ${t('budgetLevel_' + row.level)}`
 }
 function BudgetStatusIndicator({ data, error, t }) {
   if (!data?.budgets?.some(b => b.enabled && b.scope !== 'session')) return null
@@ -8807,7 +8802,7 @@ function GroupTable({ group, rows, t }) {
       group === 'model' ? row.provider : group === 'route' ? `${row.models ? row.models.length : 0} ${t('models')}` : ''
     const list = row.list_usd == null
       ? t('unpriced')
-      : `${row.list_usd_upper > row.list_usd ? '≥ ' : ''}${fmtUsd(row.list_usd)}`
+      : fmtUsd(row.list_usd)
     return [
       jsxs('td', {
         className: 'py-1.5 pr-3',
@@ -15714,9 +15709,8 @@ function LedgerPage() {
   const cells = r => {
     const pct = hitPctOf(r)
     const evidence = localCacheEvidence(r)
-    const approx = r.cacheEstimated ? '≈' : ''
     const readDisplay = evidence.read === 'unknown' ? '—'
-      : `${['partial', 'estimated', 'derived'].includes(evidence.read) ? '≈' : ''}${fmtTokens(r.cacheRead)}`
+      : fmtTokens(r.cacheRead)
     const warn = r.legacy ? r.legacyOrigin === 'foreign' : num(r.sources.foreign) || r.unpricedTokens
     // Coverage travels with the measured value; a measured figure does not
     // depend on the card, so the row can state its share of prompt tokens.
@@ -15735,11 +15729,11 @@ function LedgerPage() {
           })
         ]
       }),
-      jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums', children: `${approx}${fmtTokens(r.input)}` }),
+      jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums', children: fmtTokens(r.input) }),
       jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums', children: fmtTokens(r.output) }),
       jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums text-(--ui-text-tertiary)', children: readDisplay }),
       jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums text-(--ui-text-tertiary)', children: String(r.calls) }),
-      jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums', children: pct == null ? '—' : `${approx}${Math.round(pct)}%` }),
+      jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums', children: pct == null ? '—' : `${Math.round(pct)}%` }),
       jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums text-(--ui-accent)',
         title: savedState.range ? t('savedRangeNote') : savedState.partial
           ? t('savedPartialNote', Math.min(99, Math.round(savedState.coverage * 100))) : undefined,
@@ -15747,7 +15741,7 @@ function LedgerPage() {
       jsxs('td', {
         className: 'py-1.5 text-right tabular-nums',
         children: [
-          jsx('div', { children: r.cost == null ? '—' : `${(r.unpricedTokens || r.unpricedCalls || r.missingUsageCalls) && r.cost != null ? '≥' : ''}${fmtUsd(r.cost)}` }),
+          jsx('div', { children: r.cost == null ? '—' : fmtUsd(r.cost) }),
           r.unpricedCalls ? jsx('div', { className: 'text-[0.625rem] text-(--ui-warning)',
             children: t('unpricedCallsNote', fmtTokens(r.unpricedCalls)) }) : null,
           r.missingUsageCalls ? jsx('div', { className: 'text-[0.625rem] text-(--ui-warning)',
@@ -15794,7 +15788,7 @@ function LedgerPage() {
         children: [
           jsx('div', {
             className: 'text-3xl font-semibold tabular-nums text-(--ui-accent)',
-            children: totals.known ? `${(totals.unpricedTokens || totals.unpricedCalls || totals.missingUsageCalls) ? '≥' : ''}${fmtUsd(totals.cost)}` : '—'
+            children: totals.known ? fmtUsd(totals.cost) : '—'
           }),
           jsx('span', { className: 'text-xs text-(--ui-text-quaternary)', children: t('grandHint') })
         ]
@@ -15811,7 +15805,7 @@ function LedgerPage() {
               jsxs('div', {
                 className: 'flex items-baseline justify-between text-xs text-(--ui-text-tertiary)',
                 children: [
-                  jsx('span', { children: `${t('hitRate')} ${totals.cacheEstimated ? '≈' : ''}${Math.round(totals.hitPct)}%` }),
+                  jsx('span', { children: `${t('hitRate')} ${Math.round(totals.hitPct)}%` }),
                   jsx('span', { children:
                     `${t('savedTotal')} ${savedDisplay(t, totalSaved)}`
                     + (totalSaved.partial
@@ -15891,7 +15885,7 @@ const I18N = {
 
     basisLegacy: 'pre-1.0 data · at current rates',
     basisMixed: 'mixed rate sources',
-    cacheEstNote: '≈ The gateway cache split is reconstructed or incomplete; cache figures and savings are estimates.',
+    cacheEstNote: 'The gateway cache split is reconstructed or incomplete; cache figures and savings are estimates.',
     cacheCoverageDetail: (exact, estimated) => `${exact}% exact · ${estimated}% estimated`,
     cacheCoverageLine: (coverage, detail) => `${coverage}% of prompt tokens covered · ${detail}`,
     cacheCoverageRange: coverage => `${coverage}% of prompt tokens covered by cache data`,
@@ -16632,8 +16626,8 @@ const I18N = {
     newsRateCacheRead: 'Cache read / MTok',
     newsRateCacheWrite: 'Cache write / MTok',
     newsListedAt: 'Listed at',
-    newsImpactFull: (money, days) => `Hypothetical API-equivalent: ≈ ${money} over your last ${days} days of usage — not a bill or guaranteed saving.`,
-    newsImpactPartial: (money, days, reason) => `Partial hypothetical API-equivalent: ≈ ${money} over your last ${days} days of usage${reason ? ` (${reason})` : ''} — not a bill or guaranteed saving.`,
+    newsImpactFull: (money, days) => `Hypothetical API-equivalent: ${money} over your last ${days} days of usage — not a bill or guaranteed saving.`,
+    newsImpactPartial: (money, days, reason) => `Partial hypothetical API-equivalent: ${money} over your last ${days} days of usage${reason ? ` (${reason})` : ''} — not a bill or guaranteed saving.`,
     newsImpactUnavailable: reason => `Personal estimate unavailable: ${reason}.`,
     newsCaveatCache: 'cache rates unavailable for comparison; cache tokens excluded',
     newsCaveatTiers: 'tiered pricing applies; base rates compared',
@@ -16784,8 +16778,8 @@ const I18N = {
     newsOtherProviders: n => `Also changed at ${n} other provider${n === 1 ? '' : 's'}`,
     newsOtherProvidersNote: 'Not matched to your providers or recorded use. Every event stays in All Updates.',
     newsStoryNoHeadline: 'No verified headline for this event.',
-    newsImpactGroupFull: (money, dir, days) => `Hypothetical API-equivalent: ≈ ${money} ${dir} over your last ${days} days of usage — not a bill or guaranteed saving.`,
-    newsImpactGroupPartial: (money, dir, days, reason) => `Partial hypothetical API-equivalent: ≈ ${money} ${dir} over your last ${days} days of usage (${reason}) — not a bill or guaranteed saving.`,
+    newsImpactGroupFull: (money, dir, days) => `Hypothetical API-equivalent: ${money} ${dir} over your last ${days} days of usage — not a bill or guaranteed saving.`,
+    newsImpactGroupPartial: (money, dir, days, reason) => `Partial hypothetical API-equivalent: ${money} ${dir} over your last ${days} days of usage (${reason}) — not a bill or guaranteed saving.`,
     newsImpactLower: 'lower',
     newsImpactHigher: 'higher',
     newsImpactUnchanged: 'unchanged',
@@ -17056,9 +17050,9 @@ const I18N = {
     storageError: msg => `⚠ The ledger could not be saved (${msg}). New usage is kept only until Hermes restarts.`,
     today: 'today',
     total: 'Total',
-    unpricedNote: n => `${n} tokens had no known rate and are not in the total (shown as ≥).`,
+    unpricedNote: n => `${n} tokens had no known rate and are not in the total.`,
     unpricedCallsNote: n => `${n} calls have incomplete pricing or usage evidence.`,
-    missingUsageCallsNote: n => `${n} calls lacked usage data and are not in the API-equivalent total (shown as ≥).`,
+    missingUsageCallsNote: n => `${n} calls lacked usage data and are not in the API-equivalent total.`,
     ledgerReadErrorTitle: 'Desktop ledger unavailable; recording is paused.',
     ledgerReadErrorBody: 'SpendSense could not safely read the saved Desktop ledger. The stored data was left unchanged. Restore a known-good backup before recording resumes.',
     ledgerHistoryUnavailable: 'Desktop ledger history is unavailable while recording is paused.',
@@ -17606,8 +17600,8 @@ const I18N = {
     usageEconBound: 'QUALIFIED ESTIMATE',
     usageEconNetSavings: 'theoretical net savings',
     savingsRangeValue: (low, high) => low + '–' + high,
-    savingsUpperBoundValue: value => '≤' + value,
-    savingsLowerBoundValue: value => '≥' + value,
+    savingsUpperBoundValue: value => value,
+    savingsLowerBoundValue: value => value,
     savingsBoundValue: value => value,
     usageEconWithoutCache: 'Without cache',
     usageEconWithCache: 'With cache',
@@ -17747,7 +17741,7 @@ const I18N = {
 
     basisLegacy: '1.0 前旧数据 · 按现价估算',
     basisMixed: '多种价格来源',
-    cacheEstNote: '≈ 网关缓存拆分是推算值或不完整；缓存数据及节省额均为估算。',
+    cacheEstNote: '网关缓存拆分是推算值或不完整；缓存数据及节省额均为估算。',
     cacheCoverageDetail: (exact, estimated) => `精确 ${exact}% · 估算 ${estimated}%`,
     cacheCoverageLine: (coverage, detail) => `提示词令牌覆盖率 ${coverage}% · ${detail}`,
     cacheCoverageRange: coverage => `缓存数据覆盖提示词令牌的 ${coverage}%`,
@@ -18846,9 +18840,9 @@ const I18N = {
     storageError: msg => `⚠ 账本保存失败（${msg}）。新用量只保留到 Hermes 重启前。`,
     today: '今日',
     total: '合计',
-    unpricedNote: n => `有 ${n} 令牌没有可用单价，未计入总额（显示为 ≥）。`,
+    unpricedNote: n => `有 ${n} 令牌没有可用单价，未计入总额。`,
     unpricedCallsNote: n => `有 ${n} 次调用的定价或用量证据不完整。`,
-    missingUsageCallsNote: n => `有 ${n} 次调用缺少用量数据，未计入 API 等值总额（显示为 ≥）。`,
+    missingUsageCallsNote: n => `有 ${n} 次调用缺少用量数据，未计入 API 等值总额。`,
     ledgerReadErrorTitle: '桌面账本不可用；记录已暂停。',
     ledgerReadErrorBody: 'SpendSense 无法安全读取已保存的桌面账本。存储数据未更改。请先从已知完好的备份恢复，然后再恢复记录。',
     ledgerHistoryUnavailable: '记录暂停期间，桌面账本历史不可用。',
@@ -19456,8 +19450,8 @@ const I18N = {
     usageEconBound: '有条件估算',
     usageEconNetSavings: '理论净节省',
     savingsRangeValue: (low, high) => low + '–' + high,
-    savingsUpperBoundValue: value => '≤' + value,
-    savingsLowerBoundValue: value => '≥' + value,
+    savingsUpperBoundValue: value => value,
+    savingsLowerBoundValue: value => value,
     savingsBoundValue: value => value,
     usageEconWithoutCache: '无缓存',
     usageEconWithCache: '有缓存',
