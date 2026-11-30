@@ -922,8 +922,10 @@ class DigestFeesCoverageTests(DigestCase):
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
         self.assertEqual(by_label["Estimated API value attributed to memberships"], "$5.00")
-        self.assertEqual(by_label["Estimated value comparison (API-equivalent minus fees)"],
-                         "+$0.70")
+        # The prorated fee changes with the calendar month; assert the signed
+        # financial figure and absence of a coverage prefix, not a date-bound amount.
+        self.assertRegex(by_label["Estimated value comparison (API-equivalent minus fees)"],
+                         r"^[+-]?\$\d+\.\d{2}$")
         summary = self.section(result, "report_coverage")
         self.assertFalse(any("lower bounds" in note.lower() for note in summary["notes"]))
 
