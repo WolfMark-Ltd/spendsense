@@ -6200,7 +6200,7 @@ function BudgetPanel({ manage = false, forecasts = false }) {
         ] }),
         jsx('small', { children: budget.scope === 'session' ? t('budgetSessionHelp') : `${t('budgetOption_' + budget.scope)}${budget.provider ? ' · ' + budget.provider : ''}${budget.model ? ' × ' + budget.model : ''} · ${budget.timezone} · ${row?.cycle?.start?.slice(0, 10) || '—'} → ${row?.cycle?.end?.slice(0, 10) || '—'}` }),
         jsx('div', { className: 'wm-budget-amount', title: row ? budgetTooltip(row, t) : t('budgetSessionHelp'), children:
-          `${row?.spend == null ? '—' : fmtMoney(row.spend, budget.currency) + (row.complete ? '' : '+')} / ${fmtMoney(budget.amount, budget.currency)}${row?.percentage == null ? '' : ` · ${Math.round(row.percentage)}%`}` }),
+          `${row?.spend == null ? '—' : fmtMoney(row.spend, budget.currency)} / ${fmtMoney(budget.amount, budget.currency)}${row?.percentage == null ? '' : ` · ${Math.round(row.percentage)}%`}` }),
         row ? jsx('progress', { max: 100, value: Math.max(0, Math.min(100, row.percentage || 0)), 'aria-label': budgetTooltip(row, t),
           style: { accentColor: budgetColour(level) || 'var(--ui-accent)' } }) : null,
         row?.coverage ? jsx('small', { children: t('budgetCoverage', row.coverage.calls, row.coverage.measured_calls,

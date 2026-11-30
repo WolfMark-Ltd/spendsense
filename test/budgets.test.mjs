@@ -213,6 +213,17 @@ test('dismissal, delete and edit use identity-scoped revision writes', async () 
   assert.match(requests.find(r => r.method === 'DELETE').path, /if_rev=current/)
 })
 
+test('budget cards show an incomplete recorded subtotal without a plus suffix', async () => {
+  await reset()
+  const monthly = b({ id: 'monthly', scope: 'total' })
+  payload = { ok: true, budgets: [monthly], rev: 'r', statuses: [{ id: monthly.id, budget: monthly,
+    level: 'warning', complete: false, spend: .8, percentage: 80, cycle: {},
+    coverage: { calls: 4, measured_calls: 3 } }] }
+  const el = await mount(T.BudgetPanel)
+  assert.match(el.querySelector('.wm-budget-amount').textContent, /\$0\.80/)
+  assert.doesNotMatch(el.querySelector('.wm-budget-amount').textContent, /\+/)
+})
+
 test('both languages cover all guardrail states and render refusal explanations', async () => {
   await reset(); language = 'zh'
   const enKeys = Object.keys(T.I18N.en).filter(k => k.startsWith('budget'))
