@@ -6656,7 +6656,7 @@ function CostsEvidenceDetail({ label, value, children }) {
   ].filter(Boolean) })
 }
 
-function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, summaryLoading, accountsLoading, summaryReady, accountsFailed, t, summaryWindow = null, summaryScope = null }) {
+function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, summaryLoading, accountsLoading, summaryReady, summaryFailed = false, accountsFailed, t, summaryWindow = null, summaryScope = null }) {
   const rows = billingEvidence(billing, t)
   const evidence = Object.fromEntries(rows.map(row => [row.key, row]))
   const unknownFees = accountsReady ? costsUnknownFeeCount(accounts) : null
@@ -6680,6 +6680,10 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
   const cacheBounded = savings !== null && cache.savings_basis !== 'exact'
   const cacheTone = analyticsSavingsTone(cache)
   const unreadable = !summaryReady && !summaryLoading
+  // A failed read is reported once by the page-level alert with its retry;
+  // the cards below it stay neutral dashes instead of repeating the error.
+  const failed = summaryFailed && unreadable
+  const accountsUnusable = accountsFailed && !accountsLoading
   // Rule 62: no routine uncertainty badge on the card. The value wording
   // (bounds, dash) plus the note below carry the state; only a genuinely
   // complete subtotal keeps its confirmation.
@@ -6689,6 +6693,7 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
   const cacheStatus = summaryLoading ? t('costsLoadingShort')
     : cacheComplete ? t('costsCompleteTag') : null
   const cacheNote = summaryLoading ? t('costsEvidenceLoading')
+    : failed ? ''
     : unreadable ? t('costsEvidenceUnavailable')
     : benefitShown
       ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens))
@@ -6729,6 +6734,7 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
     : api.usd == null || apiPartial || apiCoverageUnknown || apiBounded ? null
     : t('costsCompleteTag')
   const apiNote = summaryLoading ? t('costsEvidenceLoading')
+    : failed ? ''
     : unreadable ? t('costsEvidenceUnavailable')
     : api.usd == null ? apiPartial ? t('costsApiNoPricedSubtotal') : api.empty
     : apiPartial ? t('costsApiPartialShort')
@@ -6804,18 +6810,18 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
     summaryLoading ? jsx('p', { className: 'wm-subtle', children: t('costsEvidenceLoading') }) : null,
     jsxs('div', { className: 'wm-cost-summary-grid', children: [
       jsx(CostsEvidenceCard, { kind: 'api', label: api.label,
-        value: summaryLoading ? '—' : unreadable ? t('costsEvidenceUnavailable')
+        value: summaryLoading || failed ? '—' : unreadable ? t('costsEvidenceUnavailable')
           : api.usd == null ? api.empty : fmtUsd(api.usd),
         status: apiStatus, note: apiNote }),
       jsx(CostsEvidenceCard, { kind: 'charges', label: t('costsExpenditureLabel'),
-        value: summaryLoading ? '—' : unreadable ? t('costsEvidenceUnavailable')
+        value: summaryLoading || failed ? '—' : unreadable ? t('costsEvidenceUnavailable')
           : expenditureUsd == null ? '—' : fmtUsd(expenditureUsd),
         status: summaryLoading ? t('costsLoadingShort')
           : expenditurePartial ? t('costsPartialTag') : null,
-        note: unreadable ? t('costsEvidenceUnavailable') : summaryLoading ? t('costsEvidenceLoading')
+        note: failed ? '' : unreadable ? t('costsEvidenceUnavailable') : summaryLoading ? t('costsEvidenceLoading')
           : expenditureUsd == null ? t('costsExpenditureNone') : t('costsExpenditureShort') }),
       jsx(CostsEvidenceCard, { kind: 'reported', label: reported.label,
-        value: summaryLoading ? '—' : unreadable ? t('costsEvidenceUnavailable')
+        value: summaryLoading || failed ? '—' : unreadable ? t('costsEvidenceUnavailable')
           : reported.usd == null ? reported.empty : fmtUsd(reported.usd),
         status: reported.usd == null ? null : t('costsReportedTag'),
         note: t('costsReportedShort') }),
@@ -6826,22 +6832,22 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
           : benefitShown ? readBenefitDisplay(t, readBenefit, true) : '—',
         status: cacheStatus, note: cacheNote }),
       jsx(CostsEvidenceCard, { kind: 'fees', label: t('costsFeesLabel'),
-        value: !accountsReady ? accountsFailed && !accountsLoading ? t('costsEvidenceUnavailable') : '—' : feeLines.length
+        value: !accountsReady ? '—' : feeLines.length
           ? jsx('ul', { className: 'wm-cost-fee-lines', children: feeLines.map(line => jsx('li', {
               children: line.label
             }, `${line.currency}/${line.period}`)) })
           : unknownFees ? t('costsFeesUnknown') : t('ovNoFees'),
-        status: !accountsReady ? accountsFailed && !accountsLoading ? t('costsEvidenceUnavailable') : t('costsLoadingShort')
+        status: !accountsReady ? (accountsUnusable ? null : t('costsLoadingShort'))
           : unknownFees ? t('costsKnownFeesPartial', unknownFees)
           : feeLines.length ? t('costsDeclaredTag') : t('ovNoFees'),
         note: t('costsFeesShort'),
         action: jsx('button', { type: 'button', className: 'wm-source-link', disabled: !accountsReady,
           onClick: () => goLedgerTab('memberships'), children: t('costsManageMemberships') }) }),
       jsx(CostsEvidenceCard, { kind: 'allowances', label: t('costsAllowancesLabel'),
-        value: allowances === null ? accountsFailed && !accountsLoading ? t('costsEvidenceUnavailable') : '—'
+        value: allowances === null ? '—'
           : t('costsAllowanceCount', allowances),
         status: accountsReady ? t('costsLimitTag')
-          : accountsFailed && !accountsLoading ? t('costsEvidenceUnavailable') : t('costsLoadingShort'),
+          : accountsUnusable ? null : t('costsLoadingShort'),
         note: t('costsAllowancesShort'),
         action: jsx('button', { type: 'button', className: 'wm-source-link', disabled: !accountsReady,
           onClick: () => goLedgerTab('memberships'), children: t('costsManageMemberships') }) })
@@ -6870,6 +6876,7 @@ function CostsPage() {
   const list = current ? membershipAccounts(current) : []
   const fees = membershipSummary(list)
   const summaryReady = summary.data?.identity === identity && membershipIdentityCurrent(identity)
+  const summaryFailed = !!(summary.error && membershipIdentityCurrent(identity))
   const billing = summaryReady ? summary.data?.billing || {} : {}
   const totals = summaryReady ? summary.data?.totals || {} : {}
   const ignored = Number(billing.legacy_membership_arrangements_ignored || 0)
@@ -6886,15 +6893,19 @@ function CostsPage() {
         subtitle: t('costsSubtitle'),
         actions: jsx('button', { type: 'button', className: 'wm-source-link',
           onClick: () => goLedgerTab('settings'), children: sourceText }) }),
-      summary.error
-        ? jsx('div', { className: 'wm-alert', role: 'alert', children: String(summary.error.message || summary.error) })
+      summaryFailed
+        ? jsxs('div', { className: 'wm-alert', role: 'alert', children: keyedElementChildren([
+            jsx('p', { children: t(summaryReady ? 'costsSummaryStale' : 'costsSummaryReadFailure') }),
+            jsx(ProductButton, { type: 'button', disabled: summary.isFetching,
+              onClick: () => summary.refetch?.(), children: t('econRetry') })
+          ], 'costs-summary-error') })
         : null,
       accounts.error
         ? jsx('div', { className: 'wm-alert', role: 'alert', children: membershipErrorText(accounts.error, 'read', t) })
         : null,
       jsx(CostsEvidenceSummary, { billing, totals, fees, accounts: list, accountsReady,
         summaryLoading: summary.isPending, accountsLoading: accounts.isPending,
-        summaryReady, accountsFailed: !!accounts.error, t,
+        summaryReady, summaryFailed, accountsFailed: !!accounts.error, t,
         summaryWindow: summaryReady ? summary.data?.window ?? null : null,
         summaryScope: summaryReady ? summary.data?.scope ?? null : null }),
       jsx(EconomicsPanel, { identity,
@@ -7460,13 +7471,15 @@ function EconomicsPanel({ identity, unknownFees = null }) {
   }
   if (economics.error) {
     if (isBackendCompatibilityError(economics.error)) return null
-    return jsx('section', { className: 'wm-product-section', children: keyedElementChildren([
-      jsx('h2', { children: t('econTitle') }),
-      jsx('div', { className: 'wm-alert', role: 'alert',
-        children: jsxs('div', { children: [jsx('p', { children: t('econReadFailure') }),
-          jsx(ProductButton, { type: 'button', disabled: economics.isFetching,
-            onClick: () => economics.refetch?.(), children: t('econRetry') })] }) })
-    ], 'econ-error') })
+    if (!current) {
+      return jsx('section', { className: 'wm-product-section', children: keyedElementChildren([
+        jsx('h2', { children: t('econTitle') }),
+        jsx('div', { className: 'wm-alert', role: 'alert',
+          children: jsxs('div', { children: [jsx('p', { children: t('econReadFailure') }),
+            jsx(ProductButton, { type: 'button', disabled: economics.isFetching,
+              onClick: () => economics.refetch?.(), children: t('econRetry') })] }) })
+      ], 'econ-error') })
+    }
   }
   if (!current) {
     return jsx('section', { className: 'wm-product-section', children: keyedElementChildren([
@@ -7478,7 +7491,19 @@ function EconomicsPanel({ identity, unknownFees = null }) {
   const fxError = fx.error && membershipIdentityCurrent(identity)
     ? t('fxReadError')
     : ''
+  // A failed background refresh over good data keeps the last comparison
+  // (Reports/News pattern) and says so once, with a retry — it never blanks
+  // the section the user already read.
+  const stale = current && economics.error
+    ? jsx('div', { className: 'wm-alert', role: 'alert',
+        children: jsxs('div', { children: keyedElementChildren([
+          jsx('p', { children: t('econStale') }),
+          jsx(ProductButton, { type: 'button', disabled: economics.isFetching,
+            onClick: () => economics.refetch?.(), children: t('econRetry') })
+        ], 'econ-stale') }) }, 'stale')
+    : null
   return [
+    stale,
     jsx(CostsAttention, { groups: economics.data?.groups || [], econAccounts: economics.data?.accounts || [],
       unknownFees, fxError, onRetryFx: () => fx.refetch?.(), onOpenFx: openFx, onOpenLog: openLog, t }, 'attention'),
     jsx(EconomicsSection, { data: economics.data, identity,
@@ -16027,6 +16052,7 @@ const I18N = {
     econFxHint: 'Converted totals appear only with a dated rate you supply. No rates are fetched automatically.',
     econReading: 'Reading subscription economics for this connection…',
     econReadFailure: 'Subscription economics could not be read or processed. Retry to refresh this comparison.',
+    econStale: 'Refresh failed — showing the last comparison.',
     econRetry: 'Retry',
     econStatusOk: 'Complete',
     econStatusPartial: 'Partial',
@@ -17071,6 +17097,8 @@ const I18N = {
     costsEvidenceScope: 'Figures use timestamped backend calls in the selected report window. Main/auxiliary population depends on recorded call classification; unclassified calls are not assumed to be main. Unpriced use and unknown cache evidence stay out of priced subtotals; the API-equivalent basis is not a provider charge or subscription saving.',
     costsEvidenceDetails: 'Evidence sources and calculation details',
     costsEvidenceUnavailable: 'Evidence could not be read',
+    costsSummaryReadFailure: 'Recurring-cost evidence could not be read or processed. Retry to refresh these figures.',
+    costsSummaryStale: 'Refresh failed — showing the last read.',
     costsBasisLabel: 'Basis',
     costsSourceLabel: 'Source',
     costsEstimateTag: 'API-equivalent estimate',
@@ -17879,6 +17907,7 @@ const I18N = {
     econFxHint: '仅在您提供注明日期的费率时才显示换算总额。不会自动获取任何费率。',
     econReading: '正在读取此连接的订阅经济分析…',
     econReadFailure: '无法读取或处理订阅经济分析。请重试以刷新比较。',
+    econStale: '刷新失败——显示上次的比较数据。',
     econRetry: '重试',
     econStatusOk: '完成',
     econStatusPartial: '部分',
@@ -18918,6 +18947,8 @@ const I18N = {
     costsEvidenceScope: '数值使用所选报告窗口内带时间戳的后端调用。主／辅助总体取决于已记录的调用分类；未分类调用不会被假设为主调用。未定价用量与未知缓存证据不计入已定价小计；API 等值依据不是供应商费用或订阅节省。',
     costsEvidenceDetails: '证据来源与计算详情',
     costsEvidenceUnavailable: '无法读取证据',
+    costsSummaryReadFailure: '无法读取或处理经常性成本证据。请重试以刷新这些数字。',
+    costsSummaryStale: '刷新失败——显示上次读取的数据。',
     costsBasisLabel: '依据',
     costsSourceLabel: '来源',
     costsEstimateTag: 'API 等值估算',
