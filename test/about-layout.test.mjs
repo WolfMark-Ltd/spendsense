@@ -24,14 +24,14 @@ const ACTION_URLS = [
 const KOFI_URL = 'https://ko-fi.com/wolfmark'
 const CASES = {
   en: {
-    heads: ['SpendSense 0.6.51', 'Get help and get involved', 'Support WolfMark Development', 'Help & FAQ', 'More information'],
+    heads: ['SpendSense 0.6.53', 'Get help and get involved', 'Support WolfMark Development', 'Help & FAQ', 'More information'],
     kofi: 'Support on Ko-fi',
     faqQ: 'Why don’t my SpendSense figures match my provider’s usage or billing dashboard?',
     privacy: 'Privacy',
     licence: 'Licence & credits',
   },
   zh: {
-    heads: ['SpendSense 0.6.51', '获取帮助与参与', '支持 WolfMark 开发', '帮助与常见问题', '更多信息'],
+    heads: ['SpendSense 0.6.53', '获取帮助与参与', '支持 WolfMark 开发', '帮助与常见问题', '更多信息'],
     kofi: '在 Ko-fi 上支持',
     faqQ: '为什么 SpendSense 的数据与服务商的用量或账单面板对不上？',
     privacy: '隐私',
@@ -98,6 +98,7 @@ const measure = () => {
       embeds:el.querySelectorAll('iframe,script,embed,object').length,
       faqQ:el.querySelector('#about-faq summary')?.textContent || '',
       faqClosed:el.querySelector('#about-faq')?.open === false,
+      faqCount:el.querySelectorAll('.wm-about-faq-section .wm-about-faq').length,
       moreSummaries:[...el.querySelectorAll('.wm-about-more details > summary')].map(s=>s.textContent),
       overflow:outside.map(x=>x.tagName), tabs})
   }
@@ -142,6 +143,7 @@ begin()
         assert.equal(layout.embeds, 0, `${locale} ${layout.id}: no payment widgets, scripts or iframes`)
         assert.equal(layout.faqQ, CASES[locale].faqQ, `${locale} ${layout.id}`)
         assert.equal(layout.faqClosed, true, `${locale} ${layout.id}`)
+        assert.equal(layout.faqCount, 10, `${locale} ${layout.id}: ten FAQ entries fit the section`)
         assert.deepEqual(layout.moreSummaries, [CASES[locale].privacy, CASES[locale].licence], `${locale} ${layout.id}`)
         assert.deepEqual(layout.overflow, [], `${locale} ${layout.id}`)
         assert.equal(layout.tabs.length, 8, `${locale} ${layout.id}: eight-tab navigation kept`)

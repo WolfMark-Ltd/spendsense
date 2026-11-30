@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spend-sense'
-const PLUGIN_VERSION = '0.6.51'
+const PLUGIN_VERSION = '0.6.53'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 4
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -2998,17 +2998,13 @@ function analyticsListDisplay(totals, plain = false) {
   const economics = totals?.economics || {}
   const basis = economics.api_equivalent_basis
   const value = analyticMoney(amount)
-  if (basis === 'lower_bound') return `≥${value}`
-  if (basis === 'upper_bound') return `≤${value}`
   if (basis === 'range') {
     const high = finiteValue(economics.api_equivalent_usd_high)
     return high == null || high < amount ? '—' : `${value}–${analyticMoney(high)}`
   }
-  if (basis && !['exact', 'incomplete'].includes(basis)) return '—'
-  // Rule 62: default figures render bare; bounds keep their honest wording.
-  // The qualified form survives for tooltips only (plain === false).
-  if (plain) return value
-  return `${value}${analyticsListPartial(totals) ? '+' : ''}`
+  if (basis && !['exact', 'incomplete', 'lower_bound', 'upper_bound'].includes(basis)) return '—'
+  // Coverage is carried separately, not appended to the recorded figure.
+  return value
 }
 
 /** True when the API-equivalent figure is a priced subtotal rather than a
@@ -3585,8 +3581,6 @@ function apiEquivalentDisplay(view) {
   if (basis === 'range' && high != null && high >= value) {
     return `${fmtUsd(value)}–${fmtUsd(high)}`
   }
-  if (basis === 'lower_bound') return `≥${fmtUsd(value)}`
-  if (basis === 'upper_bound') return `≤${fmtUsd(value)}`
   return fmtUsd(value)
 }
 
@@ -3596,8 +3590,6 @@ function sidebarCostDisplay(view) {
   const high = finiteValue(view.costHigh)
   if (view.costBasis === 'range' && high != null && high >= value) return `${fmtUsd(value)}–${fmtUsd(high)}`
   if (value === 0 && view.costPartial) return '—'
-  if (view.costBasis === 'lower_bound') return `≥${fmtUsd(value)}`
-  if (view.costBasis === 'upper_bound') return `≤${fmtUsd(value)}`
   return fmtUsd(value)
 }
 
@@ -3666,11 +3658,11 @@ function savedNote(t, view, estimated) {
   if (view.saved != null) {
     if (view.savedPartial) {
       const covered = savedCoveragePct(view)
-      const notes = [covered == null ? `≈ ${t('estimatedLabel')}` : t('savedPartialNote', covered)]
+      const notes = [covered == null ? t('estimatedLabel') : t('savedPartialNote', covered)]
       if (view.excludedCalls > 0) notes.push(t('savedPartialCallsNote', view.excludedCalls))
       return append(notes.join(' · '))
     }
-    return append(estimated ? `≈ ${t('estimatedLabel')}` : t('exactLabel'))
+    return append(estimated ? t('estimatedLabel') : t('exactLabel'))
   }
   if (!view.savedReason) return qualification
   return append(`${t('savedNotEstablished')} · ${t(SAVED_REASON_KEYS[view.savedReason] || 'savedReasonSplitUnknown')}`)
@@ -3679,16 +3671,15 @@ function savedNote(t, view, estimated) {
 function savedDisplay(t, view) {
   const range = view.savedRange || view.range
   if (range) {
-    return `≈${t('savedRangeValue', fmtUsd(range.min), fmtUsd(range.max))}`
+    return t('savedRangeValue', fmtUsd(range.min), fmtUsd(range.max))
   }
   const bound = view.savedBound || view.bound
   if (bound) {
-    const prefix = bound.kind === 'upper' ? '≤' : '≥'
-    return `${view.savedPartial || view.savedEstimated ? '≈' : ''}${prefix}${fmtUsd(bound.value)}`
+    return fmtUsd(bound.value)
   }
   const saved = finiteValue(view.saved) ?? finiteValue(view.value)
   if (saved == null) return '—'
-  return `${view.savedPartial || view.savedEstimated || view.estimated ? '≈' : ''}${fmtUsd(saved)}`
+  return fmtUsd(saved)
 }
 
 const RING_R = 26
@@ -3746,7 +3737,9 @@ function CacheGauge({ t, view }) {
             jsx('span', { children: t('readBenefitLabel') }, 't'),
             jsx(InfoTip, { id: 'read-benefit', label: t('infoLabel'),
               text: [t('readBenefitSessionExplanation'), readBenefit?.available
-                ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens)) : ''].filter(Boolean).join(' '),
+                ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens)) : '',
+                readBenefit?.basis === 'lower_bound' ? t('savedLowerBoundNote')
+                  : readBenefit?.basis === 'upper_bound' ? t('savedUpperBoundNote') : ''].filter(Boolean).join(' '),
               wide: true, dir: 'up' }, 'info')
           ] }, 'l'),
           jsx('span', { className: 'wm-metric-value',
@@ -4111,9 +4104,13 @@ const STREAM_LABEL_KEYS = {
   cache_read_tokens: 'usageStreamCacheRead',
   cache_write_tokens: 'usageStreamCacheWrite',
 }
+// Population coverage does not erase a positive recorded subtotal.
+function cacheWriteUnavailable(row) {
+  return row?.cache_write_state !== 'reported' && num(row?.cache_write_tokens) <= 0
+}
 function analyticsComposition(totals = {}, t = needsAttentionEn) {
   const parts = TOKEN_STREAMS.map(([key,,color])=>({id:key,label:t(STREAM_LABEL_KEYS[key]),color,
-    unknown:key==='cache_write_tokens' && totals.cache_write_state !== 'reported',value:num(totals[key])}))
+    unknown:key==='cache_write_tokens' && cacheWriteUnavailable(totals),value:num(totals[key])}))
   const total = parts.reduce((s,row)=>s+(row.unknown?0:row.value),0)
   return parts.map(row=>({...row,value:row.unknown?0:row.value,share:total && !row.unknown?row.value/total:0}))
 }
@@ -4123,7 +4120,7 @@ function analyticsTrend(buckets, metric = 'tokens') {
   const start = valid.length ? Date.parse(valid[0].ts) : 0
   const end = valid.length ? Date.parse(valid.at(-1).ts) : start
   const points = valid.map(row=>{
-    const values = metric === 'tokens' ? TOKEN_STREAMS.map(([key])=>key === 'cache_write_tokens' && row.cache_write_state !== 'reported' ? 0 : num(row[key]))
+    const values = metric === 'tokens' ? TOKEN_STREAMS.map(([key])=>num(row[key]))
       : ['input_usd','output_usd','cache_read_usd','cache_write_usd'].every(key=>finiteValue(row[key])!=null)
         ? ['input_usd','output_usd','cache_read_usd','cache_write_usd'].map(key=>row[key]) : null
     return {row,ts:row.ts,x:end===start?.5:(Date.parse(row.ts)-start)/(end-start),values,
@@ -4411,9 +4408,7 @@ function readBenefitState(economics, totalCalls) {
 }
 function readBenefitDisplay(t, benefit, plain = false) {
   if (!benefit?.available) return '—'
-  if (benefit.basis === 'lower_bound') return t('savingsLowerBoundValue', analyticMoney(benefit.value))
-  if (benefit.basis === 'upper_bound') return t('savingsUpperBoundValue', analyticMoney(benefit.value))
-  return `${analyticMoney(benefit.value)}${benefit.partial && !plain ? '+' : ''}`
+  return analyticMoney(benefit.value)
 }
 function analyticsSavingsTone(economics) {
   const value = analyticsSavingsValue(economics)
@@ -4630,7 +4625,7 @@ function AnalyticsTrendChart({data,state,dispatch}) {
     jsx('div',{className:'wm-chartdetail','aria-live':'polite',children:active?[
       jsx('span',{className:'wm-mono',children:(active.row.ts_local || active.ts).replace('T',' ').replace('Z',' UTC')},'ts'),
       jsx('strong',{className:'wm-mono',children:t('usageTrendTotal', exact(active.total), num(active.row.unpriced_tokens))},'total'),
-      ...TOKEN_STREAMS.map(([key])=>jsx('span',{children:t('usageTrendStream', t(STREAM_LABEL_KEYS[key]), key==='cache_write_tokens' && active.row.cache_write_state !== 'reported' ? t('unknown') : exactTokens(active.row[key]))},key))
+      ...TOKEN_STREAMS.map(([key])=>jsx('span',{children:t('usageTrendStream', t(STREAM_LABEL_KEYS[key]), key==='cache_write_tokens' && cacheWriteUnavailable(active.row) ? t('unknown') : exactTokens(active.row[key]))},key))
     ]:null})]}),
     footer:metric==='cost'?t('usageTrendFooterCost'):t('usageTrendFooterTokens')})
 }
@@ -4772,7 +4767,7 @@ function AnalyticsExplorer({data,state,dispatch}) {
         else if(key==='provider') content=jsx('span',{className:'wm-subtle',children:row.provider || t('usageUnknown')})
         else if(key==='billing') content=jsx('span',{className:'wm-badge',title:t('usageExplorerBillingTitle'),children:Object.keys(row.billing_mix || {}).filter(kind=>row.billing_mix[kind]>0).sort().join(' + ') || t('unknown')})
         else if(key==='cache_hit_rate') content=jsxs('div',{title:t('usageExplorerCacheTitle', row.cache_known_calls || 0, row.cache_unknown_calls || 0),children:[percent(row.cache_hit_rate),row.cache_hit_rate!=null?jsx('div',{className:'wm-meter',children:jsx('span',{style:{width:`${Math.max(0,Math.min(1,row.cache_hit_rate))*100}%`}})}):null]})
-        else if(key==='cache_write_tokens' && row.cache_write_state !== 'reported') content=jsx('span',{children:t('unknown')})
+        else if(key==='cache_write_tokens' && cacheWriteUnavailable(row)) content=jsx('span',{children:t('unknown')})
         else if(key==='savings') content=jsx('span',{className:analyticsSavingsTone(row.economics),children:analyticsSavingsDisplay(row.economics,t)})
         else if(key==='list_usd') content=jsxs('span',{className:partial?'wm-warn':'',children:[analyticMoney(row.list_usd),partial&&row.list_usd!=null?jsx('small',{children:t('usageExplorerPartial')}):null]})
         else if(key==='per_call'||key==='per_million') {
@@ -5795,7 +5790,7 @@ function EconomicsBlockers({ blockers = [], notes = [], t, onOpenFx, showCodes =
 function econMoneyValue(amount, currency, complete = true, t = needsAttentionEn) {
   const money = fmtMembershipMoney(amount, currency, t)
   if (!money || (!complete && finiteValue(amount) === 0)) return '—'
-  return complete ? money : `≥${money}`
+  return money
 }
 
 /** Window-allocated expenditure lines, one per currency — never summed here. */
@@ -6098,7 +6093,7 @@ function budgetTooltip(row, t) {
   const b = row.budget
   const amount = row.spend == null ? '—' : fmtMoney(row.spend, b.currency)
   const percent = row.percentage == null ? '—' : `${Math.round(row.percentage)}%`
-  return `${b.label} · ${budgetMetric(t, b.measurement)} · ${amount}${row.partial || row.complete === false ? '+' : ''} / ${fmtMoney(b.amount, b.currency)} (${percent}) · ${t('budgetLevel_' + row.level)}`
+  return `${b.label} · ${budgetMetric(t, b.measurement)} · ${amount} / ${fmtMoney(b.amount, b.currency)} (${percent}) · ${t('budgetLevel_' + row.level)}`
 }
 function BudgetStatusIndicator({ data, error, t }) {
   if (!data?.budgets?.some(b => b.enabled && b.scope !== 'session')) return null
@@ -6205,7 +6200,7 @@ function BudgetPanel({ manage = false, forecasts = false }) {
         ] }),
         jsx('small', { children: budget.scope === 'session' ? t('budgetSessionHelp') : `${t('budgetOption_' + budget.scope)}${budget.provider ? ' · ' + budget.provider : ''}${budget.model ? ' × ' + budget.model : ''} · ${budget.timezone} · ${row?.cycle?.start?.slice(0, 10) || '—'} → ${row?.cycle?.end?.slice(0, 10) || '—'}` }),
         jsx('div', { className: 'wm-budget-amount', title: row ? budgetTooltip(row, t) : t('budgetSessionHelp'), children:
-          `${row?.spend == null ? '—' : fmtMoney(row.spend, budget.currency) + (row.complete ? '' : '+')} / ${fmtMoney(budget.amount, budget.currency)}${row?.percentage == null ? '' : ` · ${Math.round(row.percentage)}%`}` }),
+          `${row?.spend == null ? '—' : fmtMoney(row.spend, budget.currency)} / ${fmtMoney(budget.amount, budget.currency)}${row?.percentage == null ? '' : ` · ${Math.round(row.percentage)}%`}` }),
         row ? jsx('progress', { max: 100, value: Math.max(0, Math.min(100, row.percentage || 0)), 'aria-label': budgetTooltip(row, t),
           style: { accentColor: budgetColour(level) || 'var(--ui-accent)' } }) : null,
         row?.coverage ? jsx('small', { children: t('budgetCoverage', row.coverage.calls, row.coverage.measured_calls,
@@ -8624,6 +8619,8 @@ const ABOUT_ACTION_GROUPS = [
 ]
 const KOFI_URL = 'https://ko-fi.com/wolfmark'
 const TROUBLESHOOTING_URL = 'https://github.com/WolfMark-Ltd/spendsense/blob/main/docs/troubleshooting.md'
+const HERMES_PR_APP_SERVER_PARITY_URL = 'https://github.com/NousResearch/hermes-agent/pull/123978'
+const HERMES_PR_APP_SERVER_COUNT_URL = 'https://github.com/NousResearch/hermes-agent/pull/130353'
 const CONTACT_URL = 'https://wolfmark.co.uk/contact'
 
 function AboutPage() {
@@ -8702,9 +8699,48 @@ function AboutPage() {
           jsx('p', { children: jsx('a', { ...externalLinkProps(TROUBLESHOOTING_URL),
             className: 'wm-source-link', children: t('aboutFaqTroubleshooting') }) })
         ] }),
+        jsxs('details', { id: 'about-faq-equivalent', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqEquivalentQ') }),
+          jsx('p', { children: t('aboutFaqEquivalentA') })
+        ] }),
+        jsxs('details', { id: 'about-faq-expenditure', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqExpenditureQ') }),
+          jsx('p', { children: t('aboutFaqExpenditureA') })
+        ] }),
         jsxs('details', { id: 'about-faq-cache', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqCacheQ') }),
           jsx('p', { children: t('usageCacheFormula') })
+        ] }),
+        jsxs('details', { id: 'about-faq-benefit', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqBenefitQ') }),
+          jsx('p', { children: t('aboutFaqBenefitA') })
+        ] }),
+        jsxs('details', { id: 'about-faq-codex-writes', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqCodexWritesQ') }),
+          jsx('p', { children: t('aboutFaqCodexWritesA1') }),
+          jsx('p', { children: t('aboutFaqCodexWritesA2') })
+        ] }),
+        jsxs('details', { id: 'about-faq-appserver', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqAppServerQ') }),
+          jsx('p', { children: t('aboutFaqAppServerA1') }),
+          jsx('p', { children: t('aboutFaqAppServerA2') }),
+          jsx('p', { children: jsx('a', { ...externalLinkProps(HERMES_PR_APP_SERVER_PARITY_URL),
+            className: 'wm-source-link', children: t('aboutFaqAppServerPr1') }) }),
+          jsx('p', { children: jsx('a', { ...externalLinkProps(HERMES_PR_APP_SERVER_COUNT_URL),
+            className: 'wm-source-link', children: t('aboutFaqAppServerPr2') }) })
+        ] }),
+        jsxs('details', { id: 'about-faq-auxiliary', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqAuxiliaryQ') }),
+          jsx('p', { children: t('aboutFaqAuxiliaryA') })
+        ] }),
+        jsxs('details', { id: 'about-faq-pricing', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqPricingQ') }),
+          jsx('p', { children: t('aboutFaqPricingA') })
+        ] }),
+        jsxs('details', { id: 'about-faq-storage', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqStorageQ') }),
+          jsx('p', { children: t('aboutFaqStorageA1') }),
+          jsx('p', { children: t('aboutFaqStorageA2') })
         ] })
       ] }),
       jsxs('section', { className: 'wm-product-section wm-about-more', children: [
@@ -8807,7 +8843,7 @@ function GroupTable({ group, rows, t }) {
       group === 'model' ? row.provider : group === 'route' ? `${row.models ? row.models.length : 0} ${t('models')}` : ''
     const list = row.list_usd == null
       ? t('unpriced')
-      : `${row.list_usd_upper > row.list_usd ? '≥ ' : ''}${fmtUsd(row.list_usd)}`
+      : fmtUsd(row.list_usd)
     return [
       jsxs('td', {
         className: 'py-1.5 pr-3',
@@ -15714,9 +15750,8 @@ function LedgerPage() {
   const cells = r => {
     const pct = hitPctOf(r)
     const evidence = localCacheEvidence(r)
-    const approx = r.cacheEstimated ? '≈' : ''
     const readDisplay = evidence.read === 'unknown' ? '—'
-      : `${['partial', 'estimated', 'derived'].includes(evidence.read) ? '≈' : ''}${fmtTokens(r.cacheRead)}`
+      : fmtTokens(r.cacheRead)
     const warn = r.legacy ? r.legacyOrigin === 'foreign' : num(r.sources.foreign) || r.unpricedTokens
     // Coverage travels with the measured value; a measured figure does not
     // depend on the card, so the row can state its share of prompt tokens.
@@ -15735,11 +15770,11 @@ function LedgerPage() {
           })
         ]
       }),
-      jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums', children: `${approx}${fmtTokens(r.input)}` }),
+      jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums', children: fmtTokens(r.input) }),
       jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums', children: fmtTokens(r.output) }),
       jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums text-(--ui-text-tertiary)', children: readDisplay }),
       jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums text-(--ui-text-tertiary)', children: String(r.calls) }),
-      jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums', children: pct == null ? '—' : `${approx}${Math.round(pct)}%` }),
+      jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums', children: pct == null ? '—' : `${Math.round(pct)}%` }),
       jsx('td', { className: 'py-1.5 pr-3 text-right tabular-nums text-(--ui-accent)',
         title: savedState.range ? t('savedRangeNote') : savedState.partial
           ? t('savedPartialNote', Math.min(99, Math.round(savedState.coverage * 100))) : undefined,
@@ -15747,7 +15782,7 @@ function LedgerPage() {
       jsxs('td', {
         className: 'py-1.5 text-right tabular-nums',
         children: [
-          jsx('div', { children: r.cost == null ? '—' : `${(r.unpricedTokens || r.unpricedCalls || r.missingUsageCalls) && r.cost != null ? '≥' : ''}${fmtUsd(r.cost)}` }),
+          jsx('div', { children: r.cost == null ? '—' : fmtUsd(r.cost) }),
           r.unpricedCalls ? jsx('div', { className: 'text-[0.625rem] text-(--ui-warning)',
             children: t('unpricedCallsNote', fmtTokens(r.unpricedCalls)) }) : null,
           r.missingUsageCalls ? jsx('div', { className: 'text-[0.625rem] text-(--ui-warning)',
@@ -15794,7 +15829,7 @@ function LedgerPage() {
         children: [
           jsx('div', {
             className: 'text-3xl font-semibold tabular-nums text-(--ui-accent)',
-            children: totals.known ? `${(totals.unpricedTokens || totals.unpricedCalls || totals.missingUsageCalls) ? '≥' : ''}${fmtUsd(totals.cost)}` : '—'
+            children: totals.known ? fmtUsd(totals.cost) : '—'
           }),
           jsx('span', { className: 'text-xs text-(--ui-text-quaternary)', children: t('grandHint') })
         ]
@@ -15811,7 +15846,7 @@ function LedgerPage() {
               jsxs('div', {
                 className: 'flex items-baseline justify-between text-xs text-(--ui-text-tertiary)',
                 children: [
-                  jsx('span', { children: `${t('hitRate')} ${totals.cacheEstimated ? '≈' : ''}${Math.round(totals.hitPct)}%` }),
+                  jsx('span', { children: `${t('hitRate')} ${Math.round(totals.hitPct)}%` }),
                   jsx('span', { children:
                     `${t('savedTotal')} ${savedDisplay(t, totalSaved)}`
                     + (totalSaved.partial
@@ -15891,7 +15926,7 @@ const I18N = {
 
     basisLegacy: 'pre-1.0 data · at current rates',
     basisMixed: 'mixed rate sources',
-    cacheEstNote: '≈ The gateway cache split is reconstructed or incomplete; cache figures and savings are estimates.',
+    cacheEstNote: 'The gateway cache split is reconstructed or incomplete; cache figures and savings are estimates.',
     cacheCoverageDetail: (exact, estimated) => `${exact}% exact · ${estimated}% estimated`,
     cacheCoverageLine: (coverage, detail) => `${coverage}% of prompt tokens covered · ${detail}`,
     cacheCoverageRange: coverage => `${coverage}% of prompt tokens covered by cache data`,
@@ -16632,8 +16667,8 @@ const I18N = {
     newsRateCacheRead: 'Cache read / MTok',
     newsRateCacheWrite: 'Cache write / MTok',
     newsListedAt: 'Listed at',
-    newsImpactFull: (money, days) => `Hypothetical API-equivalent: ≈ ${money} over your last ${days} days of usage — not a bill or guaranteed saving.`,
-    newsImpactPartial: (money, days, reason) => `Partial hypothetical API-equivalent: ≈ ${money} over your last ${days} days of usage${reason ? ` (${reason})` : ''} — not a bill or guaranteed saving.`,
+    newsImpactFull: (money, days) => `Hypothetical API-equivalent: ${money} over your last ${days} days of usage — not a bill or guaranteed saving.`,
+    newsImpactPartial: (money, days, reason) => `Partial hypothetical API-equivalent: ${money} over your last ${days} days of usage${reason ? ` (${reason})` : ''} — not a bill or guaranteed saving.`,
     newsImpactUnavailable: reason => `Personal estimate unavailable: ${reason}.`,
     newsCaveatCache: 'cache rates unavailable for comparison; cache tokens excluded',
     newsCaveatTiers: 'tiered pricing applies; base rates compared',
@@ -16784,8 +16819,8 @@ const I18N = {
     newsOtherProviders: n => `Also changed at ${n} other provider${n === 1 ? '' : 's'}`,
     newsOtherProvidersNote: 'Not matched to your providers or recorded use. Every event stays in All Updates.',
     newsStoryNoHeadline: 'No verified headline for this event.',
-    newsImpactGroupFull: (money, dir, days) => `Hypothetical API-equivalent: ≈ ${money} ${dir} over your last ${days} days of usage — not a bill or guaranteed saving.`,
-    newsImpactGroupPartial: (money, dir, days, reason) => `Partial hypothetical API-equivalent: ≈ ${money} ${dir} over your last ${days} days of usage (${reason}) — not a bill or guaranteed saving.`,
+    newsImpactGroupFull: (money, dir, days) => `Hypothetical API-equivalent: ${money} ${dir} over your last ${days} days of usage — not a bill or guaranteed saving.`,
+    newsImpactGroupPartial: (money, dir, days, reason) => `Partial hypothetical API-equivalent: ${money} ${dir} over your last ${days} days of usage (${reason}) — not a bill or guaranteed saving.`,
     newsImpactLower: 'lower',
     newsImpactHigher: 'higher',
     newsImpactUnchanged: 'unchanged',
@@ -17056,9 +17091,9 @@ const I18N = {
     storageError: msg => `⚠ The ledger could not be saved (${msg}). New usage is kept only until Hermes restarts.`,
     today: 'today',
     total: 'Total',
-    unpricedNote: n => `${n} tokens had no known rate and are not in the total (shown as ≥).`,
+    unpricedNote: n => `${n} tokens had no known rate and are not in the total.`,
     unpricedCallsNote: n => `${n} calls have incomplete pricing or usage evidence.`,
-    missingUsageCallsNote: n => `${n} calls lacked usage data and are not in the API-equivalent total (shown as ≥).`,
+    missingUsageCallsNote: n => `${n} calls lacked usage data and are not in the API-equivalent total.`,
     ledgerReadErrorTitle: 'Desktop ledger unavailable; recording is paused.',
     ledgerReadErrorBody: 'SpendSense could not safely read the saved Desktop ledger. The stored data was left unchanged. Restore a known-good backup before recording resumes.',
     ledgerHistoryUnavailable: 'Desktop ledger history is unavailable while recording is paused.',
@@ -17405,6 +17440,27 @@ const I18N = {
     aboutFaqMismatchQ: 'Why don’t my SpendSense figures match my provider’s usage or billing dashboard?',
     aboutFaqMismatchA1: 'The windows rarely match. The Desktop figure covers the calendar month to date across every profile in this ledger, while the backend estimate covers timestamped calls for the active profile over the rolling last 30 days at current catalogue rates. Provider dashboards may use a billing cycle, a different timezone, or a subscription allowance period instead.',
     aboutFaqMismatchA2: 'The money is measured differently too. SpendSense figures are API-equivalent estimates, not payments: captured costs keep the rates applied when recorded, backend values are recalculated estimates, and actual provider charges are not recorded. Calls with missing usage or pricing are reported separately rather than guessed, and provider credits, discounts and subscription billing sit outside this accounting.',
+    aboutFaqEquivalentQ: 'What does API Equivalent mean?',
+    aboutFaqEquivalentA: 'API Equivalent is a comparison price: what your recorded tokens would cost at published pay-as-you-go API rates. It includes subscription-covered usage, so it answers “what would this have cost without the plan?” — handy when judging whether a membership is worth keeping. It is never money you spent and never a provider bill.',
+    aboutFaqExpenditureQ: 'What does API Expenditure mean?',
+    aboutFaqExpenditureA: 'API Expenditure is SpendSense’s estimate of actual spend: recorded provider debits first, otherwise the provider’s own rates, then the catalogue rate. Usage a paid membership already covers carries no expenditure — its value stays in the API Equivalent figure. Calls with no spend evidence are left out rather than guessed.',
+    aboutFaqBenefitQ: 'What is the difference between cache-read benefit and savings?',
+    aboutFaqBenefitA: 'Cache-read benefit is the API-equivalent value of recorded cache reads: what those tokens would have cost at full input price, before write costs. Theoretical net savings subtracts the cache-write premiums too, but only where the evidence — write counts and write rates — allows the calculation.',
+    aboutFaqCodexWritesQ: 'Why do my Codex subscription calls show cache reads but no cache writes?',
+    aboutFaqCodexWritesA1: 'SpendSense records whatever the provider reports. Through API routes, positive cache-write counts arrive and are recorded — including GPT-6.1 Terra calls made via OpenRouter. On the Codex subscription connection, responses currently report cache reads alongside zero cache writes.',
+    aboutFaqCodexWritesA2: 'That gap is a provider-reporting limitation, not a recording fault: nothing is inferred or filled in. We are monitoring upstream OpenAI reporting for changes.',
+    aboutFaqAppServerQ: 'Does SpendSense work with the native Codex app-server runtime?',
+    aboutFaqAppServerA1: 'Ordinary Codex subscription usage is fully supported: the standard connection reports through the normal Hermes hooks and is recorded call by call. Only the optional native runtime — enabled with /codex-runtime on — is limited: it hands whole turns to a Codex subprocess that bypasses the observer hooks SpendSense needs for complete period accounting.',
+    aboutFaqAppServerA2: 'Usage from that runtime still reaches Hermes’ own ledger, so it can appear in reconciliation without per-call detail. Two upstream Hermes pull requests track a fix:',
+    aboutFaqAppServerPr1: 'Hermes PR #123978: app-server hook parity',
+    aboutFaqAppServerPr2: 'Hermes PR #130353: count every app-server model request',
+    aboutFaqAuxiliaryQ: 'Are background and helper calls included in my totals?',
+    aboutFaqAuxiliaryA: 'Yes. Titling, compression, delegated subagent work and other auxiliary calls are recorded alongside main calls, exactly once each, and filters let you view main, auxiliary or combined totals. Where a call’s classification was never recorded, it stays unclassified rather than being assumed main.',
+    aboutFaqPricingQ: 'Why is some usage unpriced, and how do I fix it?',
+    aboutFaqPricingA: 'Usage stays unpriced when no catalogue rate matches its model and route — usually a new model the catalogue has not picked up yet. Refreshing the Hermes models data in Settings pulls the latest rates; anything still unmatched stays reported as unpriced, never silently priced at zero or a guessed rate.',
+    aboutFaqStorageQ: 'Where is my data kept, and can I delete it?',
+    aboutFaqStorageA1: 'Everything stays on your own machines: the ledger database, memberships, budgets and reports live in your Hermes profile. SpendSense records accounting metadata only — identifiers, routes, models, token counts and timestamps. It never stores prompts, responses or credentials, and optional network features stay off until you enable them.',
+    aboutFaqStorageA2: 'Call rows are kept for 180 days, then pruned automatically. Settings can erase the captured backend usage ledger at any time, which also resets the reconciliation baseline.',
     aboutFaqCacheQ: 'How is the cache hit rate calculated?',
     aboutFaqTroubleshooting: 'Still stuck? See the troubleshooting guide.',
     aboutPrivacyHeading: 'Privacy',
@@ -17606,8 +17662,8 @@ const I18N = {
     usageEconBound: 'QUALIFIED ESTIMATE',
     usageEconNetSavings: 'theoretical net savings',
     savingsRangeValue: (low, high) => low + '–' + high,
-    savingsUpperBoundValue: value => '≤' + value,
-    savingsLowerBoundValue: value => '≥' + value,
+    savingsUpperBoundValue: value => value,
+    savingsLowerBoundValue: value => value,
     savingsBoundValue: value => value,
     usageEconWithoutCache: 'Without cache',
     usageEconWithCache: 'With cache',
@@ -17747,7 +17803,7 @@ const I18N = {
 
     basisLegacy: '1.0 前旧数据 · 按现价估算',
     basisMixed: '多种价格来源',
-    cacheEstNote: '≈ 网关缓存拆分是推算值或不完整；缓存数据及节省额均为估算。',
+    cacheEstNote: '网关缓存拆分是推算值或不完整；缓存数据及节省额均为估算。',
     cacheCoverageDetail: (exact, estimated) => `精确 ${exact}% · 估算 ${estimated}%`,
     cacheCoverageLine: (coverage, detail) => `提示词令牌覆盖率 ${coverage}% · ${detail}`,
     cacheCoverageRange: coverage => `缓存数据覆盖提示词令牌的 ${coverage}%`,
@@ -18846,9 +18902,9 @@ const I18N = {
     storageError: msg => `⚠ 账本保存失败（${msg}）。新用量只保留到 Hermes 重启前。`,
     today: '今日',
     total: '合计',
-    unpricedNote: n => `有 ${n} 令牌没有可用单价，未计入总额（显示为 ≥）。`,
+    unpricedNote: n => `有 ${n} 令牌没有可用单价，未计入总额。`,
     unpricedCallsNote: n => `有 ${n} 次调用的定价或用量证据不完整。`,
-    missingUsageCallsNote: n => `有 ${n} 次调用缺少用量数据，未计入 API 等值总额（显示为 ≥）。`,
+    missingUsageCallsNote: n => `有 ${n} 次调用缺少用量数据，未计入 API 等值总额。`,
     ledgerReadErrorTitle: '桌面账本不可用；记录已暂停。',
     ledgerReadErrorBody: 'SpendSense 无法安全读取已保存的桌面账本。存储数据未更改。请先从已知完好的备份恢复，然后再恢复记录。',
     ledgerHistoryUnavailable: '记录暂停期间，桌面账本历史不可用。',
@@ -19255,6 +19311,27 @@ const I18N = {
     aboutFaqMismatchQ: '为什么 SpendSense 的数据与服务商的用量或账单面板对不上？',
     aboutFaqMismatchA1: '统计口径常常不同。桌面数据覆盖本日历月至今、此账本中所有配置文件；后端估算仅涵盖当前配置文件滚动 30 天内带时间戳的调用，按当前目录价格计算。而服务商面板可能按账单周期、不同时区或订阅额度周期统计。',
     aboutFaqMismatchA2: '金额的计量方式也不同。SpendSense 数据是 API 等值估算，而非实际付款：已捕获成本保留记录时的单价，后端数值为重算估算，且不记录实际服务商费用。缺失用量或价格的调用会单独报告而不猜测；服务商的抵扣、折扣与订阅计费不在此记账范围内。',
+    aboutFaqEquivalentQ: 'API 等值是什么意思？',
+    aboutFaqEquivalentA: 'API 等值是一个比价：您已记录的 token 按已发布的按量付费 API 单价计算会是多少。它包含订阅覆盖的用量，回答的是“如果没有这个套餐要花多少？”——适合用来判断某个会员是否值得保留。它从来不是您实际花的钱，也不是服务商账单。',
+    aboutFaqExpenditureQ: 'API 支出是什么意思？',
+    aboutFaqExpenditureA: 'API 支出是 SpendSense 对实际支出的估计：优先采用已记录的服务商扣费，其次服务商自身费率，再次为目录价。付费会员已覆盖的用量不产生支出，其价值保留在 API 等值中。没有支出证据的调用会被略去，而不会猜测。',
+    aboutFaqBenefitQ: '缓存读取收益和节省有什么区别？',
+    aboutFaqBenefitA: '缓存读取收益是已记录缓存读取的 API 等值：这些 token 按全价计算会是多少，未扣除写入成本。理论净节省会进一步减去缓存写入溢价，但仅在证据（写入计数与写入单价）允许计算时才会展示。',
+    aboutFaqCodexWritesQ: '为什么我的 Codex 订阅调用只有缓存读取、没有缓存写入？',
+    aboutFaqCodexWritesA1: 'SpendSense 只记录服务商报告的数据。通过 API 路由，正数的缓存写入计数会到达并被记录——包括经 OpenRouter 调用的 GPT-6.1 Terra。而 Codex 订阅连接目前的响应只报告缓存读取，缓存写入为零。',
+    aboutFaqCodexWritesA2: '这是服务商报告能力的限制，不是记录故障：我们不会推断或补填。我们正在持续关注 OpenAI 上游报告的变化。',
+    aboutFaqAppServerQ: 'SpendSense 支持原生的 Codex app-server 运行时吗？',
+    aboutFaqAppServerA1: '普通的 Codex 订阅用量完全支持：标准连接经由常规 Hermes 钩子报告，会逐调用记录。只有可选的原生运行时（用 /codex-runtime on 开启）受限：它把整轮对话交给 Codex 子进程处理，绕过了 SpendSense 完整周期记账所需的观察钩子。',
+    aboutFaqAppServerA2: '该运行时的用量仍会进入 Hermes 自己的账本，因此可能出现在对账中，但缺少逐调用明细。两项 Hermes 上游 PR 正在跟踪修复：',
+    aboutFaqAppServerPr1: 'Hermes PR #123978：app-server 钩子对齐',
+    aboutFaqAppServerPr2: 'Hermes PR #130353：统计每轮的每次模型请求',
+    aboutFaqAuxiliaryQ: '后台和辅助调用会计入统计吗？',
+    aboutFaqAuxiliaryA: '会。标题生成、压缩、委派子代理工作及其他辅助调用都会与主调用一并记录，且只计一次；筛选器可分别查看主调用、辅助调用或合并统计。凡未记录分类的调用会保持未分类，而不会被假定为主调用。',
+    aboutFaqPricingQ: '为什么有些用量没有定价？如何解决？',
+    aboutFaqPricingA: '当目录中没有与模型和路由匹配的单价时（通常是目录尚未收录的新模型），用量会保持未定价。在“设置”中刷新 Hermes 模型数据可获取最新单价；仍无法匹配的会继续报告为未定价，绝不会悄悄按零或猜测的价格计价。',
+    aboutFaqStorageQ: '我的数据存放在哪里？可以删除吗？',
+    aboutFaqStorageA1: '所有数据都保存在您自己的机器上：账本数据库、会员、预算和报告都位于您的 Hermes 配置文件中。SpendSense 只记录记账元数据——标识、路由、模型、token 计数和时间戳，从不存储提示词、回复或凭证；可选的联网功能在您开启之前保持关闭。',
+    aboutFaqStorageA2: '调用记录保留 180 天，随后自动清理。您随时可以在“设置”中清除已采集的后端用量账本，同时会重置对账基线。',
     aboutFaqCacheQ: '缓存命中率是如何计算的？',
     aboutFaqTroubleshooting: '仍未解决？请参阅故障排除指南。',
     aboutPrivacyHeading: '隐私',
@@ -19456,8 +19533,8 @@ const I18N = {
     usageEconBound: '有条件估算',
     usageEconNetSavings: '理论净节省',
     savingsRangeValue: (low, high) => low + '–' + high,
-    savingsUpperBoundValue: value => '≤' + value,
-    savingsLowerBoundValue: value => '≥' + value,
+    savingsUpperBoundValue: value => value,
+    savingsLowerBoundValue: value => value,
     savingsBoundValue: value => value,
     usageEconWithoutCache: '无缓存',
     usageEconWithCache: '有缓存',

@@ -135,7 +135,9 @@ test('partial estimates prove reached thresholds but cannot claim within limit',
   const partial = T.sessionBudgetStatus({ guardrailValue: bucket }, [b()])
   assert.equal(partial.level, 'warning')
   assert.equal(T.sessionBudgetFigure(partial), T.fmtUsd(partial.spend),
-    'rule 62: a partial session subtotal renders bare in the taskbar; the tooltip carries the qualifier')
+    'rule 62: a partial session subtotal renders bare in the taskbar')
+  assert.doesNotMatch(T.budgetTooltip(partial, key => key), /\+/,
+    'the tooltip must not append a coverage marker either')
   const complete = T.sessionBudgetStatus({ guardrailValue: T.$ledger.get().sessions.conversation }, [b()])
   assert.equal(T.sessionBudgetFigure(complete), T.fmtUsd(complete.spend))
   assert.equal(T.sessionBudgetStatus({ guardrailValue: bucket }, [b({ amount: 10 })]).level, 'unavailable')
@@ -209,6 +211,17 @@ test('dismissal, delete and edit use identity-scoped revision writes', async () 
   await click('Cancel')
   await click('Delete')
   assert.match(requests.find(r => r.method === 'DELETE').path, /if_rev=current/)
+})
+
+test('budget cards show an incomplete recorded subtotal without a plus suffix', async () => {
+  await reset()
+  const monthly = b({ id: 'monthly', scope: 'total' })
+  payload = { ok: true, budgets: [monthly], rev: 'r', statuses: [{ id: monthly.id, budget: monthly,
+    level: 'warning', complete: false, spend: .8, percentage: 80, cycle: {},
+    coverage: { calls: 4, measured_calls: 3 } }] }
+  const el = await mount(T.BudgetPanel)
+  assert.match(el.querySelector('.wm-budget-amount').textContent, /\$0\.80/)
+  assert.doesNotMatch(el.querySelector('.wm-budget-amount').textContent, /\+/)
 })
 
 test('both languages cover all guardrail states and render refusal explanations', async () => {

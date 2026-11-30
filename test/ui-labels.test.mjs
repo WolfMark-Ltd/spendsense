@@ -523,8 +523,8 @@ test('Overview labels separate the all-profile ledger from the active-profile es
     'Filtered Usage · 2026-11-22 → 2026-11-23 · Europe/London · API-equivalent')
   assert.equal(T.desktopTodayTooltip(today, translate('zh'), true),
     '筛选后的用量 · 2026-11-22 → 2026-11-23 · Europe/London · API 等值')
-  assert.equal(T.desktopTodayAmount({ totals: { list_usd: 3.75, unpriced_calls: 1 } }), '$3.75+')
-  assert.equal(T.desktopTodayAmount({ totals: { list_usd: 3.75, missing_usage_calls: 1 } }), '$3.75+')
+  assert.equal(T.desktopTodayAmount({ totals: { list_usd: 3.75, unpriced_calls: 1 } }), '$3.75')
+  assert.equal(T.desktopTodayAmount({ totals: { list_usd: 3.75, missing_usage_calls: 1 } }), '$3.75')
   assert.equal(T.desktopTodayAmount({ totals: { list_usd: null } }), '—')
   assert.equal(T.desktopTodayText(null, translate('en')), 'Today —')
   assert.equal(T.desktopTodayTooltip(null, translate('en')), 'Usage for today is unavailable.')
@@ -688,6 +688,12 @@ test('every settings string exists in English and Chinese', () => {
     'aboutActionsHelpGroup', 'aboutActionsContributeGroup', 'aboutActionsWolfmarkGroup',
     'aboutFaqHeading',
     'aboutMoreHeading', 'aboutFaqMismatchQ', 'aboutFaqMismatchA1', 'aboutFaqMismatchA2',
+    'aboutFaqEquivalentQ', 'aboutFaqEquivalentA', 'aboutFaqExpenditureQ', 'aboutFaqExpenditureA',
+    'aboutFaqBenefitQ', 'aboutFaqBenefitA', 'aboutFaqCodexWritesQ', 'aboutFaqCodexWritesA1',
+    'aboutFaqCodexWritesA2', 'aboutFaqAppServerQ', 'aboutFaqAppServerA1', 'aboutFaqAppServerA2',
+    'aboutFaqAppServerPr1', 'aboutFaqAppServerPr2', 'aboutFaqAuxiliaryQ', 'aboutFaqAuxiliaryA',
+    'aboutFaqPricingQ', 'aboutFaqPricingA', 'aboutFaqStorageQ', 'aboutFaqStorageA1',
+    'aboutFaqStorageA2',
     'aboutFaqCacheQ', 'aboutFaqTroubleshooting', 'aboutPrivacyHeading', 'aboutPrivacyBody',
     'ovMethodChargesFaqLink', 'settingsPanePlacement']
   for (const key of keys) {
@@ -735,6 +741,26 @@ test('every settings string exists in English and Chinese', () => {
   assert.match(en.aboutFaqMismatchA1, /calendar month to date/)
   assert.match(en.aboutFaqMismatchA2, /API-equivalent estimates, not payments/)
   assert.match(zh.aboutFaqMismatchA2, /API 等值估算，而非实际付款/)
+  // The extended FAQ keeps owner financial terminology in both languages.
+  assert.match(en.aboutFaqEquivalentA, /comparison price/)
+  assert.match(en.aboutFaqExpenditureA, /estimate of actual spend/)
+  assert.match(en.aboutFaqBenefitA, /before write costs/)
+  assert.match(en.aboutFaqBenefitA, /Theoretical net savings subtracts/)
+  assert.match(zh.aboutFaqBenefitA, /理论净节省/)
+  assert.match(en.aboutFaqCodexWritesA1, /GPT-6\.1 Terra calls made via OpenRouter/)
+  assert.match(en.aboutFaqCodexWritesA2, /monitoring upstream OpenAI reporting/)
+  assert.match(en.aboutFaqAppServerA1, /fully supported/)
+  assert.match(en.aboutFaqAppServerPr1, /#123978/)
+  assert.match(en.aboutFaqAppServerPr2, /#130353/)
+  assert.match(en.aboutFaqStorageA2, /180 days/)
+  assert.match(zh.aboutFaqEquivalentQ, /API 等值/)
+  assert.match(zh.aboutFaqExpenditureQ, /API 支出/)
+  assert.match(zh.aboutFaqBenefitQ, /缓存读取收益/)
+  assert.match(zh.aboutFaqCodexWritesA1, /GPT-6\.1 Terra/)
+  assert.match(zh.aboutFaqAppServerPr1, /#123978/)
+  assert.match(zh.aboutFaqAppServerPr2, /#130353/)
+  assert.match(zh.aboutFaqPricingA, /未定价/)
+  assert.match(zh.aboutFaqStorageA2, /180 天/)
   assert.equal(en.settingsDiagnosticsContract(4), 'Backend contract 4')
   assert.equal(en.tabAbout, en.aboutTitle)
 })
@@ -876,7 +902,7 @@ test('granularity and filter-chip labels translate while English stays identical
 })
 
 test('the unpriced note has no stray brace', () => {
-  assert.equal(en.unpricedNote(5), '5 tokens had no known rate and are not in the total (shown as ≥).')
+  assert.equal(en.unpricedNote(5), '5 tokens had no known rate and are not in the total.')
   assert.ok(!en.unpricedNote(5).includes('}'))
 })
 

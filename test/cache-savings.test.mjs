@@ -524,16 +524,16 @@ test('derived cache writes include published premiums and rounded-counter uncert
   assert.ok(state.range.min < state.range.max, 'retention and rounded split uncertainty stay visible')
   assert.ok(state.range.min < .214 && state.range.max > .289,
     'both published write premiums affect the outer range')
-  assert.match(T.savedDisplay((key, ...args) => typeof T.I18N.en[key] === 'function'
-    ? T.I18N.en[key](...args) : T.I18N.en[key], { savedRange: state.range, savedEstimated: state.estimated }), /^≈/)
+  assert.doesNotMatch(T.savedDisplay((key, ...args) => typeof T.I18N.en[key] === 'function'
+    ? T.I18N.en[key](...args) : T.I18N.en[key], { savedRange: state.range, savedEstimated: state.estimated }), /[≈≥≤]/)
 })
 
 test('cache-savings ranges have distinct English and Chinese labels', () => {
   const en = (key, ...args) => typeof T.I18N.en[key] === 'function' ? T.I18N.en[key](...args) : T.I18N.en[key]
   const zh = (key, ...args) => typeof T.I18N.zh[key] === 'function' ? T.I18N.zh[key](...args) : T.I18N.zh[key]
   const view = { savedRange: { min: -.1, max: .2 } }
-  assert.equal(T.savedDisplay(en, view), '≈−$0.100 to $0.200')
-  assert.equal(T.savedDisplay(zh, view), '≈−$0.100 至 $0.200')
+  assert.equal(T.savedDisplay(en, view), '−$0.100 to $0.200')
+  assert.equal(T.savedDisplay(zh, view), '−$0.100 至 $0.200')
   assert.match(T.savedNote(en, view, true), /cache-write retention/)
   assert.match(T.savedNote(zh, view, true), /缓存写入保留时长/)
 })

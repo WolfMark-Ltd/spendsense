@@ -768,7 +768,8 @@ test('Model News candidate-design assertions (real NewsPage DOM hooks; WP11_REQU
   assert.match(x2Offer.reasons, /Used recently/i,
     `a valid in-window last_used_at earns the recency label (${x2Offer.reasons})`)
   assert.equal(x2Offer.impact, 'full', 'the exact-control usage prices a full impact')
-  assert.match(x2Offer.impactText, /≈/, `the exact-control impact is numeric (${x2Offer.impactText})`)
+  assert.match(x2Offer.impactText, /\$\d/, `the exact-control impact is numeric (${x2Offer.impactText})`)
+  assert.doesNotMatch(x2Offer.impactText, /[≈≥]/)
   const reasonsOf = id => findOfferWith(id)?.reasons || ''
   const oldReasons = reasonsOf(TS_OLD)
   assert.match(oldReasons, /Used before/i,

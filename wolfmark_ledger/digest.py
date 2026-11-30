@@ -19,12 +19,12 @@ Model rules (each has a regression test):
    never implied to cover the same period.
 4. Missing data is never a zero: unrecorded windows read unknown, genuine
    empty windows read zero, and partial windows read observed figures with
-   a partial note. Unpriced usage makes values lower bounds, marked as such.
+   a partial note. Unpriced usage makes values lower bounds internally.
 5. Provider-reported allowance information is labelled as such; the digest
    never invents consumption, quotas or forecasts of its own.
 6. The report contains no prompts, responses, credentials or identifiers
    beyond account labels already stored in the membership store.
-7. Window coverage, incomplete-evidence counts and the meaning of ≥ are
+7. Window coverage and incomplete-evidence counts are
    stated once in the opening coverage summary; later sections keep only
    the limitations specific to their own figures.
 8. Cost-rule billing kinds can never attribute membership (the included /
@@ -69,12 +69,12 @@ STRINGS: dict[str, dict[str, str]] = {
         "coverage_complete": "Complete",
         "coverage_partial": "Partial — recording started inside this window",
         "coverage_unobserved": "Unobserved — usage cannot be stated",
-        "summary_lower_bound": "Values marked ≥ are lower bounds because of the gaps above; missing usage is disclosed, not estimated.",
+
         "summary_money_estimated": "API-equivalent value prices all recorded usage at catalogue rates; API expenditure is the estimated actual spend a paid membership does not cover. Both are valuations — not invoices, and not cash charged.",
         "summary_money_confirmed": "Only provider-reported charges rest on confirmed per-call records; subscription fees are saved declarations, not confirmed payments.",
         "summary_complete": "Recording covers the full window and every recorded call is priced and classified.",
         "summary_unknown_kind": "{calls} call(s) have no matching cost rule or an unknown billing arrangement, so the extra-cash figure is incomplete; see {section} below.",
-        "summary_fee_bound": "Subscription fee subtotals marked ≥ exclude unknown amounts; see {section} for the missing accounts.",
+
         "label_calls": "Calls",
         "label_input": "Input tokens",
         "label_output": "Output tokens",
@@ -201,12 +201,12 @@ STRINGS: dict[str, dict[str, str]] = {
         "coverage_complete": "完整",
         "coverage_partial": "不完整——记录开始于本周期内",
         "coverage_unobserved": "未覆盖——无法给出用量",
-        "summary_lower_bound": "标有 ≥ 的数值为下限（源于上述缺口）；缺失用量如实说明，不做估算。",
+
         "summary_money_estimated": "API 等值按目录价估算全部已记录用量；API 支出是未被付费会员覆盖的估计实际支出。两者都不是账单，也不是实际扣款。",
         "summary_money_confirmed": "只有服务商报告的费用基于已确认的逐次记录；订阅费用为已保存的声明，并非已确认付款。",
         "summary_complete": "记录覆盖整个周期，且所有已记录调用均已定价和分类。",
         "summary_unknown_kind": "有 {calls} 次调用没有匹配的费用规则或计费方式未知，因此额外现金数据不完整；详见下文“{section}”。",
-        "summary_fee_bound": "标有 ≥ 的订阅费用小计不含未知金额；缺失账号详见“{section}”。",
+
         "label_calls": "调用",
         "label_input": "输入 token",
         "label_output": "输出 token",
@@ -411,11 +411,8 @@ def _usage_section(S: Mapping[str, str], window_label: str, totals: Mapping[str,
                        ("label_cache_write", "cache_write_tokens")):
         lines.append({"label": S[key], "value": _tokens(totals.get(field)) or S["unknown"]})
     value = _money(totals.get("list_usd"))
-    unpriced = totals.get("unpriced_tokens") or 0
     if value is None:
         lines.append({"label": S["label_api_value"], "value": S["unknown"]})
-    elif unpriced or unpriced_calls or not covers:
-        lines.append({"label": S["label_api_value"], "value": f"≥{value}"})
     else:
         lines.append({"label": S["label_api_value"], "value": value})
     if calls == 0:
@@ -437,8 +434,6 @@ def _ranked_table(S: Mapping[str, str], sid: str, heading: str, window_label: st
         value = _money(row.get("list_usd"))
         if value is None:
             shown = S["unknown"]
-        elif row.get("unpriced_tokens") or row.get("unpriced_calls") or not covers:
-            shown = f"≥{value}"
         else:
             shown = value
         table.append([str(row.get("name", "")), str(row.get("calls") or 0),
@@ -474,8 +469,6 @@ def _value_section(S: Mapping[str, str], window_label: str, totals: Mapping[str,
     unpriced_calls = totals.get("unpriced_calls") or 0
     if value is None:
         shown: str = S["unknown"]
-    elif unpriced or unpriced_calls or not covers:
-        shown = f"≥{value}"
     else:
         shown = value
     coverage = pricing.get("coverage")
@@ -560,7 +553,7 @@ def _spending_section(S: Mapping[str, str], window_label: str,
             return S["unknown"]
         if float(amount or 0) == 0 and partial:
             return S["unknown"]
-        return f"≥{text}" if partial else text
+        return text
 
     def stated_cash(entry: Mapping[str, Any]) -> str:
         # An unknown basis means some calls escaped judgment: a zero is not
@@ -570,7 +563,7 @@ def _spending_section(S: Mapping[str, str], window_label: str,
         text = _money(entry.get("usd"))
         if text is None or float(entry.get("usd") or 0) == 0:
             return S["unknown"]
-        return f"≥{text}"
+        return text
 
     incremental = evidence.get("incremental_cash") or {}
     lines = [
@@ -586,8 +579,7 @@ def _spending_section(S: Mapping[str, str], window_label: str,
     if lines[2]["value"] == S["unknown"] and not partial:
         notes.append(S["note_credits_unknown"])
     if unvalued:
-        # The coverage summary explains the ≥ marker once; the billing
-        # classification reasons below stay with the figures they qualify.
+        # Billing classification reasons stay with the figures they qualify.
         if unclassified_calls:
             explained_calls = 0
             for field, note_key in (
@@ -632,6 +624,7 @@ def _fees_section(S: Mapping[str, str], window_label: str,
     currencies = sorted(set(monthly) | set(window) | set(group_by_currency))
     unknown_fee_accounts = 0
     missing_window_accounts = 0
+    fee_lower_bound = False
     for currency in currencies:
         group = group_by_currency.get(currency, {})
         monthly_amount = (monthly.get(currency) or {}).get("amount")
@@ -640,7 +633,7 @@ def _fees_section(S: Mapping[str, str], window_label: str,
         if monthly_value is None or (not monthly_complete and float(monthly_amount or 0) == 0):
             monthly_value = S["unknown"]
         elif not monthly_complete:
-            monthly_value = f"≥{monthly_value}"
+            fee_lower_bound = True
         lines.append({"label": S["label_fees_monthly"].format(currency=currency),
                       "value": f"{monthly_value}/mo" if monthly_value != S["unknown"] else monthly_value})
 
@@ -650,7 +643,7 @@ def _fees_section(S: Mapping[str, str], window_label: str,
         if window_value is None or (not window_complete and float(window_amount or 0) == 0):
             window_value = S["unknown"]
         elif not window_complete:
-            window_value = f"≥{window_value}"
+            fee_lower_bound = True
         lines.append({"label": S["label_fees_window"].format(currency=currency),
                       "value": window_value})
         unknown_fee_accounts += len(group.get("unknown_fee_accounts") or [])
@@ -671,13 +664,12 @@ def _fees_section(S: Mapping[str, str], window_label: str,
         if usage_text is None or (headline.get("usage_usd") == 0 and lower):
             usage_shown = None
         else:
-            usage_shown = f"≥{usage_text}" if lower else usage_text
+            usage_shown = usage_text
         if usage_shown is None:
             difference_shown = None
         else:
             difference_text = _signed_money(headline.get("difference_usd"))
-            difference_shown = (f"≥{difference_text}" if lower else difference_text) \
-                if difference_text is not None else None
+            difference_shown = difference_text
     lines.append({"label": S["label_usage_value"], "value": usage_shown or S["unknown"]})
     lines.append({"label": S["label_difference"], "value": difference_shown or S["unknown"]})
     # The saved-declaration basis lives in the coverage legend; the
@@ -738,8 +730,7 @@ def _fees_section(S: Mapping[str, str], window_label: str,
         notes.append(S[key].format(label=label, contrib=contrib))
     if calls == 0 and covers:
         notes.append(S["note_no_calls_spending"])
-    # Lower-bound markers are explained once in the coverage summary; the
-    # fee-account notes above stay with the subtotals they qualify.
+    # Fee-account notes stay with the subtotals they qualify.
     status = headline.get("status")
     if status == "partial":
         notes.append(S["note_partial_comparison"])
@@ -756,12 +747,7 @@ def _fees_section(S: Mapping[str, str], window_label: str,
             notes.append(S["note_unattributed_comparison"])
         if headline.get("fx_aged"):
             notes.append(S["note_fx_aged_comparison"])
-    # Fee lines lead the section (two per currency, or the USD pair when no
-    # currency group exists); whether any shows a bound tells the coverage
-    # summary to include the fee-specific ≥ note.
-    fee_line_count = 2 * len(currencies) if currencies else 2
-    fee_lower_bound = any(line["value"].startswith("≥")
-                          for line in lines[:fee_line_count])
+    # Preserve the bound metadata independently of display formatting.
     return {"id": "fees", "heading": S["heading_fees"], "window": window_label,
             "kind": "lines", "lines": lines, "notes": notes,
             "fee_lower_bound": fee_lower_bound}
@@ -897,8 +883,7 @@ def _changes_section(S: Mapping[str, str], window_label: str, days: int,
     value_pct = pct("list_usd") if priced else S["unknown"]
     value_before = _money(before.get("list_usd"))
     if value_before is not None and (before.get("unpriced_tokens") or before.get("unpriced_calls")):
-        value_before = (f"≥{value_before}"
-                        if (before.get("list_usd") or 0) > 0 else None)
+        value_before = value_before if (before.get("list_usd") or 0) > 0 else None
     lines = [
         {"label": S["label_calls"],
          "value": f"{pct('calls')} {S['change_was'].format(value=calls_before if calls_before is not None else S['unknown'])}"},
@@ -921,8 +906,8 @@ def _report_coverage_section(S: Mapping[str, str], window_label: str, *,
     """The opening coverage summary: every window-wide caveat, stated once.
 
     Later sections keep only the limitations specific to their own figures;
-    this section owns window coverage, incomplete-evidence counts, the
-    meaning of ≥ and the money-figure legend. All counts are transmitted
+    this section owns window coverage, incomplete-evidence counts and the
+    money-figure legend. All counts are transmitted
     from the analytics builders, never recomputed.
     """
     unpriced_tokens = totals.get("unpriced_tokens") or 0
@@ -964,14 +949,11 @@ def _report_coverage_section(S: Mapping[str, str], window_label: str, *,
                 calls=unknown_kind_calls, section=S["heading_spending"]))
         usage_gaps = (not covers or unpriced_tokens or unpriced_calls
                       or unclassified_tokens or unclassified_calls)
-        if usage_gaps or incremental_bound:
-            notes.append(S["summary_lower_bound"])
-        elif calls > 0 and not unknown_kind_calls:
+        if not (usage_gaps or incremental_bound) and calls > 0 and not unknown_kind_calls:
             notes.append(S["summary_complete"])
         # else: a genuinely empty covered window needs no data-quality note;
         # each section already says no calls were recorded.
-    if fee_lower_bound:
-        notes.append(S["summary_fee_bound"].format(section=S["heading_fees"]))
+
     notes.extend((S["summary_money_estimated"], S["summary_money_confirmed"]))
     return {"id": "report_coverage", "heading": S["heading_report_coverage"],
             "window": window_label, "kind": "lines", "lines": lines,

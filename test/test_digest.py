@@ -153,6 +153,61 @@ class DigestCase(unittest.TestCase):
         return next(s for s in result["sections"] if s["id"] == sid)
 
 
+class Rule62DigestTests(DigestCase):
+    def test_partial_figures_are_plain_and_fee_metadata_survives(self):
+        for lang in ("en", "zh"):
+            S = D.STRINGS[lang]
+            with self.subTest(lang=lang):
+                fees = D._fees_section(
+                    S, "window", {"fees_monthly_by_currency": [{"currency": "USD", "amount": 20}],
+                                  "fees_window_by_currency": [{"currency": "USD", "amount": 10}],
+                                  "usage_usd": 4, "difference_usd": -6, "status": "partial"},
+                    False, 1, True,
+                    [{"currency": "USD", "fee_complete": False,
+                      "window_fee_complete": False, "unknown_fee_accounts": ["synthetic"]}])
+                self.assertTrue(fees["fee_lower_bound"])
+                self.assertEqual([line["value"] for line in fees["lines"]],
+                                 ["$20.00/mo", "$10.00", "$4.00", "-$6.00"])
+                coverage = D._report_coverage_section(
+                    S, "window", covers=False, calls=1,
+                    totals={"unpriced_calls": 1}, billing={}, recording_since=None,
+                    fee_lower_bound=fees["fee_lower_bound"])
+                markdown = D._render_markdown("title", "window", "generated", [coverage, fees])
+                self.assertNotIn("≥", markdown)
+                self.assertNotIn("≈", markdown)
+                self.assertNotIn("marked", " ".join(coverage["notes"]))
+
+    def test_fee_bound_metadata_distinguishes_unknown_zero_and_window_bound(self):
+        S = D.STRINGS["en"]
+        for amount, complete, expected_value, expected_bound in (
+                (0, False, "—", False), (0, True, "$0.00", False),
+                (10, False, "$10.00", True), (10, True, "$10.00", False)):
+            with self.subTest(amount=amount, complete=complete):
+                section = D._fees_section(
+                    S, "window", {"fees_window_by_currency": [
+                        {"currency": "USD", "amount": amount}]},
+                    True, 1, False, [{"currency": "USD", "window_fee_complete": complete}])
+                self.assertEqual(section["lines"][1]["value"], expected_value)
+                self.assertEqual(section["fee_lower_bound"], expected_bound)
+
+    def test_partial_digest_and_markdown_have_unqualified_figures(self):
+        self.write_store([metered_account()])
+        self.write_profiles([])
+        self.create_events([{"input_tokens": 1000000},
+                            {"model": "unpriced", "input_tokens": 100}],
+                           baseline_at=NOW - DAY)
+        self.create_state(1000100)
+        for lang in ("en", "zh"):
+            with self.subTest(lang=lang):
+                result = self.report(lang=lang)
+                for section in result["sections"]:
+                    for value in ([line["value"] for line in section.get("lines", [])]
+                                  + [cell for row in section.get("rows", []) for cell in row]):
+                        self.assertNotRegex(value, r"[≥≈~]")
+                self.assertNotIn("≥", result["markdown"])
+                self.assertNotIn("≈", result["markdown"])
+
+
 class DigestShapeTests(DigestCase):
     def test_metadata_shape_and_order(self):
         self.standard_fixture()
@@ -523,16 +578,15 @@ class DigestReviewFixesTests(DigestCase):
         result = self.report()
         spending = self.section(result, "spending")
         by_label = {line["label"]: line["value"] for line in spending["lines"]}
-        self.assertEqual(by_label["API expenditure"], "≥$2.00")
+        self.assertEqual(by_label["API expenditure"], "$2.00")
         # One call has no price at all. The account's arrangement proves an
         # api kind, so its cash is the same lower bound as its expenditure —
         # a known kind is a bound, never a fabricated zero.
-        self.assertEqual(by_label["Extra cash (incremental) spending"], "≥$2.00")
+        self.assertEqual(by_label["Extra cash (incremental) spending"], "$2.00")
         self.assertEqual(by_label["Unclassified calls"], "1")
-        # The ≥ marker stays on the metered line, but its explanation lives
-        # once in the coverage summary; spending keeps the billing reasons.
+        # Spending keeps billing reasons without a symbol legend.
         summary = self.section(result, "report_coverage")
-        self.assertIn("lower bounds", " ".join(summary["notes"]).lower())
+        self.assertNotIn("≥", " ".join(summary["notes"]))
 
     def test_unclassified_calls_do_not_claim_that_pricing_is_missing(self):
         billing = {
@@ -553,7 +607,7 @@ class DigestReviewFixesTests(DigestCase):
         self.assertIn("10 call(s) are unclassified", notes)
         self.assertEqual(
             next(line["value"] for line in section["lines"]
-                 if line["label"] == "API expenditure"), "≥$2.00")
+                 if line["label"] == "API expenditure"), "$2.00")
         self.assertEqual(
             next(line["value"] for line in section["lines"]
                  if line["label"] == "Provider-reported charges"), "—")
@@ -629,28 +683,29 @@ class DigestReviewFixesTests(DigestCase):
             section = D._spending_section(D.STRINGS[language], "Last 7 days", billing, False, 2)
             by_label = {line["label"]: line["value"] for line in section["lines"]}
             self.assertIn(expected, by_label[D.STRINGS[language]["label_provider_charges"]])
+            self.assertIn(D.STRINGS[language]["note_actual_not_recorded"], section["notes"])
             self.assertEqual(by_label[D.STRINGS[language]["label_metered"]], D.STRINGS[language]["unknown"])
             self.assertEqual(by_label[D.STRINGS[language]["label_incremental"]], D.STRINGS[language]["unknown"])
             self.assertEqual(by_label[D.STRINGS[language]["label_credits"]], D.STRINGS[language]["unknown"])
 
-    def test_incomplete_recording_qualifies_usage_and_ranked_api_subtotals(self):
+    def test_incomplete_recording_keeps_plain_usage_and_ranked_api_subtotals(self):
         totals = {"calls": 2, "tokens": 100, "list_usd": 2.0, "unpriced_tokens": 0,
                   "unpriced_calls": 0, "input_tokens": 100, "output_tokens": 0,
                   "cache_read_tokens": 0, "cache_write_tokens": 0}
         usage = D._usage_section(D.STRINGS["en"], "Last 7 days", totals, False, 2)
         usage_value = next(line["value"] for line in usage["lines"]
                            if line["label"] == D.STRINGS["en"]["label_api_value"])
-        self.assertTrue(usage_value.startswith("≥"))
+        self.assertEqual(usage_value, "$2.00")
         ranked = D._ranked_table(
             D.STRINGS["en"], "models", "Models", "Last 7 days", [],
             [{"name": "m", "calls": 2, "tokens": 100, "list_usd": 2.0,
               "unpriced_tokens": 0, "unpriced_calls": 0}], "empty", False, 2)
-        self.assertTrue(ranked["rows"][0][-1].startswith("≥"))
+        self.assertEqual(ranked["rows"][0][-1], "$2.00")
         value = D._value_section(D.STRINGS["en"], "Last 7 days", totals,
                                  {"coverage": 1.0, "unpriced_tokens": 0}, False, 2)
         api_value = next(line["value"] for line in value["lines"]
                          if line["label"] == D.STRINGS["en"]["label_api_value"])
-        self.assertTrue(api_value.startswith("≥"))
+        self.assertEqual(api_value, "$2.00")
 
     def test_zero_token_price_gap_makes_the_attributed_comparison_partial(self):
         partial = D._attributed_pricing_partial([{"usage": {
@@ -662,7 +717,7 @@ class DigestReviewFixesTests(DigestCase):
         }, True, 2, partial)
         usage_value = next(line["value"] for line in section["lines"]
                            if line["label"] == D.STRINGS["en"]["label_usage_value"])
-        self.assertTrue(usage_value.startswith("≥"))
+        self.assertEqual(usage_value, "$2.00")
 
     def test_value_comparison_withheld_when_current_window_partly_priced(self):
         self.standard_fixture()
@@ -703,7 +758,7 @@ class DigestReviewFixesTests(DigestCase):
         self.assertTrue(value_line.startswith("—"), value_line)
         # The previous window mixes priced and unpriced calls: its subtotal
         # is a lower bound, never an exact figure.
-        self.assertIn("(was ≥$2.00)", value_line)
+        self.assertIn("(was $2.00)", value_line)
         self.assertRegex(text, r"Calls [+-]")
 
     def test_unknown_cash_basis_withholds_the_zero(self):
@@ -730,7 +785,7 @@ class DigestReviewFixesTests(DigestCase):
                                 "credits_consumed": {"usd": None}}}
         section = D._spending_section(D.STRINGS["en"], "Last 7 days", billing, True, 5)
         by_label = {line["label"]: line["value"] for line in section["lines"]}
-        self.assertEqual(by_label["Extra cash (incremental) spending"], "≥$1.50")
+        self.assertEqual(by_label["Extra cash (incremental) spending"], "$1.50")
         self.assertTrue(any("matching cost rule" in note for note in section["notes"]))
 
     def test_markdown_escapes_formatting_and_html_in_names(self):
@@ -866,15 +921,13 @@ class DigestFeesCoverageTests(DigestCase):
         result = self.report()
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
-        self.assertEqual(by_label["Estimated API value attributed to memberships"], "≥$5.00")
-        self.assertTrue(
-            by_label["Estimated value comparison (API-equivalent minus fees)"].startswith("≥"),
-            by_label)
-        # The ≥ markers stay on the comparison lines, but their explanation
-        # lives once in the coverage summary.
+        self.assertEqual(by_label["Estimated API value attributed to memberships"], "$5.00")
+        # The prorated fee changes with the calendar month; assert the signed
+        # financial figure and absence of a coverage prefix, not a date-bound amount.
+        self.assertRegex(by_label["Estimated value comparison (API-equivalent minus fees)"],
+                         r"^[+-]?\$\d+\.\d{2}$")
         summary = self.section(result, "report_coverage")
-        self.assertTrue(any("lower bounds" in note.lower() for note in summary["notes"]),
-                        summary["notes"])
+        self.assertFalse(any("lower bounds" in note.lower() for note in summary["notes"]))
 
     def test_fees_lower_bound_when_partly_observed(self):
         self.write_store([account("test:default", "test", plan_id="test.plus")])
@@ -885,7 +938,7 @@ class DigestFeesCoverageTests(DigestCase):
         result = self.report()
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
-        self.assertEqual(by_label["Estimated API value attributed to memberships"], "≥$2.00")
+        self.assertEqual(by_label["Estimated API value attributed to memberships"], "$2.00")
         # The bound comes from the recording gap, not missing prices: the
         # coverage summary states it, so the fees section stays silent.
         self.assertFalse(any("lower bound" in note.lower() for note in fees["notes"]),
@@ -913,7 +966,7 @@ class DigestFeesCoverageTests(DigestCase):
         result = self.report()
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
-        self.assertEqual(by_label["Estimated API value attributed to memberships"], "≥$6.00")
+        self.assertEqual(by_label["Estimated API value attributed to memberships"], "$6.00")
 
     def test_fees_unknown_is_localised(self):
         self.write_store([account("test:default", "test", plan_id="test.plus")])
@@ -961,7 +1014,7 @@ class DigestCoverageSummaryTests(DigestCase):
         self.assertEqual(by_label["Unclassified calls"], str(unclassified))
         notes = " ".join(summary["notes"])
         self.assertIn("1 call(s) lack complete usage or price evidence", notes)
-        self.assertIn("lower bounds", notes)
+        self.assertNotIn("lower bounds", notes)
         self.assertIn("valuations", notes)
         self.assertIn("confirmed per-call records", notes)
 
@@ -1002,7 +1055,7 @@ class DigestCoverageSummaryTests(DigestCase):
         self.assertIn("usage cannot be stated", notes)
         self.assertNotIn("lower bounds", notes.lower())
 
-    def test_unclassified_calls_force_a_lower_bound_note(self):
+    def test_unclassified_calls_prevent_complete_claim_without_legend(self):
         section = D._report_coverage_section(
             D.STRINGS["en"], "Last 7 days", covers=True, calls=3,
             totals={"unpriced_calls": 0, "unpriced_tokens": 0},
@@ -1012,7 +1065,7 @@ class DigestCoverageSummaryTests(DigestCase):
         self.assertEqual(by_label["Window coverage"], "Complete")
         self.assertEqual(by_label["Unclassified calls"], "2")
         notes = " ".join(section["notes"])
-        self.assertIn("lower bounds", notes)
+        self.assertNotIn("lower bounds", notes)
         self.assertNotIn("priced and classified", notes)
 
     def test_summary_money_legend_in_both_languages(self):
@@ -1029,7 +1082,7 @@ class DigestCoverageSummaryTests(DigestCase):
     def test_string_parity_between_languages(self):
         self.assertEqual(set(D.STRINGS["en"]), set(D.STRINGS["zh"]))
 
-    def test_mixed_usage_explains_lower_bounds_once(self):
+    def test_mixed_usage_has_no_symbol_legend(self):
         self.write_store([account("test:default", "test", plan_id="test.plus")])
         self.write_profiles([{"id": "cap", "provider": "test", "kind": "api",
                               "allowance_usd": 10.0, "billing_cycle": {"day": 1}}])
@@ -1040,10 +1093,9 @@ class DigestCoverageSummaryTests(DigestCase):
         self.create_state(1_500_000)
         result = self.report()
         markdown = result["markdown"]
-        # The ≥ markers stay on the affected values, but the generic
-        # explanation appears exactly once, in the coverage summary.
-        self.assertIn("≥", markdown)
-        self.assertEqual(markdown.count("lower bounds"), 1)
+        # Incomplete evidence remains visible without a symbol legend.
+        self.assertNotIn("≥", markdown)
+        self.assertEqual(markdown.count("lower bounds"), 0)
         self.assertNotIn("some usage is unpriced", markdown)
         for sid in ("usage", "models", "providers", "value", "spending", "fees"):
             notes = " ".join(self.section(result, sid)["notes"]).lower()
@@ -1103,7 +1155,7 @@ class DigestCoverageSummaryTests(DigestCase):
             recording_since=None)
         notes = " ".join(section["notes"])
         self.assertIn("2 call(s) have no matching cost rule", notes)
-        self.assertIn("lower bounds", notes)
+        self.assertNotIn("lower bounds", notes)
         self.assertNotIn("priced and classified", notes)
 
     def test_fees_section_reports_whether_subtotals_show_a_bound(self):
@@ -1118,7 +1170,7 @@ class DigestCoverageSummaryTests(DigestCase):
         section = D._fees_section(D.STRINGS["en"], "Last 7 days", headline,
                                  True, 1, False, groups)
         by_label = {line["label"]: line["value"] for line in section["lines"]}
-        self.assertTrue(by_label["Known monthly fees (USD)"].startswith("≥"))
+        self.assertEqual(by_label["Known monthly fees (USD)"], "$20.00/mo")
         self.assertTrue(section["fee_lower_bound"])
         complete = D._fees_section(
             D.STRINGS["en"], "Last 7 days", headline, True, 1, False,
@@ -1126,14 +1178,14 @@ class DigestCoverageSummaryTests(DigestCase):
               "window_fee_complete": True}])
         self.assertFalse(complete["fee_lower_bound"])
 
-    def test_fee_bound_gets_a_legend_despite_clean_usage(self):
+    def test_fee_bound_has_no_symbol_legend_despite_clean_usage(self):
         section = D._report_coverage_section(
             D.STRINGS["en"], "Last 7 days", covers=True, calls=3,
             totals={"unpriced_calls": 0, "unpriced_tokens": 0},
             billing={"unclassified_calls": 0, "unclassified_tokens": 0},
             recording_since=None, fee_lower_bound=True)
         notes = " ".join(section["notes"])
-        self.assertIn("exclude unknown amounts", notes)
+        self.assertNotIn("exclude unknown amounts", notes)
         self.assertNotIn("lower bounds", notes.lower())
         # The completeness claim is about recorded calls, which are clean.
         self.assertIn("priced and classified", notes)
@@ -1157,10 +1209,10 @@ class DigestCoverageSummaryTests(DigestCase):
         result = self.report(plans=plans)
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
-        self.assertTrue(by_label["Known monthly fees (USD)"].startswith("≥"))
+        self.assertEqual(by_label["Known monthly fees (USD)"], "$20.00/mo")
         summary = self.section(result, "report_coverage")
         notes = " ".join(summary["notes"])
-        self.assertIn("exclude unknown amounts", notes)
+        self.assertNotIn("exclude unknown amounts", notes)
         self.assertIn("priced and classified", notes)
 
     def test_allowance_all_unknown_gets_a_single_lead_note(self):

@@ -6,8 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 // into force-exit only for React/jsdom harnesses with lingering handles.
 const suites = {
   browserless: [
-    ['about', 18, true],
-    ['analytics', 57], ['budgets', 31, true], ['cache-savings', 37],
+    ['about', 20, true],
+    ['analytics', 59], ['budgets', 32, true], ['cache-savings', 37],
     ['compatibility', 16], ['dashboard-entry', 1], ['digest', 2],
     ['digest-render', 24, true], ['economics', 32], ['economics-render', 64, true],
     ['membership', 40], ['membership-scope', 100, true], ['memberships-reading', 7, true],
@@ -19,7 +19,7 @@ const suites = {
     ['overview-scheduling', 6, true],
     ['reports-layout.chromium', { posix: 19, win32: 17 }], ['reports-layout.devtools', 11],
     ['sidebar', 62, true], ['ui-labels', 58], ['connection-status', 9, true],
-    ['usage-render', 12, true],
+    ['usage-render', 13, true],
     ['ux-primitives', 35, true], ['weather', 11], ['weather-render', 9, true],
     ['wp14-fixes', 9],
   ],
