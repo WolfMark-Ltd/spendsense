@@ -14,7 +14,7 @@ const suites = {
     ['news', 24],
     ['news-editorial', 51], ['news-groups', 52], ['news-layout.chromium', 16],
     ['news-layout.harness', 4],
-    ['news-render', 61, true], ['node-runner', 5], ['plugin', 70], ['recount', 16],
+    ['news-render', 61, true], ['node-runner', 5], ['plugin', 70], ['query-retention', 12, true], ['recount', 16],
     ['overview-render', 11, true],
     ['overview-scheduling', 6, true],
     ['reports-layout.chromium', { posix: 19, win32: 17 }], ['reports-layout.devtools', 11],

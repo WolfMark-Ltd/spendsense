@@ -1,0 +1,264 @@
+/**
+ * WP40 (F153/F154) — query retention across navigation and failed refreshes.
+ *
+ * Real React + real TanStack Query over a synthetic transport (see
+ * test/render-harness.mjs): revisits must render cached same-scope data
+ * immediately with no new requests; a failed background refresh must keep the
+ * last good data with one concise stale notice and a retry; a failed first
+ * read shows one concise alert with retry and neutral cards — never the raw
+ * transport exception repeated on every card.
+ *
+ * Run with: ./scripts/node-tests.sh
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { flat, loadPageHarness, translatorFor } from './render-harness.mjs'
+
+const lib = await loadPageHarness({
+  extraExports: `export { host, $testConnectionId, $testProfile, $testGateway, __bumpActivation, gatewayActivationEpoch } from '@hermes/plugin-sdk'`,
+})
+const { plugin, T, React, ReactDOMClient, QueryClientProvider, queryClient, i18nBackend, __bumpActivation } = lib
+
+const setLocale = locale => {
+  i18nBackend.t = translatorFor(T.I18N, locale)
+}
+setLocale('en')
+
+// --- controllable transport ----------------------------------------------
+const calls = []
+const failing = new Set()
+const TRANSPORT_BOOM = "Error: Timed out connecting to Hermes backend after 30000ms"
+plugin.register({
+  rest: path => {
+    calls.push(path)
+    if (failing.has('all') || failing.has(path.split('?')[0])) {
+      return Promise.reject(new Error(TRANSPORT_BOOM))
+    }
+    return Promise.resolve().then(() => respond(path))
+  },
+  storage: { get: (_k, d) => d, set() {}, delete() {} },
+  register() {}, registerMany() {}, onDispose() {}, onEvent: () => () => {},
+  setTimeout: fn => { const t = setTimeout(fn, 0); return () => clearTimeout(t) },
+  setInterval: () => () => {},
+  addEventListener: () => () => {},
+  os: {}, pet: null, i18n: { register() {}, t: key => key },
+})
+
+const account = (id, extra = {}) => ({
+  id, family: 'openai-codex', label: id, route_slugs: ['openai-codex'],
+  billing_arrangement: 'subscription', plan_id: null, plan: null,
+  fee: { basis: 'no_plan', effective: { amount: null } },
+  quota: { windows: [] }, manual_exhaustions: [], fee_overrides: [],
+  plan_choices: [], excluded_plans: [], rev: 'r1', route_entitlement_rev: 'route-r1', ...extra,
+})
+
+let econUsage = 12.34
+function respond(path) {
+  if (path === '/health') return { ok: true, contract: 4, version: 'test', db_present: true }
+  if (path === '/budgets/status') return { ok: true, budgets: [], statuses: [] }
+  if (path === '/analytics?days=30') return { ok: true, totals: { calls: 50 }, billing: {} }
+  if (path === '/billing/summary') return { ok: true,
+    billing: { metered_calls: 120, metered_usd: 48.5, legacy_membership_arrangements_ignored: 0 },
+    totals: { calls: 120, tokens: 999001, economics: { covered_calls: 100, excluded_calls: 0, coverage: 1, savings_basis: 'exact' } },
+    window: { days: 30 }, scope: { window_days: 30 } }
+  if (path.startsWith('/membership/accounts')) {
+    return { ok: true, accounts: [account('retention-acct')], store: null, notes: [] }
+  }
+  if (path === '/membership/plans') return { ok: true, plans: [] }
+  if (path === '/rates') return { ok: true, catalogue: { source: 'test', age_seconds: 60, stale: false } }
+  if (path.startsWith('/economics/summary')) return { ok: true, groups: [], accounts: [],
+    headline: { fees_window_by_currency: {}, usage_usd: econUsage, verdict: 'actual', status: 'ahead' } }
+  if (path === '/membership/fx') return { ok: true, rates: [], rev: 'r1' }
+  if (path.startsWith('/allowance/weather')) return { ok: true, accounts: [] }
+  return { ok: true }
+}
+
+// --- mounting -------------------------------------------------------------
+const flush = async (times = 12) => {
+  await React.act(async () => {
+    for (let i = 0; i < times; i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+  })
+}
+let root = null
+let container = null
+const boot = async (tab = 'costs', { fail = [] } = {}) => {
+  if (root) {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+  queryClient.clear()
+  calls.length = 0
+  failing.clear()
+  for (const path of fail) failing.add(path)
+  econUsage = 12.34
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  root = ReactDOMClient.createRoot(container)
+  await React.act(async () => {
+    root.render(React.createElement(QueryClientProvider, { client: queryClient },
+      React.createElement(T.LedgerPage)))
+  })
+  T.goLedgerTab(tab)
+  await flush()
+}
+const text = () => flat(container.textContent)
+/** The retry button inside the alert carrying `notice`, or null. */
+const retryIn = notice => {
+  const alert = [...container.querySelectorAll('div.wm-alert')]
+    .find(el => (el.textContent || '').includes(notice))
+  return alert ? [...alert.querySelectorAll('button')].find(b => (b.textContent || '').includes(T.I18N.en.econRetry) || (b.textContent || '').includes(T.I18N.zh.econRetry)) || null : null
+}
+const click = async button => {
+  assert.ok(button, 'expected a retry button')
+  await React.act(async () => { button.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  await flush()
+}
+
+// --- F154: navigation retention -------------------------------------------
+test('costs revisit renders cached data with no new requests', async () => {
+  setLocale('en')
+  await boot('costs')
+  assert.ok(text().includes('48.50'), 'billing figure loaded')
+  calls.length = 0
+  T.goLedgerTab('overview')
+  await flush(8)
+  T.goLedgerTab('costs')
+  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  assert.ok(text().includes('48.50'), 'cached billing figure paints on the first tick back')
+  assert.equal(calls.length, 0, `no background refire on immediate revisit (got ${JSON.stringify(calls)})`)
+  await flush(8)
+  assert.ok(text().includes('48.50'), 'figure still shown after settling')
+})
+
+test('memberships revisit renders the cached list with no new requests', async () => {
+  setLocale('en')
+  await boot('memberships')
+  assert.ok(text().includes('retention-acct'), 'membership list loaded')
+  calls.length = 0
+  T.goLedgerTab('costs')
+  await flush(8)
+  T.goLedgerTab('memberships')
+  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  assert.ok(text().includes('retention-acct'), 'cached list paints on the first tick back')
+  assert.equal(calls.length, 0, `no background refire on immediate revisit (got ${JSON.stringify(calls)})`)
+})
+
+for (const locale of ['en', 'zh']) {
+  test(`failed economics refresh keeps the comparison (${locale})`, async () => {
+    setLocale(locale)
+    const dict = T.I18N[locale]
+    await boot('costs')
+    assert.ok(text().includes('12.34'), 'economics comparison loaded')
+    failing.add('/economics/summary')
+    await React.act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'economics-summary'] })
+    })
+    await flush()
+    assert.ok(text().includes('12.34'), 'last comparison retained after the failed refresh')
+    assert.ok(text().includes(dict.econStale), 'one stale notice explains the retained figures')
+    assert.ok(retryIn(dict.econStale), 'the stale notice carries a retry')
+    assert.ok(!text().includes(TRANSPORT_BOOM), 'no raw transport exception in page content')
+  })
+}
+
+test('economics retry recovers and clears the stale notice', async () => {
+  setLocale('en')
+  await boot('costs')
+  failing.add('/economics/summary')
+  await React.act(async () => {
+    await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'economics-summary'] })
+  })
+  await flush()
+  assert.ok(text().includes(T.I18N.en.econStale), 'stale notice shown')
+  failing.clear()
+  econUsage = 56.78
+  await click(retryIn(T.I18N.en.econStale))
+  assert.ok(text().includes('56.78'), 'retry loads the fresh comparison')
+  assert.ok(!text().includes(T.I18N.en.econStale), 'stale notice cleared after recovery')
+})
+
+// --- F153: concise page errors, neutral cards ------------------------------
+for (const locale of ['en', 'zh']) {
+  test(`failed billing read shows one concise alert and neutral cards (${locale})`, async () => {
+    setLocale(locale)
+    const dict = T.I18N[locale]
+    await boot('costs', { fail: ['/billing/summary'] })
+    assert.ok(text().includes(dict.costsSummaryReadFailure), 'one concise page-level failure')
+    assert.ok(retryIn(dict.costsSummaryReadFailure), 'the alert carries a retry')
+    assert.ok(!text().includes(TRANSPORT_BOOM), 'no raw transport exception in page content')
+    assert.ok(!text().includes('hermes:api'), 'no IPC method name in page content')
+    const repeats = text().split(dict.costsEvidenceUnavailable).length - 1
+    assert.equal(repeats, 0, 'the failure is not repeated across every card')
+    const dashes = [...container.querySelectorAll('.wm-cost-card-value')]
+      .filter(el => (el.textContent || '').trim() === '—').length
+    assert.ok(dashes >= 3, `failed cards stay neutral dashes (got ${dashes})`)
+  })
+}
+
+test('failed billing refresh retains cached figures with a stale alert', async () => {
+  setLocale('en')
+  await boot('costs')
+  assert.ok(text().includes('48.50'), 'billing figures loaded')
+  failing.add('/billing/summary')
+  await React.act(async () => {
+    await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'billing-summary'] })
+  })
+  await flush()
+  assert.ok(text().includes('48.50'), 'cached figures retained after the failed refresh')
+  assert.ok(text().includes(T.I18N.en.costsSummaryStale), 'one stale alert explains the retained figures')
+  assert.ok(retryIn(T.I18N.en.costsSummaryStale), 'the stale alert carries a retry')
+  failing.clear()
+  await click(retryIn(T.I18N.en.costsSummaryStale))
+  assert.ok(!text().includes(T.I18N.en.costsSummaryStale), 'stale alert cleared after recovery')
+})
+
+// --- identity change: honest reload, one request per query ----------------
+test('reconnect reloads under the new identity exactly once per query', async () => {
+  setLocale('en')
+  await boot('costs')
+  assert.ok(text().includes('48.50'), 'billing figures loaded')
+  calls.length = 0
+  __bumpActivation()
+  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  await flush()
+  assert.ok(text().includes('48.50'), 'figures return under the new identity')
+  const costsPaths = ['/health', '/membership/fx', '/budgets/status', '/billing/summary',
+    '/membership/accounts', '/rates', '/economics/summary?days=30&trend_months=6']
+  for (const path of costsPaths) {
+    const count = calls.filter(call => call === path).length
+    assert.equal(count, 1, `${path} refires exactly once (got ${count})`)
+  }
+})
+
+// --- connection indicator: health vs retrieval ------------------------------
+test('pill reads error while every request fails', async () => {
+  setLocale('en')
+  await boot('costs', { fail: ['all'] })
+  assert.ok(text().includes(T.I18N.en.connStatus_error), 'pill reads error on transport-level outage')
+})
+
+test('isolated billing failure keeps the pill Live with a page alert', async () => {
+  setLocale('en')
+  const dict = T.I18N.en
+  // Healthy transport, one failed retrieval: the pill reports connection
+  // health (Live) while the page owns the failure with one concise alert.
+  await boot('costs', { fail: ['/billing/summary'] })
+  assert.ok(text().includes(dict.costsSummaryReadFailure), 'page alert owns the retrieval failure')
+  assert.ok(text().includes(dict.connStatus_live), 'pill reports the healthy connection')
+  // Recovery clears the alert and loads the figures.
+  failing.clear()
+  await click(retryIn(dict.costsSummaryReadFailure))
+  assert.ok(text().includes('48.50'), 'figures load after retry')
+  assert.ok(!text().includes(dict.costsSummaryReadFailure), 'alert cleared after recovery')
+  assert.ok(text().includes(dict.connStatus_live), 'pill Live after recovery')
+})
+
+test('WP40 strings exist in English and Chinese', () => {
+  for (const key of ['econStale', 'costsSummaryReadFailure', 'costsSummaryStale']) {
+    for (const locale of ['en', 'zh']) {
+      const value = T.I18N[locale]?.[key]
+      assert.equal(typeof value, 'string', `${key} is a string in ${locale}`)
+      assert.ok(value.length > 0, `${key} is non-empty in ${locale}`)
+    }
+  }
+})
