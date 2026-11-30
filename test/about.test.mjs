@@ -333,11 +333,58 @@ test('the FAQ answers the cache-hit question with the shared formula, in both la
     const container = await boot({ locale })
     const dict = T.I18N[locale]
     const entries = [...container.querySelectorAll('.wm-about-faq-section .wm-about-faq')]
-    assert.equal(entries.length, 2, `${locale}: mismatch plus cache methodology`)
-    const cache = entries[1]
+    assert.equal(entries.length, 10, `${locale}: the ten help answers`)
+    const cache = entries[3]
+    assert.equal(cache.id, 'about-faq-cache')
     assert.equal(cache.open, false, `${locale}: the cache entry starts collapsed`)
     assert.equal(flat(cache.querySelector('summary')?.textContent), dict.aboutFaqCacheQ)
     assert.ok(flat(cache.textContent).includes(dict.usageCacheFormula),
       `${locale}: the FAQ carries the general methodology`)
   }
+})
+
+test('every FAQ entry starts collapsed with a non-empty question, in both languages', async () => {
+  const ids = ['about-faq', 'about-faq-equivalent', 'about-faq-expenditure',
+    'about-faq-cache', 'about-faq-benefit', 'about-faq-codex-writes',
+    'about-faq-appserver', 'about-faq-auxiliary', 'about-faq-pricing', 'about-faq-storage']
+  for (const locale of ['en', 'zh']) {
+    const container = await boot({ locale })
+    const entries = [...container.querySelectorAll('.wm-about-faq-section .wm-about-faq')]
+    assert.deepEqual(entries.map(entry => entry.id), ids, `${locale}: stable entry order`)
+    for (const entry of entries) {
+      assert.equal(entry.tagName, 'DETAILS', `${locale} ${entry.id}`)
+      assert.equal(entry.open, false, `${locale} ${entry.id}: collapsed by default`)
+      assert.ok(flat(entry.querySelector('summary')?.textContent).length > 0, `${locale} ${entry.id}: has a question`)
+      assert.ok(entry.querySelectorAll('p').length >= 1, `${locale} ${entry.id}: has an answer`)
+    }
+  }
+})
+
+test('the FAQ covers money terms, cache evidence, Codex limits and operations', async () => {
+  const container = await boot()
+  const text = id => flat(container.querySelector(`#${id}`)?.textContent)
+  assert.match(text('about-faq-equivalent'), /comparison price/)
+  assert.match(text('about-faq-equivalent'), /never a provider bill/)
+  assert.match(text('about-faq-expenditure'), /estimate of actual spend/)
+  assert.match(text('about-faq-expenditure'), /left out rather than guessed/)
+  assert.match(text('about-faq-benefit'), /like-for-like comparison, not cash back/)
+  assert.match(text('about-faq-benefit'), /never claims savings/)
+  assert.match(text('about-faq-codex-writes'), /GPT-6\.1 Terra calls made via OpenRouter/)
+  assert.match(text('about-faq-codex-writes'), /nothing is inferred or filled in/)
+  assert.match(text('about-faq-codex-writes'), /monitoring upstream OpenAI reporting/)
+  assert.match(text('about-faq-appserver'), /Ordinary Codex subscription usage is fully supported/)
+  assert.match(text('about-faq-appserver'), /\/codex-runtime on/)
+  const links = [...container.querySelectorAll('#about-faq-appserver a')]
+  assert.deepEqual(links.map(a => a.getAttribute('href')), [
+    'https://github.com/NousResearch/hermes-agent/pull/123978',
+    'https://github.com/NousResearch/hermes-agent/pull/130353',
+  ])
+  assert.ok(links.every(a => a.getAttribute('target') === '_blank' && a.getAttribute('rel') === 'noreferrer'))
+  assert.match(text('about-faq-auxiliary'), /exactly once each/)
+  assert.match(text('about-faq-auxiliary'), /stays unclassified/)
+  assert.match(text('about-faq-pricing'), /Refreshing the Hermes models data in Settings/)
+  assert.match(text('about-faq-pricing'), /never silently priced at zero/)
+  assert.match(text('about-faq-storage'), /180 days/)
+  assert.match(text('about-faq-storage'), /erase the captured backend usage ledger/)
+  assert.match(text('about-faq-storage'), /never stores prompts, responses or credentials/)
 })

@@ -98,6 +98,7 @@ const measure = () => {
       embeds:el.querySelectorAll('iframe,script,embed,object').length,
       faqQ:el.querySelector('#about-faq summary')?.textContent || '',
       faqClosed:el.querySelector('#about-faq')?.open === false,
+      faqCount:el.querySelectorAll('.wm-about-faq-section .wm-about-faq').length,
       moreSummaries:[...el.querySelectorAll('.wm-about-more details > summary')].map(s=>s.textContent),
       overflow:outside.map(x=>x.tagName), tabs})
   }
@@ -142,6 +143,7 @@ begin()
         assert.equal(layout.embeds, 0, `${locale} ${layout.id}: no payment widgets, scripts or iframes`)
         assert.equal(layout.faqQ, CASES[locale].faqQ, `${locale} ${layout.id}`)
         assert.equal(layout.faqClosed, true, `${locale} ${layout.id}`)
+        assert.equal(layout.faqCount, 10, `${locale} ${layout.id}: ten FAQ entries fit the section`)
         assert.deepEqual(layout.moreSummaries, [CASES[locale].privacy, CASES[locale].licence], `${locale} ${layout.id}`)
         assert.deepEqual(layout.overflow, [], `${locale} ${layout.id}`)
         assert.equal(layout.tabs.length, 8, `${locale} ${layout.id}: eight-tab navigation kept`)

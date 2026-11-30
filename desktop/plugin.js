@@ -8619,6 +8619,8 @@ const ABOUT_ACTION_GROUPS = [
 ]
 const KOFI_URL = 'https://ko-fi.com/wolfmark'
 const TROUBLESHOOTING_URL = 'https://github.com/WolfMark-Ltd/spendsense/blob/main/docs/troubleshooting.md'
+const HERMES_PR_APP_SERVER_PARITY_URL = 'https://github.com/NousResearch/hermes-agent/pull/123978'
+const HERMES_PR_APP_SERVER_COUNT_URL = 'https://github.com/NousResearch/hermes-agent/pull/130353'
 const CONTACT_URL = 'https://wolfmark.co.uk/contact'
 
 function AboutPage() {
@@ -8697,9 +8699,48 @@ function AboutPage() {
           jsx('p', { children: jsx('a', { ...externalLinkProps(TROUBLESHOOTING_URL),
             className: 'wm-source-link', children: t('aboutFaqTroubleshooting') }) })
         ] }),
+        jsxs('details', { id: 'about-faq-equivalent', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqEquivalentQ') }),
+          jsx('p', { children: t('aboutFaqEquivalentA') })
+        ] }),
+        jsxs('details', { id: 'about-faq-expenditure', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqExpenditureQ') }),
+          jsx('p', { children: t('aboutFaqExpenditureA') })
+        ] }),
         jsxs('details', { id: 'about-faq-cache', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqCacheQ') }),
           jsx('p', { children: t('usageCacheFormula') })
+        ] }),
+        jsxs('details', { id: 'about-faq-benefit', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqBenefitQ') }),
+          jsx('p', { children: t('aboutFaqBenefitA') })
+        ] }),
+        jsxs('details', { id: 'about-faq-codex-writes', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqCodexWritesQ') }),
+          jsx('p', { children: t('aboutFaqCodexWritesA1') }),
+          jsx('p', { children: t('aboutFaqCodexWritesA2') })
+        ] }),
+        jsxs('details', { id: 'about-faq-appserver', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqAppServerQ') }),
+          jsx('p', { children: t('aboutFaqAppServerA1') }),
+          jsx('p', { children: t('aboutFaqAppServerA2') }),
+          jsx('p', { children: jsx('a', { ...externalLinkProps(HERMES_PR_APP_SERVER_PARITY_URL),
+            className: 'wm-source-link', children: t('aboutFaqAppServerPr1') }) }),
+          jsx('p', { children: jsx('a', { ...externalLinkProps(HERMES_PR_APP_SERVER_COUNT_URL),
+            className: 'wm-source-link', children: t('aboutFaqAppServerPr2') }) })
+        ] }),
+        jsxs('details', { id: 'about-faq-auxiliary', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqAuxiliaryQ') }),
+          jsx('p', { children: t('aboutFaqAuxiliaryA') })
+        ] }),
+        jsxs('details', { id: 'about-faq-pricing', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqPricingQ') }),
+          jsx('p', { children: t('aboutFaqPricingA') })
+        ] }),
+        jsxs('details', { id: 'about-faq-storage', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqStorageQ') }),
+          jsx('p', { children: t('aboutFaqStorageA1') }),
+          jsx('p', { children: t('aboutFaqStorageA2') })
         ] })
       ] }),
       jsxs('section', { className: 'wm-product-section wm-about-more', children: [
@@ -17399,6 +17440,27 @@ const I18N = {
     aboutFaqMismatchQ: 'Why don’t my SpendSense figures match my provider’s usage or billing dashboard?',
     aboutFaqMismatchA1: 'The windows rarely match. The Desktop figure covers the calendar month to date across every profile in this ledger, while the backend estimate covers timestamped calls for the active profile over the rolling last 30 days at current catalogue rates. Provider dashboards may use a billing cycle, a different timezone, or a subscription allowance period instead.',
     aboutFaqMismatchA2: 'The money is measured differently too. SpendSense figures are API-equivalent estimates, not payments: captured costs keep the rates applied when recorded, backend values are recalculated estimates, and actual provider charges are not recorded. Calls with missing usage or pricing are reported separately rather than guessed, and provider credits, discounts and subscription billing sit outside this accounting.',
+    aboutFaqEquivalentQ: 'What does API Equivalent mean?',
+    aboutFaqEquivalentA: 'API Equivalent is a comparison price: what your recorded tokens would cost at published pay-as-you-go API rates. It includes subscription-covered usage, so it answers “what would this have cost without the plan?” — handy when judging whether a membership is worth keeping. It is never money you spent and never a provider bill.',
+    aboutFaqExpenditureQ: 'What does API Expenditure mean?',
+    aboutFaqExpenditureA: 'API Expenditure is SpendSense’s estimate of actual spend: recorded provider debits first, otherwise the provider’s own rates, then the catalogue rate. Usage a paid membership already covers carries no expenditure — its value stays in the API Equivalent figure. Calls with no spend evidence are left out rather than guessed.',
+    aboutFaqBenefitQ: 'What is the difference between cache-read benefit and savings?',
+    aboutFaqBenefitA: 'Cache-read benefit is the API-equivalent value of tokens served from cache instead of billed at full input price — a like-for-like comparison, not cash back. True net savings would also subtract the cost of writing data into the cache, which providers do not always report, so SpendSense shows benefit and never claims savings.',
+    aboutFaqCodexWritesQ: 'Why do my Codex subscription calls show cache reads but no cache writes?',
+    aboutFaqCodexWritesA1: 'SpendSense records whatever the provider reports. Through API routes, positive cache-write counts arrive and are recorded — including GPT-6.1 Terra calls made via OpenRouter. On the Codex subscription connection, responses currently report cache reads alongside zero cache writes.',
+    aboutFaqCodexWritesA2: 'That gap is a provider-reporting limitation, not a recording fault: nothing is inferred or filled in. We are monitoring upstream OpenAI reporting for changes.',
+    aboutFaqAppServerQ: 'Does SpendSense work with the native Codex app-server runtime?',
+    aboutFaqAppServerA1: 'Ordinary Codex subscription usage is fully supported: the standard connection reports through the normal Hermes hooks and is recorded call by call. Only the optional native runtime — enabled with /codex-runtime on — is limited: it hands whole turns to a Codex subprocess that bypasses the observer hooks SpendSense needs for complete period accounting.',
+    aboutFaqAppServerA2: 'Usage from that runtime still reaches Hermes’ own ledger, so it can appear in reconciliation without per-call detail. Two upstream Hermes pull requests track a fix:',
+    aboutFaqAppServerPr1: 'Hermes PR #123978: app-server hook parity',
+    aboutFaqAppServerPr2: 'Hermes PR #130353: count every app-server model request',
+    aboutFaqAuxiliaryQ: 'Are background and helper calls included in my totals?',
+    aboutFaqAuxiliaryA: 'Yes. Titling, compression, delegated subagent work and other auxiliary calls are recorded alongside main calls, exactly once each, and filters let you view main, auxiliary or combined totals. Where a call’s classification was never recorded, it stays unclassified rather than being assumed main.',
+    aboutFaqPricingQ: 'Why is some usage unpriced, and how do I fix it?',
+    aboutFaqPricingA: 'Usage stays unpriced when no catalogue rate matches its model and route — usually a new model the catalogue has not picked up yet. Refreshing the Hermes models data in Settings pulls the latest rates; anything still unmatched stays reported as unpriced, never silently priced at zero or a guessed rate.',
+    aboutFaqStorageQ: 'Where is my data kept, and can I delete it?',
+    aboutFaqStorageA1: 'Everything stays on your own machines: the ledger database, memberships, budgets and reports live in your Hermes profile. SpendSense records accounting metadata only — identifiers, routes, models, token counts and timestamps. It never stores prompts, responses or credentials, and optional network features stay off until you enable them.',
+    aboutFaqStorageA2: 'Call rows are kept for 180 days, then pruned automatically. Settings can erase the captured backend usage ledger at any time, which also resets the reconciliation baseline.',
     aboutFaqCacheQ: 'How is the cache hit rate calculated?',
     aboutFaqTroubleshooting: 'Still stuck? See the troubleshooting guide.',
     aboutPrivacyHeading: 'Privacy',
@@ -19249,6 +19311,27 @@ const I18N = {
     aboutFaqMismatchQ: '为什么 SpendSense 的数据与服务商的用量或账单面板对不上？',
     aboutFaqMismatchA1: '统计口径常常不同。桌面数据覆盖本日历月至今、此账本中所有配置文件；后端估算仅涵盖当前配置文件滚动 30 天内带时间戳的调用，按当前目录价格计算。而服务商面板可能按账单周期、不同时区或订阅额度周期统计。',
     aboutFaqMismatchA2: '金额的计量方式也不同。SpendSense 数据是 API 等值估算，而非实际付款：已捕获成本保留记录时的单价，后端数值为重算估算，且不记录实际服务商费用。缺失用量或价格的调用会单独报告而不猜测；服务商的抵扣、折扣与订阅计费不在此记账范围内。',
+    aboutFaqEquivalentQ: 'API 等值是什么意思？',
+    aboutFaqEquivalentA: 'API 等值是一个比价：您已记录的 token 按已发布的按量付费 API 单价计算会是多少。它包含订阅覆盖的用量，回答的是“如果没有这个套餐要花多少？”——适合用来判断某个会员是否值得保留。它从来不是您实际花的钱，也不是服务商账单。',
+    aboutFaqExpenditureQ: 'API 支出是什么意思？',
+    aboutFaqExpenditureA: 'API 支出是 SpendSense 对实际支出的估计：优先采用已记录的服务商扣费，其次服务商自身费率，再次为目录价。付费会员已覆盖的用量不产生支出，其价值保留在 API 等值中。没有支出证据的调用会被略去，而不会猜测。',
+    aboutFaqBenefitQ: '缓存读取收益和节省有什么区别？',
+    aboutFaqBenefitA: '缓存读取收益是指以缓存价而非全价命中的 token 的 API 等值——是同口径比较，不是返现。真正的净节省还需要减去写入缓存的成本，而服务商并不总是报告该成本，因此 SpendSense 只展示收益，从不断言节省。',
+    aboutFaqCodexWritesQ: '为什么我的 Codex 订阅调用只有缓存读取、没有缓存写入？',
+    aboutFaqCodexWritesA1: 'SpendSense 只记录服务商报告的数据。通过 API 路由，正数的缓存写入计数会到达并被记录——包括经 OpenRouter 调用的 GPT-6.1 Terra。而 Codex 订阅连接目前的响应只报告缓存读取，缓存写入为零。',
+    aboutFaqCodexWritesA2: '这是服务商报告能力的限制，不是记录故障：我们不会推断或补填。我们正在持续关注 OpenAI 上游报告的变化。',
+    aboutFaqAppServerQ: 'SpendSense 支持原生的 Codex app-server 运行时吗？',
+    aboutFaqAppServerA1: '普通的 Codex 订阅用量完全支持：标准连接经由常规 Hermes 钩子报告，会逐调用记录。只有可选的原生运行时（用 /codex-runtime on 开启）受限：它把整轮对话交给 Codex 子进程处理，绕过了 SpendSense 完整周期记账所需的观察钩子。',
+    aboutFaqAppServerA2: '该运行时的用量仍会进入 Hermes 自己的账本，因此可能出现在对账中，但缺少逐调用明细。两项 Hermes 上游 PR 正在跟踪修复：',
+    aboutFaqAppServerPr1: 'Hermes PR #123978：app-server 钩子对齐',
+    aboutFaqAppServerPr2: 'Hermes PR #130353：统计每轮的每次模型请求',
+    aboutFaqAuxiliaryQ: '后台和辅助调用会计入统计吗？',
+    aboutFaqAuxiliaryA: '会。标题生成、压缩、委派子代理工作及其他辅助调用都会与主调用一并记录，且只计一次；筛选器可分别查看主调用、辅助调用或合并统计。凡未记录分类的调用会保持未分类，而不会被假定为主调用。',
+    aboutFaqPricingQ: '为什么有些用量没有定价？如何解决？',
+    aboutFaqPricingA: '当目录中没有与模型和路由匹配的单价时（通常是目录尚未收录的新模型），用量会保持未定价。在“设置”中刷新 Hermes 模型数据可获取最新单价；仍无法匹配的会继续报告为未定价，绝不会悄悄按零或猜测的价格计价。',
+    aboutFaqStorageQ: '我的数据存放在哪里？可以删除吗？',
+    aboutFaqStorageA1: '所有数据都保存在您自己的机器上：账本数据库、会员、预算和报告都位于您的 Hermes 配置文件中。SpendSense 只记录记账元数据——标识、路由、模型、token 计数和时间戳，从不存储提示词、回复或凭证；可选的联网功能在您开启之前保持关闭。',
+    aboutFaqStorageA2: '调用记录保留 180 天，随后自动清理。您随时可以在“设置”中清除已采集的后端用量账本，同时会重置对账基线。',
     aboutFaqCacheQ: '缓存命中率是如何计算的？',
     aboutFaqTroubleshooting: '仍未解决？请参阅故障排除指南。',
     aboutPrivacyHeading: '隐私',
