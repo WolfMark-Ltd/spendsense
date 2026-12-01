@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spend-sense'
-const PLUGIN_VERSION = '0.6.53'
+const PLUGIN_VERSION = '0.6.54'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 4
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -17445,7 +17445,7 @@ const I18N = {
     aboutFaqExpenditureQ: 'What does API Expenditure mean?',
     aboutFaqExpenditureA: 'API Expenditure is SpendSense’s estimate of actual spend: recorded provider debits first, otherwise the provider’s own rates, then the catalogue rate. Usage a paid membership already covers carries no expenditure — its value stays in the API Equivalent figure. Calls with no spend evidence are left out rather than guessed.',
     aboutFaqBenefitQ: 'What is the difference between cache-read benefit and savings?',
-    aboutFaqBenefitA: 'Cache-read benefit is the API-equivalent value of recorded cache reads: what those tokens would have cost at full input price, before write costs. Theoretical net savings subtracts the cache-write premiums too, but only where the evidence — write counts and write rates — allows the calculation.',
+    aboutFaqBenefitA: 'Cache-read benefit is the API-equivalent difference between full input pricing and cache-read pricing for recorded reads, before write costs. Theoretical net savings subtracts the cache-write premiums too, but only where the evidence — write counts and write rates — allows the calculation.',
     aboutFaqCodexWritesQ: 'Why do my Codex subscription calls show cache reads but no cache writes?',
     aboutFaqCodexWritesA1: 'SpendSense records whatever the provider reports. Through API routes, positive cache-write counts arrive and are recorded — including GPT-6.1 Terra calls made via OpenRouter. On the Codex subscription connection, responses currently report cache reads alongside zero cache writes.',
     aboutFaqCodexWritesA2: 'That gap is a provider-reporting limitation, not a recording fault: nothing is inferred or filled in. We are monitoring upstream OpenAI reporting for changes.',
@@ -17455,12 +17455,12 @@ const I18N = {
     aboutFaqAppServerPr1: 'Hermes PR #123978: app-server hook parity',
     aboutFaqAppServerPr2: 'Hermes PR #130353: count every app-server model request',
     aboutFaqAuxiliaryQ: 'Are background and helper calls included in my totals?',
-    aboutFaqAuxiliaryA: 'Yes. Titling, compression, delegated subagent work and other auxiliary calls are recorded alongside main calls, exactly once each, and filters let you view main, auxiliary or combined totals. Where a call’s classification was never recorded, it stays unclassified rather than being assumed main.',
+    aboutFaqAuxiliaryA: 'Captured titling, compression, delegated subagent work and other auxiliary calls are included alongside main calls. Filters let you view main, auxiliary or combined totals. Where a call’s classification was never recorded, it stays unclassified rather than being assumed main.',
     aboutFaqPricingQ: 'Why is some usage unpriced, and how do I fix it?',
     aboutFaqPricingA: 'Usage stays unpriced when no catalogue rate matches its model and route — usually a new model the catalogue has not picked up yet. Refreshing the Hermes models data in Settings pulls the latest rates; anything still unmatched stays reported as unpriced, never silently priced at zero or a guessed rate.',
     aboutFaqStorageQ: 'Where is my data kept, and can I delete it?',
-    aboutFaqStorageA1: 'Everything stays on your own machines: the ledger database, memberships, budgets and reports live in your Hermes profile. SpendSense records accounting metadata only — identifiers, routes, models, token counts and timestamps. It never stores prompts, responses or credentials, and optional network features stay off until you enable them.',
-    aboutFaqStorageA2: 'Call rows are kept for 180 days, then pruned automatically. Settings can erase the captured backend usage ledger at any time, which also resets the reconciliation baseline.',
+    aboutFaqStorageA1: 'The backend usage ledger, memberships and budgets live in your Hermes profile; Desktop keeps a separate ledger in its local storage. These stores do not sync and need separate backups. SpendSense records accounting metadata only — identifiers, routes, models, token counts and timestamps. It never stores prompts, responses or credentials, and optional network features stay off until you enable them.',
+    aboutFaqStorageA2: 'Backend call rows older than 180 days are pruned when a subsequent call is recorded; an idle ledger retains them until then. Settings can erase the captured backend usage ledger at any time, which also resets the reconciliation baseline. The separate Desktop ledger is not erased by this action.',
     aboutFaqCacheQ: 'How is the cache hit rate calculated?',
     aboutFaqTroubleshooting: 'Still stuck? See the troubleshooting guide.',
     aboutPrivacyHeading: 'Privacy',
@@ -19316,7 +19316,7 @@ const I18N = {
     aboutFaqExpenditureQ: 'API 支出是什么意思？',
     aboutFaqExpenditureA: 'API 支出是 SpendSense 对实际支出的估计：优先采用已记录的服务商扣费，其次服务商自身费率，再次为目录价。付费会员已覆盖的用量不产生支出，其价值保留在 API 等值中。没有支出证据的调用会被略去，而不会猜测。',
     aboutFaqBenefitQ: '缓存读取收益和节省有什么区别？',
-    aboutFaqBenefitA: '缓存读取收益是已记录缓存读取的 API 等值：这些 token 按全价计算会是多少，未扣除写入成本。理论净节省会进一步减去缓存写入溢价，但仅在证据（写入计数与写入单价）允许计算时才会展示。',
+    aboutFaqBenefitA: '缓存读取收益是已记录读取按全价输入与缓存读取价格计算的 API 等值差额，尚未扣除写入成本。理论净节省会进一步减去缓存写入溢价，但仅在证据（写入计数与写入单价）允许计算时才会展示。',
     aboutFaqCodexWritesQ: '为什么我的 Codex 订阅调用只有缓存读取、没有缓存写入？',
     aboutFaqCodexWritesA1: 'SpendSense 只记录服务商报告的数据。通过 API 路由，正数的缓存写入计数会到达并被记录——包括经 OpenRouter 调用的 GPT-6.1 Terra。而 Codex 订阅连接目前的响应只报告缓存读取，缓存写入为零。',
     aboutFaqCodexWritesA2: '这是服务商报告能力的限制，不是记录故障：我们不会推断或补填。我们正在持续关注 OpenAI 上游报告的变化。',
@@ -19326,12 +19326,12 @@ const I18N = {
     aboutFaqAppServerPr1: 'Hermes PR #123978：app-server 钩子对齐',
     aboutFaqAppServerPr2: 'Hermes PR #130353：统计每轮的每次模型请求',
     aboutFaqAuxiliaryQ: '后台和辅助调用会计入统计吗？',
-    aboutFaqAuxiliaryA: '会。标题生成、压缩、委派子代理工作及其他辅助调用都会与主调用一并记录，且只计一次；筛选器可分别查看主调用、辅助调用或合并统计。凡未记录分类的调用会保持未分类，而不会被假定为主调用。',
+    aboutFaqAuxiliaryA: '已采集的标题生成、压缩、委派子代理工作及其他辅助调用会与主调用一并计入。筛选器可分别查看主调用、辅助调用或合并统计。凡未记录分类的调用会保持未分类，而不会被假定为主调用。',
     aboutFaqPricingQ: '为什么有些用量没有定价？如何解决？',
     aboutFaqPricingA: '当目录中没有与模型和路由匹配的单价时（通常是目录尚未收录的新模型），用量会保持未定价。在“设置”中刷新 Hermes 模型数据可获取最新单价；仍无法匹配的会继续报告为未定价，绝不会悄悄按零或猜测的价格计价。',
     aboutFaqStorageQ: '我的数据存放在哪里？可以删除吗？',
-    aboutFaqStorageA1: '所有数据都保存在您自己的机器上：账本数据库、会员、预算和报告都位于您的 Hermes 配置文件中。SpendSense 只记录记账元数据——标识、路由、模型、token 计数和时间戳，从不存储提示词、回复或凭证；可选的联网功能在您开启之前保持关闭。',
-    aboutFaqStorageA2: '调用记录保留 180 天，随后自动清理。您随时可以在“设置”中清除已采集的后端用量账本，同时会重置对账基线。',
+    aboutFaqStorageA1: '后端用量账本、会员和预算保存在您的 Hermes 配置文件中；Desktop 在本地存储中保留独立的账本。两处存储不会同步，需要分别备份。SpendSense 只记录记账元数据——标识、路由、模型、token 计数和时间戳，从不存储提示词、回复或凭证；可选的联网功能在您开启之前保持关闭。',
+    aboutFaqStorageA2: '超过 180 天的后端调用记录会在记录后续调用时清理；闲置账本会保留这些记录直至下一次调用记录。您随时可以在“设置”中清除已采集的后端用量账本，同时重置对账基线。此操作不会清除独立的 Desktop 账本。',
     aboutFaqCacheQ: '缓存命中率是如何计算的？',
     aboutFaqTroubleshooting: '仍未解决？请参阅故障排除指南。',
     aboutPrivacyHeading: '隐私',
