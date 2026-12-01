@@ -118,6 +118,17 @@ def main(argv: list[str] | None = None) -> int:
     rollback_p.add_argument("--reason", default="")
     rollback_p.add_argument("--dry-run", action="store_true")
 
+    reconcile_p = sub.add_parser("reconcile", help="record merged catalogue provenance without granting approval")
+    reconcile_p.add_argument("revision_id")
+    reconcile_p.add_argument("--base-version", required=True)
+    reconcile_p.add_argument("--source-ref", required=True)
+    reconcile_p.add_argument("--source-commit", required=True)
+    reconcile_p.add_argument("--merged-by", required=True)
+    reconcile_p.add_argument("--merged-at", required=True)
+    reconcile_p.add_argument("--expected-catalogue-sha256", required=True)
+    reconcile_p.add_argument("--changes", type=Path, required=True)
+    reconcile_p.add_argument("--note", default="")
+
     args = parser.parse_args(argv)
     cdir = _catalogue_dir(args)
     active = mem.load_plan_catalogue(cdir / "plans.json")
@@ -223,7 +234,8 @@ def main(argv: list[str] | None = None) -> int:
             for problem in revision["validation"]["problems"]:
                 print(" -", problem)
             return 1
-        print("\nvalidated: activate when ready.")
+        print("\nvalidated: activate when ready." if revision.get("status") != "reconciled"
+              else "\nvalidated: explicit owner approval is recorded for publication review.")
         return 0
 
     if args.command == "activate":
@@ -248,6 +260,25 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         verb = "would roll back" if args.dry_run else "rolled back"
         print(f"{verb}: {result['from_version']} → {result['to_version']} (revision {result['revision_id']})")
+        return 0
+
+    if args.command == "reconcile":
+        try:
+            changes = json.loads(args.changes.read_text(encoding="utf-8"))
+            if not isinstance(changes, list):
+                raise ValueError("changes file must contain a JSON list")
+            result = revisions.reconcile(
+                cdir, args.revision_id, base_version=args.base_version,
+                source_ref=args.source_ref, source_commit=args.source_commit,
+                merged_by=args.merged_by, merged_at=args.merged_at,
+                expected_catalogue_sha256=args.expected_catalogue_sha256,
+                changes=changes, note=args.note)
+        except (OSError, ValueError, KeyError, LockUnavailable) as exc:
+            print(f"cannot reconcile catalogue provenance: {exc}", file=sys.stderr)
+            return 2
+        print(f"recorded provenance for {result['revision_id']} at {result['version']} "
+              f"(SHA-256 {result['catalogue_sha256']}); owner approval still required")
+        print(f"archived current catalogue at {result['archive']}")
         return 0
 
     return 2

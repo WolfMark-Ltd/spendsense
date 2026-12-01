@@ -43,6 +43,7 @@ from wolfmark_ledger import economics  # noqa: E402
 from wolfmark_ledger import budgets, forecast  # noqa: E402
 from wolfmark_ledger import user_data  # noqa: E402
 from wolfmark_ledger import membership_api as members  # noqa: E402
+from wolfmark_ledger import membership_live as plans_live  # noqa: E402
 from wolfmark_ledger.singleflight import REPORT_FLIGHT, analytics_key, budgets_key, economics_key, session_key  # noqa: E402
 from wolfmark_ledger import monitoring, news as news_mod  # noqa: E402
 from wolfmark_ledger.membership import CatalogueError  # noqa: E402
@@ -54,7 +55,7 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-VERSION = "0.6.54"
+VERSION = "0.6.55"
 
 #: Pairing level between the two halves of one release. A ``VERSION`` string
 #: alone does not establish build compatibility; this integer is what a Desktop
@@ -449,13 +450,11 @@ def news_settings(body: dict[str, Any]) -> dict[str, Any]:
 
 @router.get("/membership/plans")
 def membership_plans() -> dict[str, Any]:
-    """The sourced plan catalogue, grouped by provider family.
-
-    Read-only; no network. Serves the bundled catalogue, or the cached
-    central catalogue when Live Updates is enabled and one is cached.
-    """
     try:
-        return members.plans_payload()
+        pending = plans_live.queue_due_refresh()
+        payload = members.plans_payload()
+        payload["central"]["refresh_pending"] = pending
+        return payload
     except CatalogueError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

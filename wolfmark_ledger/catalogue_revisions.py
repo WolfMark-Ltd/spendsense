@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -580,6 +581,14 @@ def validate(revision: Mapping[str, Any], catalogue: Mapping[str, Any],
     decisions = {str(k): str(v).lower() for k, v in (decisions if decisions is not None
                                                      else revision.get("decisions") or {}).items()}
     report = revision.get("diff") or {}
+    if str(revision.get("status")) == "reconciled":
+        if catalogue.get("catalogue_version") != revision.get("applied_version"):
+            problems.append("active catalogue version no longer matches the reconciled record")
+        for change in report.get("changes") or []:
+            key = str(change.get("key") or "")
+            if decisions.get(key) != "accept":
+                problems.append(f"{key}: reconciled data needs explicit owner acceptance before publication")
+        return problems
     for key in report.get("blocking") or []:
         verdict = decisions.get(key)
         if verdict not in ("accept", "reject"):
@@ -647,8 +656,10 @@ def review(revision: Mapping[str, Any]) -> dict[str, Any]:
         "sources": revision.get("sources") or [],
         "decisions": revision.get("decisions") or {},
         "approvals": revision.get("approvals") or [],
-        "requires_owner": bool(report.get("blocking")),
-        "note": ("Every blocking change needs accept or reject before activation."
+        "requires_owner": bool(report.get("blocking")) or revision.get("status") == "reconciled",
+        "note": ("This is provenance-only reconciliation; explicitly accept each recorded change before publication."
+                 if revision.get("status") == "reconciled" else
+                 "Every blocking change needs accept or reject before activation."
                  if report.get("blocking") else "Nothing blocking: only additions or cosmetic changes."),
     }
 
@@ -657,26 +668,50 @@ def approve(catalogue_dir: Path | str, revision_id: str, decisions: Mapping[str,
             by: str, note: str = "", catalogue: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Record decisions and, if nothing blocks, mark the revision approved."""
     revision = load_revision(catalogue_dir, revision_id)
+    if not str(by or "").strip():
+        raise ValueError("an approval needs a named approver")
     clean = {str(k): str(v).lower() for k, v in decisions.items() if str(v).lower() in ("accept", "reject")}
     unknown = sorted(set(clean) - {c["key"] for c in (revision.get("diff") or {}).get("changes") or []})
     if unknown:
         raise ValueError("unknown change keys: " + ", ".join(unknown))
-    if not str(by or "").strip():
-        raise ValueError("an approval needs a named approver")
     revision = {**revision,
                 "decisions": {**(revision.get("decisions") or {}), **clean},
                 "history": [*(revision.get("history") or []),
-                            {"action": "decided", "at": now_iso(), "by": by,
+                            {"action": ("owner_reviewed" if revision.get("status") == "reconciled"
+                                        else "decided"),
+                             "at": now_iso(), "by": by,
                              "decisions": clean, "note": note}]}
     blocking = (revision.get("diff") or {}).get("blocking") or []
-    outstanding = [k for k in blocking if revision["decisions"].get(k) not in ("accept", "reject")]
-    revision["status"] = "approved" if not outstanding else "staged"
-    revision["approvals"] = [*(revision.get("approvals") or []),
-                             {"by": by, "at": now_iso(), "note": note,
-                              "complete": not outstanding, "outstanding": outstanding}]
-    active = catalogue if catalogue is not None else _load_active(catalogue_dir)
-    problems = validate(revision, active)
-    revision["validation"] = {"ok": not problems, "problems": problems}
+    if revision.get("status") == "reconciled":
+        target = Path(catalogue_dir) / "plans.json"
+        raw_bytes, raw = _read_raw(target)
+        active = mem.load_plan_catalogue(raw)
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        if active.get("catalogue_version") != revision.get("applied_version"):
+            raise ValueError("active catalogue version changed since provenance reconciliation")
+        if digest != revision.get("active_catalogue_sha256"):
+            raise ValueError("active catalogue checksum changed since provenance reconciliation")
+        changes = (revision.get("diff") or {}).get("changes") or []
+        outstanding = [str(change.get("key") or "") for change in changes
+                       if revision["decisions"].get(str(change.get("key") or ""))
+                       not in ("accept", "reject")]
+        problems = validate(revision, active)
+        revision["approvals"] = [*(revision.get("approvals") or []),
+                                 {"by": by, "at": now_iso(), "note": note,
+                                  "kind": "owner_review", "complete": not outstanding,
+                                  "outstanding": outstanding}]
+        revision["validation"] = {"ok": not problems, "problems": problems,
+                                  "method": "active catalogue loader and exact reconciled-file SHA-256"}
+    else:
+        outstanding = [k for k in blocking
+                       if revision["decisions"].get(k) not in ("accept", "reject")]
+        revision["status"] = "approved" if not outstanding else "staged"
+        revision["approvals"] = [*(revision.get("approvals") or []),
+                                 {"by": by, "at": now_iso(), "note": note,
+                                  "complete": not outstanding, "outstanding": outstanding}]
+        active = catalogue if catalogue is not None else _load_active(catalogue_dir)
+        problems = validate(revision, active)
+        revision["validation"] = {"ok": not problems, "problems": problems}
     _write_json(revisions_dir(catalogue_dir) / f"{revision_id}.json", revision)
     return revision
 
@@ -733,7 +768,9 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
         archive = _ensure_archive(history_dir(catalogue_dir),
                                   str(raw.get("catalogue_version") or "unknown"), raw_bytes)
         _write_json(target, candidate)
+        active_catalogue_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
     revision = {**revision, "status": "activated", "applied_version": candidate.get("catalogue_version"),
+                "active_catalogue_sha256": active_catalogue_sha256,
                 "activated_at": now_iso(), "activated_by": by,
                 "history": [*(revision.get("history") or []),
                             {"action": "activated", "at": now_iso(), "by": by,
@@ -741,6 +778,155 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
     _write_json(revisions_dir(catalogue_dir) / f"{revision_id}.json", revision)
     result.update({"activated": True, "archive": str(archive)})
     return result
+
+
+def reconcile(catalogue_dir: Path | str, revision_id: str, *, base_version: str,
+              source_ref: str, source_commit: str, merged_by: str,
+              merged_at: str, expected_catalogue_sha256: str,
+              changes: list[Mapping[str, Any]], note: str = "") -> dict[str, Any]:
+    if not re.fullmatch(r"rev-[A-Za-z0-9._-]{1,100}", revision_id):
+        raise ValueError("reconciliation revision id is invalid")
+    if not re.fullmatch(r"https://github\.com/WolfMark-Ltd/spendsense/pull/[1-9][0-9]*", source_ref):
+        raise ValueError("source reference must be a SpendSense pull request URL")
+    if not re.fullmatch(r"[0-9a-f]{40}", source_commit):
+        raise ValueError("source commit must be a full lowercase Git SHA")
+    if not str(merged_by or "").strip():
+        raise ValueError("reconciliation needs the recorded merge actor")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_catalogue_sha256):
+        raise ValueError("expected catalogue SHA-256 must be a full lowercase digest")
+    try:
+        parsed_approval = datetime.fromisoformat(merged_at.replace("Z", "+00:00"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("merge timestamp must be an ISO-8601 datetime") from exc
+    if parsed_approval.tzinfo is None:
+        raise ValueError("merge timestamp must include a timezone")
+    if not changes:
+        raise ValueError("reconciliation needs at least one documented change")
+    normalized = []
+    seen = set()
+    for change in changes:
+        item = dict(change)
+        key = str(item.get("key") or "")
+        evidence = item.get("evidence") or {}
+        if not key or key in seen:
+            raise ValueError("reconciliation change keys must be present and unique")
+        if not item.get("plan_id") or item.get("materiality") not in ("material", "ambiguous", "review", "cosmetic"):
+            raise ValueError(f"{key}: plan id or materiality is invalid")
+        if not evidence.get("source_id") or not str(evidence.get("url") or "").startswith("https://"):
+            raise ValueError(f"{key}: source id and HTTPS evidence URL are required")
+        seen.add(key)
+        item["evidence"] = evidence
+        normalized.append(item)
+    counts = {value: sum(1 for item in normalized if item.get("materiality") == value)
+              for value in ("material", "ambiguous", "review", "cosmetic")}
+    blocking = [item["key"] for item in normalized
+                if item["materiality"] in ("material", "ambiguous")]
+    target = Path(catalogue_dir) / "plans.json"
+    with _locked(target):
+        raw_bytes, raw = _read_raw(target)
+        active = mem.load_plan_catalogue(raw)
+        active_version = str(active.get("catalogue_version") or "")
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        if digest != expected_catalogue_sha256:
+            raise ValueError("active catalogue SHA-256 changed since provenance review")
+        if active_version == base_version:
+            raise ValueError("reconciled version must differ from its archived base")
+        base_path = history_dir(catalogue_dir) / f"plans-{base_version}.json"
+        if not base_path.is_file():
+            raise ValueError(f"base catalogue archive is missing: plans-{base_version}.json")
+        base_catalogue = mem.load_plan_catalogue(base_path)
+        if base_catalogue.get("catalogue_version") != base_version:
+            raise ValueError("base archive does not contain the requested catalogue version")
+        revision_path = revisions_dir(catalogue_dir) / f"{revision_id}.json"
+        if revision_path.exists():
+            raise ValueError(f"reconciliation revision already exists: {revision_id}")
+        archive = _ensure_archive(history_dir(catalogue_dir), active_version, raw_bytes)
+        reconciled_at = now_iso()
+        record = {
+            "revision_id": revision_id,
+            "created_at": reconciled_at,
+            "status": "reconciled",
+            "note": note,
+            "base_version": base_version,
+            "proposed_version": active_version,
+            "applied_version": active_version,
+            "active_catalogue_sha256": digest,
+            "sources": [],
+            "observations": [],
+            "corrections": [],
+            "diff": {"changes": normalized, "counts": counts,
+                     "blocking": blocking, "requires_owner": True},
+            "decisions": {},
+            "approvals": [],
+            "validation": {"ok": True, "problems": [],
+                           "method": "catalogue loader and exact active-file SHA-256; approval pending"},
+            "reconciliation": {"kind": "github_merge_provenance", "source_ref": source_ref,
+                               "source_commit": source_commit,
+                               "merged_by": merged_by,
+                               "merged_at": merged_at,
+                               "review_decision": None,
+                               "active_catalogue_sha256": digest},
+            "history": [
+                {"action": "source_merged", "at": merged_at,
+                 "by": merged_by, "reference": source_ref,
+                 "commit": source_commit},
+                {"action": "reconciled", "at": reconciled_at,
+                 "catalogue_sha256": digest},
+            ],
+        }
+        _write_json(revision_path, record)
+    return {"revision_id": revision_id, "version": active_version,
+            "catalogue_sha256": digest, "archive": str(archive),
+            "reconciled": True, "approval_required": True}
+
+
+def publishable_revision(catalogue_dir: Path | str) -> dict[str, Any]:
+    target = Path(catalogue_dir) / "plans.json"
+    raw_bytes, raw = _read_raw(target)
+    active = mem.load_plan_catalogue(raw)
+    active_version = str(active.get("catalogue_version") or "")
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    matches = []
+    for revision in list_revisions(catalogue_dir):
+        status = str(revision.get("status") or "")
+        if status not in ("activated", "reconciled"):
+            continue
+        if revision.get("proposed_version") != active_version or revision.get("applied_version") != active_version:
+            continue
+        if revision.get("active_catalogue_sha256") != digest:
+            continue
+        if not (revision.get("validation") or {}).get("ok"):
+            continue
+        approvals = revision.get("approvals") or []
+        if not approvals or not any(item.get("complete") is True for item in approvals):
+            continue
+        decisions = revision.get("decisions") or {}
+        blocking = (revision.get("diff") or {}).get("blocking") or []
+        if any(decisions.get(key) not in ("accept", "reject") for key in blocking):
+            continue
+        history = revision.get("history") or []
+        if status == "activated":
+            if not any(item.get("action") == "activated" and item.get("version") == active_version
+                       for item in history):
+                continue
+        else:
+            provenance = revision.get("reconciliation") or {}
+            change_keys = {str(item.get("key") or "")
+                           for item in (revision.get("diff") or {}).get("changes") or []}
+            if (provenance.get("kind") != "github_merge_provenance"
+                    or not str(provenance.get("source_ref") or "").startswith(
+                        "https://github.com/WolfMark-Ltd/spendsense/pull/")
+                    or not re.fullmatch(r"[0-9a-f]{40}", str(provenance.get("source_commit") or ""))
+                    or provenance.get("active_catalogue_sha256") != digest
+                    or any(decisions.get(key) != "accept" for key in change_keys)
+                    or not any(item.get("action") == "reconciled" for item in history)
+                    or not any(item.get("kind") == "owner_review"
+                               and item.get("complete") is True for item in approvals)):
+                continue
+        matches.append(revision)
+    if len(matches) != 1:
+        raise ValueError(f"active catalogue {active_version or 'unknown'} has {len(matches)} unique approved revision records")
+    return matches[0]
 
 
 def rollback(catalogue_dir: Path | str, version: str, *, by: str, dry_run: bool = False,
@@ -791,6 +977,8 @@ def status(catalogue_dir: Path | str) -> dict[str, Any]:
         "archived": archived,
         "revisions": [{"revision_id": r.get("revision_id"), "status": r.get("status"),
                        "created_at": r.get("created_at"),
+                       "applied_version": r.get("applied_version"),
+                       "active_catalogue_sha256": r.get("active_catalogue_sha256"),
                        "changes": len((r.get("diff") or {}).get("changes") or []),
                        "blocking": len((r.get("diff") or {}).get("blocking") or [])}
                       for r in revisions],

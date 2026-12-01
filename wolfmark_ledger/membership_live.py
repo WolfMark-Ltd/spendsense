@@ -18,6 +18,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock, Thread
 from typing import Any, Mapping, Optional
 from urllib.request import Request, urlopen
 
@@ -35,8 +36,12 @@ FEED_URL = "https://spendsense.wolfmark.co.uk/feed/v1/plans.json"
 FEED_TIMEOUT = 10.0
 FEED_MAX_BYTES = 256 * 1024
 FEED_CACHE_SECONDS = 6 * 3600
+FEED_RETRY_SECONDS = 3600
 FEED_MAX_ITEMS = 200
 CACHE_NAME = "plans-feed-cache.json"
+
+_BACKGROUND_LOCK = Lock()
+_BACKGROUND_REFRESHES: set[str] = set()
 
 
 def cache_path(data_dir: Optional[Path | str] = None) -> Path:
@@ -137,8 +142,75 @@ def load_cache(path: Optional[Path | str] = None) -> dict[str, Any]:
         return {"book": None, "fetched_at": "", "state": "never",
                 "error": f"unreadable: {target.name}"}
     return {"book": book, "fetched_at": str(cached.get("fetched_at") or ""),
+            "checked_at": str(cached.get("checked_at") or ""),
             "state": str(cached.get("state") or "never"),
             "error": str(cached.get("error") or "")}
+
+
+def refresh_is_due(*, data_dir: Optional[Path | str] = None,
+                   settings: Optional[Mapping[str, Any]] = None,
+                   now: Optional[float] = None) -> bool:
+    import time as _time
+
+    enabled = (settings if isinstance(settings, Mapping) else
+               news_mod.load_settings(news_mod.settings_path(data_dir))
+               ).get("live_updates") is True
+    if not enabled:
+        return False
+    moment = now if now is not None else _time.time()
+    cached = load_cache(cache_path(data_dir))
+    if cached.get("error"):
+        stamp = cached.get("checked_at") or cached.get("fetched_at")
+        if stamp:
+            try:
+                if 0 <= moment - datetime.fromisoformat(stamp).timestamp() < FEED_RETRY_SECONDS:
+                    return False
+            except (TypeError, ValueError):
+                pass
+        return True
+    if not cached.get("book") or not cached.get("fetched_at"):
+        return True
+    try:
+        age = moment - datetime.fromisoformat(cached["fetched_at"]).timestamp()
+    except (TypeError, ValueError):
+        age = FEED_CACHE_SECONDS + 1
+    return not (0 <= age < FEED_CACHE_SECONDS)
+
+
+def refresh_pending(data_dir: Optional[Path | str] = None) -> bool:
+    key = str(cache_path(data_dir).resolve())
+    with _BACKGROUND_LOCK:
+        return key in _BACKGROUND_REFRESHES
+
+
+def queue_due_refresh(*, data_dir: Optional[Path | str] = None) -> bool:
+    if not refresh_is_due(data_dir=data_dir):
+        return refresh_pending(data_dir)
+    key = str(cache_path(data_dir).resolve())
+    with _BACKGROUND_LOCK:
+        if key in _BACKGROUND_REFRESHES:
+            return True
+        _BACKGROUND_REFRESHES.add(key)
+    try:
+        thread = Thread(target=_background_refresh, args=(key, data_dir),
+                        name="spend-sense-plans-refresh", daemon=True)
+        thread.start()
+    except Exception:  # noqa: BLE001 - a refresh must never fail the cached read
+        with _BACKGROUND_LOCK:
+            _BACKGROUND_REFRESHES.discard(key)
+        log.warning("spend-sense: plans background refresh could not start")
+        return False
+    return True
+
+
+def _background_refresh(key: str, data_dir: Optional[Path | str]) -> None:
+    try:
+        fetch_central(data_dir=data_dir)
+    except Exception:  # noqa: BLE001 - preserve the local catalogue on every failure
+        log.warning("spend-sense: plans background refresh failed")
+    finally:
+        with _BACKGROUND_LOCK:
+            _BACKGROUND_REFRESHES.discard(key)
 
 
 def fetch_central(*, data_dir: Optional[Path | str] = None,
@@ -165,57 +237,49 @@ def fetch_central(*, data_dir: Optional[Path | str] = None,
                news_mod.load_settings(news_mod.settings_path(data_dir))
                ).get("live_updates") is True
     target = cache_path(data_dir)
-    cached = load_cache(target)
     if not enabled:
+        cached = load_cache(target)
         if isinstance(cached.get("book"), dict) and cached["book"]:
             return {"book": cached["book"], "fetched_at": cached["fetched_at"],
                     "state": "disabled_cached", "error": ""}
         return {"book": None, "fetched_at": "", "state": "disabled", "error": ""}
-    if not force and cached.get("book") and cached.get("fetched_at"):
-        try:
-            age = moment - datetime.fromisoformat(
-                cached["fetched_at"]).timestamp()
-        except (TypeError, ValueError):
-            age = FEED_CACHE_SECONDS + 1
-        if 0 <= age < FEED_CACHE_SECONDS:
-            return {"book": cached["book"], "fetched_at": cached["fetched_at"],
-                    "state": "ok", "error": ""}
-    request = Request(FEED_URL, headers={"Accept": "application/json",
-                                         "User-Agent": "SpendSense-Plans"})
-    fetched_ok = True
-    fetched: dict[str, Any] = {}
-    try:
-        with urlopen(request, timeout=FEED_TIMEOUT) as response:  # noqa: S310 - fixed https host
-            body = response.read(FEED_MAX_BYTES + 1)
-        if len(body) > FEED_MAX_BYTES:
-            raise ValueError("feed exceeds the size cap")
-        book, problems = validate_feed(json.loads(body.decode("utf-8-sig")))
-        if book is None:
-            raise ValueError("; ".join(problems) or "invalid feed")
-        fetched = {"book": book, "problems": problems}
-    except Exception as exc:  # noqa: BLE001 - any fetch failure keeps bundled plans working
-        fetched_ok = False
-        log.warning("spend-sense: plans feed fetch failed: %s", exc)
-        payload = {"version": PLANS_FEED_VERSION,
-                   "fetched_at": cached.get("fetched_at") or "",
-                   "state": "stale" if cached.get("book") else "error",
-                   "error": f"central catalogue unavailable ({type(exc).__name__})",
-                   "book": cached.get("book")}
     with _locked(target):
-        if not fetched_ok:
+        cached = load_cache(target)
+        if not force and not refresh_is_due(data_dir=data_dir, settings=settings, now=moment):
+            return {"book": cached.get("book"), "fetched_at": cached.get("fetched_at") or "",
+                    "state": cached.get("state") or "ok", "error": cached.get("error") or ""}
+        request = Request(FEED_URL, headers={"Accept": "application/json",
+                                             "User-Agent": "SpendSense-Plans"})
+        fetched_ok = True
+        fetched: dict[str, Any] = {}
+        try:
+            with urlopen(request, timeout=FEED_TIMEOUT) as response:  # noqa: S310 - fixed https host
+                body = response.read(FEED_MAX_BYTES + 1)
+            if len(body) > FEED_MAX_BYTES:
+                raise ValueError("feed exceeds the size cap")
+            book, problems = validate_feed(json.loads(body.decode("utf-8-sig")))
+            if book is None:
+                raise ValueError("; ".join(problems) or "invalid feed")
+            fetched = {"book": book, "problems": problems}
+        except Exception as exc:  # noqa: BLE001 - any fetch failure keeps bundled plans working
+            fetched_ok = False
+            log.warning("spend-sense: plans feed fetch failed: %s", exc)
             current = load_cache(target)
-            if (current.get("fetched_at") or "") != (cached.get("fetched_at") or "") \
-                    and current.get("fetched_at"):
-                # Only a success moves fetched_at, so a different stamp
-                # means newer data landed mid-flight: keep it.
-                return {"book": current["book"],
-                        "fetched_at": current["fetched_at"],
-                        "state": current["state"], "error": current["error"]}
-        else:
-            # Re-check against the latest cache under the lock: an
-            # overlapping refresh may have landed newer data after this
-            # fetch read the cache. Newer-wins on proof, fail-open when
-            # either version is uncomparable.
+            current_book = current.get("book")
+            cached_book = cached.get("book")
+            if (isinstance(current_book, dict) and current_book.get("plans")
+                    and (not isinstance(cached_book, dict) or not cached_book.get("plans")
+                         or compare_catalogue_versions(
+                             current_book.get("catalogue_version"),
+                             cached_book.get("catalogue_version")) != -1)):
+                cached = current
+            payload = {"version": PLANS_FEED_VERSION,
+                       "fetched_at": cached.get("fetched_at") or "",
+                       "checked_at": _now_iso(moment),
+                       "state": "stale" if cached.get("book") else "error",
+                       "error": f"central catalogue unavailable ({type(exc).__name__})",
+                       "book": cached.get("book")}
+        if fetched_ok:
             current = load_cache(target)
             current_book = current.get("book")
             if (isinstance(current_book, dict) and current_book.get("plans")
@@ -227,10 +291,12 @@ def fetch_central(*, data_dir: Optional[Path | str] = None,
                 # instead of writing older data. fetched_at stays put.
                 payload = {"version": PLANS_FEED_VERSION,
                            "fetched_at": current.get("fetched_at") or "",
+                           "checked_at": _now_iso(moment),
                            "state": "ok", "error": "", "book": current_book}
             else:
                 payload = {"version": PLANS_FEED_VERSION,
                            "fetched_at": _now_iso(moment),
+                           "checked_at": _now_iso(moment),
                            "state": "ok",
                            "error": "; ".join(fetched["problems"]),
                            "book": fetched["book"]}

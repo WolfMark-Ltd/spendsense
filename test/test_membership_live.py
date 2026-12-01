@@ -10,6 +10,9 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
+from datetime import datetime, timezone
+from threading import Event
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -775,6 +778,87 @@ class StaleLiveHoldbackTests(LiveTestCase):
         served = {p["id"] for fam in payload["families"]
                   for p in fam["plans"]}
         self.assertIn("explicit-plan", served)
+
+
+class BackgroundRefreshTests(LiveTestCase):
+    def cached(self, version):
+        return book_of(feed_doc([plan("live-plan", family="live", amount=99.0)],
+                                catalogue_version=version))
+
+    def test_refresh_is_opt_in_and_respects_success_and_failure_windows(self):
+        self.assertFalse(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": False}, now=NOW))
+        self.assertTrue(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True}, now=NOW))
+
+        five_hours_ago = datetime.fromtimestamp(NOW - 5 * 3600, timezone.utc).isoformat()
+        self.write_cache(self.cached("2026-11-05.1"), fetched_at=five_hours_ago)
+        self.assertFalse(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True}, now=NOW))
+        self.assertTrue(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True},
+            now=NOW + live.FEED_CACHE_SECONDS))
+
+        target = live.cache_path(self.data)
+        target.write_text(json.dumps({"version": live.PLANS_FEED_VERSION,
+                                      "fetched_at": five_hours_ago,
+                                      "checked_at": datetime.fromtimestamp(
+                                          NOW - 30 * 60, timezone.utc).isoformat(),
+                                      "state": "stale", "error": "temporary failure",
+                                      "book": self.cached("2026-11-05.1")}),
+                          encoding="utf-8")
+        self.assertFalse(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True}, now=NOW))
+        self.assertTrue(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True},
+            now=NOW + live.FEED_RETRY_SECONDS))
+
+    def test_queue_returns_while_the_bounded_fetch_runs_in_background(self):
+        self.enable()
+        started, release = Event(), Event()
+
+        def blocked_fetch(**_kwargs):
+            started.set()
+            release.wait(timeout=5)
+
+        try:
+            with mock.patch.object(live, "fetch_central", side_effect=blocked_fetch):
+                before = time.monotonic()
+                self.assertTrue(live.queue_due_refresh(data_dir=self.data))
+                elapsed = time.monotonic() - before
+                self.assertLess(elapsed, 1.0)
+                self.assertTrue(started.wait(timeout=2))
+                self.assertTrue(live.refresh_pending(self.data))
+        finally:
+            release.set()
+        deadline = time.monotonic() + 2
+        while live.refresh_pending(self.data) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(live.refresh_pending(self.data))
+
+    def test_caching_a_feed_never_rewrites_membership_selection_or_override(self):
+        membership_path = self.data / "memberships.json"
+        account = {
+            "id": "opencode-go:default", "family": "opencode-go", "label": "OpenCode Go",
+            "route_slugs": ["opencode-go"], "credential_present": True, "identity": None,
+            "identity_source": "provider_default_slot", "discovered_at": "2026-11-01T00:00:00Z",
+            "plan_id": "opencode-go.go", "plan_hint": "Go", "fee_overrides": [
+                {"id": "owner-price", "amount": 8.5, "currency": "GBP", "period": "month",
+                 "reason": "discount", "effective_from": "2026-01-01T00:00:00Z",
+                 "recorded_at": "2026-11-01T00:00:00Z"}],
+            "manual_exhaustions": [], "advanced": {"model_mapping": {}, "rate_override": {}},
+        }
+        store.save_account(account, membership_path)
+        before = membership_path.read_bytes()
+        with mock.patch.object(live, "urlopen",
+                               return_value=self.fake_response(feed_doc([plan("new-plan")]))):
+            result = live.fetch_central(data_dir=self.data,
+                                        settings={"live_updates": True}, now=NOW)
+        self.assertEqual(result["state"], "ok")
+        self.assertEqual(membership_path.read_bytes(), before)
+        stored = store.accounts_by_id(membership_path)["opencode-go:default"]
+        self.assertEqual(stored["plan_id"], "opencode-go.go")
+        self.assertEqual(stored["fee_overrides"][0]["amount"], 8.5)
 
 
 if __name__ == "__main__":
