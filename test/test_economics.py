@@ -1276,5 +1276,47 @@ class CodesTests(EconomicsCase):
         self.assertEqual(result["ambiguous"]["note_code"], "econ_ambiguous")
 
 
+class EconomicsWindowScanTests(EconomicsCase):
+    """Economics prices the current window once. The comparison window belongs
+    to analytics, which still scans it when a caller asks for deltas."""
+
+    def test_economics_skips_the_comparison_scan_and_keeps_usage(self):
+        from unittest.mock import patch
+
+        from wolfmark_ledger import analytics
+
+        self.write_store([account("a", "test", plan_id="test.plus")])
+        self.create_events([
+            {"event_id": "anchor", "ts": NOW - 200 * 86400, "input_tokens": 10},
+            {"event_id": "current", "ts": NOW - 2 * 86400, "input_tokens": 1_000_000},
+            {"event_id": "previous", "ts": NOW - 40 * 86400, "input_tokens": 1_000_000},
+        ])
+        seen = []
+        real = store.query_calls
+
+        def wrapped(conn, *, since, until):
+            seen.append((since, until))
+            return real(conn, since=since, until=until)
+
+        with patch.object(store, "query_calls", wrapped):
+            result = self.report(days=30, trend_months=0)
+        self.assertEqual(len(seen), 1, seen)
+        self.assertEqual(result["headline"]["usage_usd"], 2.0)
+
+        seen.clear()
+        with patch.object(store, "query_calls", wrapped):
+            full = analytics.build_analytics_report(
+                self.events, state_db_path=self.state, now=NOW, catalogue=self.book,
+                days=30, profiles_path=self.profiles)
+            skipped = analytics.build_analytics_report(
+                self.events, state_db_path=self.state, now=NOW, catalogue=self.book,
+                days=30, profiles_path=self.profiles, include_previous=False)
+        self.assertEqual(len(seen), 3)
+        for key in ("totals", "by_route", "by_model", "pricing_coverage", "window", "recording"):
+            self.assertEqual(skipped[key], full[key])
+        self.assertGreater(full["previous"]["totals"]["calls"], 0)
+        self.assertEqual(skipped["previous"]["totals"]["calls"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

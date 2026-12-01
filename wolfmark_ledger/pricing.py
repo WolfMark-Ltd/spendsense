@@ -837,12 +837,13 @@ def load_catalogue(models_dev_cache: Optional[Path] = None) -> Catalogue:
 
     if _BUNDLED.exists():
         try:
+            bundled = _load_json(_BUNDLED)
             catalogue = _parse_catalogue(
-                _load_json(_BUNDLED),
+                bundled,
                 source="bundled models.dev snapshot",
                 confidence="bundled",
-                as_of=str(json.loads(_BUNDLED.read_text(encoding="utf-8")).get("generated_at") or ""),
-                version=str(json.loads(_BUNDLED.read_text(encoding="utf-8")).get("version") or "bundled"),
+                as_of=str(bundled.get("generated_at") or ""),
+                version=str(bundled.get("version") or "bundled"),
                 official=load_official(),
             )
             if catalogue:
