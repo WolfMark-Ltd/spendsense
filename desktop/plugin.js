@@ -1882,7 +1882,7 @@ function backendPairState(identity, health) {
 /** Shared by the shell banner and Settings: one key, one request, one freshness rule. */
 function backendHealthQuery(identity) {
   return {
-    queryKey: [ID, 'health', identity],
+    queryKey: [ID, 'health', membershipDataIdentity(identity)],
     queryFn: async () => {
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       const result = await rest('/health')
@@ -1893,6 +1893,9 @@ function backendHealthQuery(identity) {
       if (!backendHealthPayload(result)) {
         throw new Error(result?.error || 'Health check failed.')
       }
+      // A new store behind the same connection is not the read we were showing.
+      const dataIdentity = membershipDataIdentity(identity)
+      if (!noteVerifiedStore(dataIdentity, result.store_id)) dropReadsForStoreChange(dataIdentity)
       return result
     },
     retry: false,
@@ -2203,7 +2206,7 @@ function liveProvider(payload, activeModel) {
 
 function catalogQuery(sessionId, model, allowRefresh = $automaticModelOptions.get()) {
   const identity = typeof membershipIdentityNow === 'function' ? membershipIdentityNow() : 'default'
-  const queryKey = [ID, 'model-options', identity, sessionId || 'global', sessionId ? String(model || '') : '']
+  const queryKey = [ID, 'model-options', membershipDataIdentity(identity), sessionId || 'global', sessionId ? String(model || '') : '']
   return {
     queryFn: () => {
       if (allowRefresh) return host.request('model.options', sessionId ? { session_id: sessionId } : {})
@@ -2239,7 +2242,7 @@ function sessionSummaryQuery(identity, sessionId, storedId = null) {
   const storedSid = String(storedId || '')
   const legs = storedSid && storedSid !== runtimeSid ? [storedSid, runtimeSid] : [runtimeSid]
   return {
-    queryKey: [ID, 'session-summary', identity, runtimeSid, storedSid, 'all'],
+    queryKey: [ID, 'session-summary', membershipDataIdentity(identity), runtimeSid, storedSid, 'all'],
     retry: false,
     staleTime: 2500,
     refetchInterval: 5000,
@@ -3049,7 +3052,7 @@ function Chip() {
   const today = todayRead.error ? null : todayRead.data
   const identity = useValue($membershipIdentity)
   const budgetRead = useQuery(budgetQuery(identity))
-  const budgetData = budgetRead.data?.identity === identity && membershipIdentityCurrent(identity) ? budgetRead.data : null
+  const budgetData = membershipDataVisible(budgetRead.data?.identity, identity) ? budgetRead.data : null
   const latestGuard = sessionBudgetStatus(live, budgetData?.budgets)
   const guard = latestGuard && budgetRead.error ? { ...latestGuard, level: 'unavailable' } : latestGuard
   const monthlyIndicator = jsx(BudgetStatusIndicator, { data: budgetData, error: budgetRead.error, t })
@@ -4221,8 +4224,9 @@ const $analytics = atom({})
 const $analyticsFocus = atom(null)
 /** Scope uses synchronous active-route state only; profileRoutes is async inventory I/O. */
 function analyticsScope(profile, gateway, connectionId = host.state.connectionId?.get()) {
-  const epoch = typeof gatewayActivationEpoch === 'function' ? gatewayActivationEpoch() : 0
-  return JSON.stringify([profile || '',gateway || '',connectionId || '',epoch])
+  // Profile, socket and connection isolate Usage. The activation generation
+  // does not: a redial of the same backend keeps filters and cached reports.
+  return JSON.stringify([profile || '', gateway || '', connectionId || ''])
 }
 function analyticsDispatch(scope, action) {
   const all = $analytics.get()
@@ -4242,13 +4246,15 @@ function openUsagePricingCoverage() {
 function analyticsQuery(days, filters, scope) {
   const parameters = new URLSearchParams({days:String(days)})
   for (const key of ['model','provider','surface','task','parent','scope']) if (filters[key]) parameters.set(key,filters[key])
+  const generation = typeof gatewayActivationEpoch === 'function' ? gatewayActivationEpoch() : 0
   return {queryKey:[ID,'analytics',scope,days,...['model','provider','surface','task','parent','scope'].map(k=>filters[k] || '')],
     queryFn:async()=>{
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge (ctx.rest).')
       const currentScope = () => analyticsScope(host.state.profile?.get(), host.state.gateway?.get(), host.state.connectionId?.get())
-      if (currentScope() !== scope) throw new Error('Analytics connection changed.')
+      const accept = () => currentScope() === scope && (typeof gatewayActivationEpoch !== 'function' || gatewayActivationEpoch() === generation)
+      if (!accept()) throw new Error('Analytics connection changed.')
       const result = await rest(`/analytics?${parameters}`)
-      if (currentScope() !== scope) throw new Error('Analytics connection changed.')
+      if (!accept()) throw new Error('Analytics connection changed.')
       if (!result || result.ok === false) throw new Error(result?.error || 'Analytics response is unavailable.')
       return result
     },retry:false,staleTime:30_000,refetchInterval:60_000}
@@ -4921,7 +4927,7 @@ function AnalyticsFilters({data,state,dispatch}) {
 function AnalyticsBaseline({days,scope}) {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
-  const {data,error,isLoading}=useQuery({...backendQuery(days,'hybrid',identity),queryKey:[ID,'historical-baseline',identity,scope,days],refetchInterval:false})
+  const {data,error,isLoading}=useQuery({...backendQuery(days,'hybrid',identity),queryKey:[ID,'historical-baseline',membershipDataIdentity(identity),scope,days],refetchInterval:false})
   if(error)return jsx('p',{className:'wm-warn',children:t('usageBaselineUnavailable', String(error.message || error))})
   if(isLoading&&!data)return jsx('p',{className:'wm-subtle',children:t('usageBaselineLoading')})
   const baseline=data?.baseline
@@ -5173,7 +5179,7 @@ const $billingProfiles = atom({ profiles: [], loading: true, error: '' })
 
 function billingQuery(identity = membershipIdentityNow()) {
   return {
-    queryKey: [ID, 'billing-profiles', identity],
+    queryKey: [ID, 'billing-profiles', membershipDataIdentity(identity)],
     queryFn: async () => {
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
@@ -5210,7 +5216,7 @@ function billingErrorMessage(error, t = needsAttentionEn) {
 
 function billingSummaryQuery(identity = membershipIdentityNow()) {
   return {
-    queryKey: [ID, 'billing-summary', identity],
+    queryKey: [ID, 'billing-summary', membershipDataIdentity(identity)],
     queryFn: async () => {
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
@@ -5248,7 +5254,7 @@ function shouldWaitForAnalytics(state) {
  * parallel behaviour, never a wedge).
  */
 async function awaitOverviewAnalyticsSettled(identity, { signal, timeoutMs = 75_000 } = {}) {
-  const key = [ID, 'overview-analytics', identity]
+  const key = [ID, 'overview-analytics', membershipDataIdentity(identity)]
   const snapshot = () => {
     try {
       return queryClient.getQueryState(key) ?? null
@@ -5290,7 +5296,7 @@ async function awaitOverviewAnalyticsSettled(identity, { signal, timeoutMs = 75_
 
 function economicsQuery(identity = membershipIdentityNow()) {
   return {
-    queryKey: [ID, 'economics-summary', identity],
+    queryKey: [ID, 'economics-summary', membershipDataIdentity(identity)],
     queryFn: async ({ signal } = {}) => {
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
@@ -5307,7 +5313,7 @@ function economicsQuery(identity = membershipIdentityNow()) {
 
 function fxQuery(identity = membershipIdentityNow()) {
   return {
-    queryKey: [ID, 'fx-rates', identity],
+    queryKey: [ID, 'fx-rates', membershipDataIdentity(identity)],
     queryFn: async () => {
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
@@ -5334,7 +5340,7 @@ async function fxWrite(rates, rev, transport = rest) {
  */
 async function invalidateEconomicsFor(identity) {
   try {
-    await queryClient.invalidateQueries({ queryKey: [ID, 'economics-summary', identity] })
+    await queryClient.invalidateQueries({ queryKey: [ID, 'economics-summary', membershipDataIdentity(identity)] })
   } catch {
     /* the cached comparison simply stays until its stale time elapses */
   }
@@ -5342,7 +5348,7 @@ async function invalidateEconomicsFor(identity) {
 
 async function invalidateWeatherFor(identity) {
   try {
-    await queryClient.invalidateQueries({ queryKey: [ID, 'allowance-weather', identity] })
+    await queryClient.invalidateQueries({ queryKey: [ID, 'allowance-weather', membershipDataIdentity(identity)] })
   } catch {
     /* the cached verdicts simply stay until their stale time elapses */
   }
@@ -6014,7 +6020,7 @@ let budgetActivityDirty = false
 const BUDGET_RANK = { disabled: -2, unavailable: -1, normal: 0, info: 1, warning: 2, exceeded: 3 }
 function budgetQuery(identity = membershipIdentityNow()) {
   return {
-    queryKey: [ID, 'budget-status', identity],
+    queryKey: [ID, 'budget-status', membershipDataIdentity(identity)],
     queryFn: async () => {
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('Budget service unavailable.')
@@ -6109,7 +6115,7 @@ async function budgetWrite(path, method, body, rev, identity, transport = rest) 
   if (!membershipIdentityCurrent(identity) || typeof transport !== 'function') throw new Error('Connection changed.')
   const result = await transport(`${path}?if_rev=${encodeURIComponent(rev)}`, { method, ...(body ? { body } : {}) })
   if (!result?.ok) throw new Error(result?.detail || result?.error || 'Budget save failed.')
-  await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', identity] })
+  await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', membershipDataIdentity(identity)] })
   return result
 }
 function budgetError(error, t) {
@@ -6141,7 +6147,7 @@ function BudgetPanel({ manage = false, forecasts = false }) {
   const rawDraft = useValue($budgetDraft)
   const busy = useValue($budgetBusy)
   const notice = useValue($budgetNotice)
-  const current = query.data?.identity === identity && membershipIdentityCurrent(identity) ? query.data : null
+  const current = membershipDataVisible(query.data?.identity, identity) ? query.data : null
   const draft = rawDraft?.origin === identity ? rawDraft : null
   const locked = busy?.origin === identity
   const set = (key, value) => $budgetDraft.set({ ...draft, [key]: value })
@@ -6262,7 +6268,7 @@ function AdvancedBillingRules() {
   const rawDraft = useValue($billingDraft)
   const notice = useValue($billingNotice)
   const draft = rawDraft?.origin === identity ? rawDraft : null
-  const loaded = profilesQuery.data?.identity === identity && membershipIdentityCurrent(identity)
+  const loaded = membershipDataVisible(profilesQuery.data?.identity, identity)
     ? profilesQuery.data.profiles || [] : []
   const advanced = loaded.filter(profile => !['subscription_included', 'subscription_credits', 'free'].includes(profile.kind))
   const legacy = loaded.length - advanced.length
@@ -6575,7 +6581,7 @@ const PRODUCT_CSS = [
 
 function pricingStatusQuery(identity = membershipIdentityNow()) {
   return {
-    queryKey: [ID, 'pricing-status', identity],
+    queryKey: [ID, 'pricing-status', membershipDataIdentity(identity)],
     queryFn: async () => {
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('Pricing status is unavailable.')
@@ -6865,12 +6871,12 @@ function CostsPage() {
   const summary = useQuery(billingSummaryQuery(identity))
   const accounts = useQuery(membershipQuery(false, identity))
   const pricing = useQuery(pricingStatusQuery(identity))
-  const current = accounts.data?.identity === identity && membershipIdentityCurrent(identity)
+  const current = membershipDataVisible(accounts.data?.identity, identity)
     ? accounts.data : null
   const accountsReady = !!current
   const list = current ? membershipAccounts(current) : []
   const fees = membershipSummary(list)
-  const summaryReady = summary.data?.identity === identity && membershipIdentityCurrent(identity)
+  const summaryReady = membershipDataVisible(summary.data?.identity, identity)
   const summaryFailed = !!(summary.error && membershipIdentityCurrent(identity))
   const billing = summaryReady ? summary.data?.billing || {} : {}
   const totals = summaryReady ? summary.data?.totals || {} : {}
@@ -7409,8 +7415,8 @@ function EconomicsPanel({ identity, unknownFees = null }) {
   const t = usePluginI18n(ID)
   const economics = useQuery(economicsQuery(identity))
   const fx = useQuery(fxQuery(identity))
-  const current = economics.data?.identity === identity && membershipIdentityCurrent(identity)
-  const fxCurrent = fx.data?.identity === identity && membershipIdentityCurrent(identity)
+  const current = membershipDataVisible(economics.data?.identity, identity)
+  const fxCurrent = membershipDataVisible(fx.data?.identity, identity)
   const openFx = () => {
     if (typeof document === 'undefined') return
     const disclosure = document.getElementById('wm-cost-fx-details')
@@ -7440,7 +7446,7 @@ function EconomicsPanel({ identity, unknownFees = null }) {
     const draftRev = draft?.origin === captured && 'rev' in draft ? draft.rev : null
     try {
       await fxWrite(rates, draftRev)
-      await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', captured] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', membershipDataIdentity(captured)] })
       if (!membershipIdentityCurrent(captured) || $fxDraft.get()?.origin !== captured) return
       $fxDraft.set(null)
       $fxNotice.set({ tone: 'good', origin: captured, text: t('fxSaved') })
@@ -7453,7 +7459,7 @@ function EconomicsPanel({ identity, unknownFees = null }) {
         // uncertain write, balances may already use the new rates.
         if (/\bfx_write_uncertain\b/i.test(detail)) {
           await Promise.allSettled([fx.refetch?.(), economics.refetch?.(),
-            queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', captured] })])
+            queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', membershipDataIdentity(captured)] })])
         } else if (/409|conflict/i.test(detail)) {
           await fx.refetch?.()
         }
@@ -7634,7 +7640,7 @@ const $membershipClock = atom(Date.now())
 
 function overviewAnalyticsQuery(identity = membershipIdentityNow()) {
   return {
-    queryKey: [ID, 'overview-analytics', identity],
+    queryKey: [ID, 'overview-analytics', membershipDataIdentity(identity)],
     queryFn: async () => {
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('Analytics is unavailable.')
@@ -7687,7 +7693,7 @@ function settledDesktopMonth(ledger, now = new Date()) {
  * comparison. */
 function OverviewEconomics({ economics, identity }) {
   const t = usePluginI18n(ID)
-  const ready = economics?.data?.identity === identity && membershipIdentityCurrent(identity)
+  const ready = membershipDataVisible(economics?.data?.identity, identity)
   const data = ready ? economics.data : null
   const loading = !data && (economics?.isPending || economics?.isLoading)
   const headline = data?.headline || null
@@ -7771,18 +7777,18 @@ function OverviewPage() {
   const weather = useQuery(weatherQuery(identity, false))
   const ledger = useValue($ledger)
   const ledgerPaused = useValue($ledgerReadError)
-  const accountsReady = accounts.data?.identity === identity && membershipIdentityCurrent(identity)
+  const accountsReady = membershipDataVisible(accounts.data?.identity, identity)
   const currentAccounts = accountsReady
     ? membershipAccounts({ accounts: accounts.data.accounts }) : []
   const fees = membershipSummary(currentAccounts)
-  const weatherCurrent = weather.data?.identity === identity && membershipIdentityCurrent(identity)
+  const weatherCurrent = membershipDataVisible(weather.data?.identity, identity)
   const weatherById = new Map(
     ((weatherCurrent ? weather.data.accounts : []) || []).map(entry => [entry.account_id, entry]))
   // Retained verdicts after a failed refresh must not read as current —
   // same identity-guarded pattern as Memberships.
   const weatherStale = weatherById.size > 0 && !!(weather.error && membershipIdentityCurrent(identity))
   const local = settledDesktopMonth(ledger)
-  const analyticsCurrent = analytics.data?.identity === identity && membershipIdentityCurrent(identity)
+  const analyticsCurrent = membershipDataVisible(analytics.data?.identity, identity)
   const result = analyticsCurrent ? analytics.data?.totals || {} : {}
   // Actual-charges card: recorded provider debits when the provider reports
   // them; otherwise the applicable metered expenditure estimate (effective
@@ -8099,7 +8105,7 @@ function SettingsPage() {
   const newsSettings = useQuery(newsSettingsQuery(identity))
   const liveNewsState = useValue($newsLiveState)
   const liveNewsView = liveNewsState?.origin === identity ? liveNewsState : null
-  const liveNewsKnown = newsSettings.data?.identity === identity && membershipIdentityCurrent(identity)
+  const liveNewsKnown = membershipDataVisible(newsSettings.data?.identity, identity)
   const liveNewsOn = liveNewsKnown ? !!newsSettings.data.settings?.live_updates : null
 
   const saveLiveNews = async next => {
@@ -8189,15 +8195,15 @@ function SettingsPage() {
       // raises into the same notice path as a transport failure.
       if (!result?.ok) throw new Error(result?.detail || result?.error || 'The ledger was not erased.')
       $settingsConfirmation.set(null)
-      await queryClient.invalidateQueries({ queryKey: [ID, 'overview-analytics', captured] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'overview-analytics', membershipDataIdentity(captured)] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'analytics'] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'session-summary'] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'billing-summary', captured] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'billing-summary', membershipDataIdentity(captured)] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'digest-report'] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'ledger'] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', captured] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'model-news', captured] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'news-settings', captured] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', membershipDataIdentity(captured)] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'model-news', membershipDataIdentity(captured)] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'news-settings', membershipDataIdentity(captured)] })
       await invalidateEconomicsFor(captured)
       await invalidateWeatherFor(captured)
       $ledgerEraseState.set({ origin: captured, tone: 'good',
@@ -8221,10 +8227,10 @@ function SettingsPage() {
       if (!membershipIdentityCurrent(captured)) return
       if (!result?.ok) throw new Error(result?.detail || result?.error || 'User-entered data was not reset.')
       $settingsConfirmation.set(null)
-      $membershipSnapshot.set({ identity: captured, accounts: [], store: { loaded: true, error: '' }, notes: [] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'membership-accounts', captured] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'billing-profiles', captured] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', captured] })
+      $membershipSnapshot.set({ identity: membershipDataIdentity(captured), accounts: [], store: { loaded: true, error: '' }, notes: [] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'membership-accounts', membershipDataIdentity(captured)] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'billing-profiles', membershipDataIdentity(captured)] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', membershipDataIdentity(captured)] })
       $budgetDraft.set(null)
       $budgetNotice.set(null)
       await invalidateEconomicsFor(captured)
@@ -8266,7 +8272,7 @@ function SettingsPage() {
       const result = await rest('/membership/plans/refresh', { method: 'POST' })
       if (!membershipIdentityCurrent(captured)) return
       if (!result || result.ok === false) throw new Error(result?.error || 'The plan catalogue is unavailable.')
-      queryClient.setQueryData([ID, 'membership-plans', captured], { ...result, identity: captured })
+      queryClient.setQueryData([ID, 'membership-plans', membershipDataIdentity(captured)], { ...result, identity: captured })
       const centralState = result?.central?.state
       const centralAlert = newsCentralAlert(result?.central, t)
       if (centralState === 'ok') $modelRefreshState.set({ origin: captured, tone: 'good', text: t('settingsNotifyCatalogueOk') })
@@ -8280,7 +8286,7 @@ function SettingsPage() {
   }
 
   const pricing = status.data
-  const membershipBook = planCatalogue.data?.identity === identity && membershipIdentityCurrent(identity)
+  const membershipBook = membershipDataVisible(planCatalogue.data?.identity, identity)
     ? planCatalogue.data : null
   const last = health.data
   return jsx(ProductShell, { children:
@@ -8767,7 +8773,7 @@ function AboutPage() {
 /** Backend query for the authoritative ledger. `rest` is ctx.rest (scoped). */
 function backendQuery(days, basis, identity = membershipIdentityNow()) {
   return {
-    queryKey: [ID, 'ledger', identity, days, basis],
+    queryKey: [ID, 'ledger', membershipDataIdentity(identity), days, basis],
     queryFn: async () => {
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') {
@@ -9205,8 +9211,95 @@ const $scopeProfile = host?.state?.profile || atom('default')
  * the captured generation in step even when socket state stays unchanged.
  */
 const $membershipActivation = atom(gatewayActivationEpoch())
+let observedActivation = gatewayActivationEpoch()
+let observedDataIdentity = ''
+/**
+ * A new activation of the same connection and profile refreshes active reads
+ * in the background. It does not remove them: the previous successful payload
+ * stays visible until the new one is accepted. A real connection or profile
+ * change uses a different data identity, so this refresh does not cross it.
+ */
+function syncMembershipActivation() {
+  const epoch = gatewayActivationEpoch()
+  let dataIdentity = ''
+  try { dataIdentity = membershipDataIdentityNow() } catch { dataIdentity = '' }
+  // The first observation has nothing to compare with. A later activation of
+  // that same connection and profile is the reconnect that must refresh
+  // without discarding the cached read.
+  const sameData = Boolean(dataIdentity) &&
+    (!observedDataIdentity || observedDataIdentity === dataIdentity)
+  const epochChanged = epoch !== observedActivation
+  const dataChanged = Boolean(observedDataIdentity) && observedDataIdentity !== dataIdentity
+  observedActivation = epoch
+  observedDataIdentity = dataIdentity
+  $membershipActivation.set(epoch)
+  if (!queryClient?.getQueryCache) return
+  // Coming back to a connection and profile reuses an unfinished read for
+  // that same key. If that read was started by an earlier activation, drop
+  // it and let the screen fetch again. A read for a different connection or
+  // profile is left to finish into its own key.
+  if (dataChanged) {
+    const arrived = dataIdentity
+    const replaceStale = () => { try { refetchStaleUnsettled(arrived) } catch { /* identity already moved */ } }
+    if (typeof setTimeout === 'function') setTimeout(replaceStale, 0)
+    else replaceStale()
+  }
+  if (!epochChanged || !sameData || !queryClient?.invalidateQueries) return
+  // Wait until the pane has rendered the new activation's query functions.
+  // Invalidating in this listener would restart the in-flight read with the
+  // previous activation still closed over it.
+  const refresh = () => {
+    const matches = query => Array.isArray(query.queryKey)
+      && query.queryKey[0] === ID
+      && query.queryKey.includes(dataIdentity)
+    try {
+      cancelUnsettledReads(dataIdentity)
+      queryClient.invalidateQueries({ predicate: matches })?.catch?.(() => {})
+    } catch { /* the activation atom already moved; a missing cache is not fatal */ }
+  }
+  if (typeof setTimeout === 'function') setTimeout(refresh, 0)
+  else refresh()
+}
+
+function cancelUnsettledReads(dataIdentity) {
+  if (!dataIdentity || !queryClient?.getQueryCache) return
+  const matches = query => Array.isArray(query.queryKey)
+    && query.queryKey[0] === ID
+    && query.queryKey.includes(dataIdentity)
+  try {
+    const cache = queryClient.getQueryCache()
+    for (const query of cache?.findAll?.({ predicate: matches }) || []) {
+      if (query.state?.data === undefined) query.cancel?.({ silent: true })
+    }
+  } catch { /* a missing cache must not block the identity change */ }
+}
+
+/** Query key → activation that started the read. Same-key reuse can see it. */
+const readCapture = new Map()
+function noteReadCapture(queryKey, identity) {
+  readCapture.set(JSON.stringify(queryKey), identity)
+  while (readCapture.size > 256) readCapture.delete(readCapture.keys().next().value)
+}
+
+function refetchStaleUnsettled(dataIdentity) {
+  if (!dataIdentity || !queryClient?.getQueryCache || !queryClient?.invalidateQueries) return
+  let current = ''
+  try { current = membershipIdentityNow() } catch { return }
+  const matches = query => {
+    if (!Array.isArray(query.queryKey) || query.queryKey[0] !== ID || !query.queryKey.includes(dataIdentity)) return false
+    if (query.state?.data !== undefined) return false
+    const captured = readCapture.get(JSON.stringify(query.queryKey))
+    return Boolean(captured) && captured !== current
+  }
+  try {
+    const stale = queryClient.getQueryCache().findAll({ predicate: matches })
+    if (!stale.length) return
+    for (const query of stale) query.cancel?.({ silent: true })
+    queryClient.invalidateQueries({ predicate: matches })?.catch?.(() => {})
+  } catch { /* a missing cache must not block the page */ }
+}
 for (const signal of [host?.state?.gateway, $scopeConnection, $scopeProfile]) {
-  if (signal?.listen) signal.listen(() => $membershipActivation.set(gatewayActivationEpoch()))
+  if (signal?.listen) signal.listen(syncMembershipActivation)
 }
 
 /** `${connection}|${profile}` — the scope a membership read belongs to. */
@@ -9232,8 +9325,63 @@ const membershipIdentityNow = () =>
 const membershipIdentityCurrent = identity => identity === membershipIdentityNow()
 
 /**
+ * Data identity is the verified connection and profile. The activation
+ * generation is how a request proves it still belongs to the gateway that
+ * started it; it is not part of the cache key. A redial of the same backend
+ * and profile therefore keeps the last good read reachable, while a late
+ * response from the previous activation is still refused.
+ *
+ * Only a trailing numeric generation is stripped. Anything else stays intact
+ * so a non-numeric suffix cannot be mistaken for an activation.
+ */
+function membershipDataIdentity(identity = membershipIdentityNow()) {
+  const raw = String(identity ?? '')
+  const cut = raw.lastIndexOf('#')
+  if (cut === -1) return raw
+  return /^\d+$/.test(raw.slice(cut + 1)) ? raw.slice(0, cut) : raw
+}
+
+const membershipDataIdentityNow = () => membershipDataIdentity(membershipIdentityNow())
+
+/**
+ * A stored read may be shown when its connection and profile are the ones on
+ * screen now. The activation that fetched it does not have to be current.
+ */
+function membershipDataVisible(payloadIdentity, viewIdentity = membershipIdentityNow()) {
+  if (payloadIdentity == null || payloadIdentity === '') return false
+  const shown = membershipDataIdentity(viewIdentity)
+  return membershipDataIdentity(payloadIdentity) === shown && shown === membershipDataIdentityNow()
+}
+
+/** Last store fingerprint accepted for a data identity. A change drops reads. */
+const verifiedStoreByData = new Map()
+
+function noteVerifiedStore(dataIdentity, storeId) {
+  if (!dataIdentity || typeof storeId !== 'string' || !storeId) return true
+  const previous = verifiedStoreByData.get(dataIdentity)
+  verifiedStoreByData.set(dataIdentity, storeId)
+  return !previous || previous === storeId
+}
+
+function dropReadsForStoreChange(dataIdentity) {
+  const matches = query => Array.isArray(query.queryKey)
+    && query.queryKey[0] === ID
+    && query.queryKey.includes(dataIdentity)
+    && query.queryKey[1] !== 'health'
+  try {
+    // Reset clears the other store's payload and refetches what is on screen.
+    // Health itself is left in place: it is the observation that detected the change.
+    const pending = queryClient.resetQueries?.({ predicate: matches })
+    pending?.catch?.(() => {})
+  } catch { /* a missing client must not block the health result */ }
+  const held = $membershipSnapshot.get()
+  if (held && membershipDataIdentity(held.identity) === dataIdentity) $membershipSnapshot.set(null)
+}
+
+/**
  * Kept for callers that compare a scope plus a generation separately. The pane
  * itself uses `membershipIdentityCurrent`, which folds both into one string.
+ * Read caches use `membershipDataIdentity`; this check is request acceptance.
  */
 const membershipScopeCurrent = (scope, generation) =>
   membershipScopeNow() === scope && gatewayActivationEpoch() === generation
@@ -9455,11 +9603,14 @@ const latestMembershipRead = new Map()
 function membershipQuery(native = false, identity = membershipIdentityNow(),
                          generation = gatewayActivationEpoch(), operation = null) {
   return {
-    // The identity is in the key: a result cached for one gateway, profile or
-    // activation is not reusable by another, so a switch or a re-activation
-    // cannot serve the previous one's answer.
-    queryKey: [ID, 'membership-accounts', identity, native ? 'native' : 'stored', operation],
+    // The connection and profile are in the key. A re-activation of that same
+    // pair reuses the last accepted list; the query function still refuses a
+    // body that belongs to an earlier activation.
+    queryKey: [ID, 'membership-accounts', membershipDataIdentity(identity), native ? 'native' : 'stored', operation],
     queryFn: async () => {
+      noteReadCapture(
+        [ID, 'membership-accounts', membershipDataIdentity(identity), native ? 'native' : 'stored', operation],
+        identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Membership connection changed.')
       const read = ++membershipReadSerial
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
@@ -9471,9 +9622,11 @@ function membershipQuery(native = false, identity = membershipIdentityNow(),
       const accounts = membershipAccounts(result)   // throws on a malformed envelope
       // Only successful reads advance the watermark, and an older response
       // must never move it backwards after a newer request has succeeded.
-      if (read > (latestMembershipRead.get(identity) || 0)) {
+      const dataId = membershipDataIdentity(identity)
+      if (read > (latestMembershipRead.get(dataId) || 0)) {
+        latestMembershipRead.set(dataId, read)
         latestMembershipRead.set(identity, read)
-        if (latestMembershipRead.size > 128) latestMembershipRead.delete(latestMembershipRead.keys().next().value)
+        while (latestMembershipRead.size > 128) latestMembershipRead.delete(latestMembershipRead.keys().next().value)
       }
       // `at` is when this answer arrived: the reading's age only stays true
       // while it is measured from the answer, not from when the server priced it.
@@ -9487,7 +9640,7 @@ function membershipQuery(native = false, identity = membershipIdentityNow(),
 function membershipPlansQuery(identity = membershipIdentityNow(),
                               generation = gatewayActivationEpoch()) {
   return {
-    queryKey: [ID, 'membership-plans', identity],
+    queryKey: [ID, 'membership-plans', membershipDataIdentity(identity)],
     queryFn: async () => {
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       membershipTrace({ method: 'GET', path: '/membership/plans', identity, generation, outcome: 'start' })
@@ -9502,7 +9655,7 @@ function membershipPlansQuery(identity = membershipIdentityNow(),
 
 function weatherQuery(identity = membershipIdentityNow(), native = false) {
   return {
-    queryKey: [ID, 'allowance-weather', identity, native ? 'native' : 'stored'],
+    queryKey: [ID, 'allowance-weather', membershipDataIdentity(identity), native ? 'native' : 'stored'],
     queryFn: async () => {
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
@@ -9519,7 +9672,7 @@ function weatherQuery(identity = membershipIdentityNow(), native = false) {
 
 function digestQuery(identity = membershipIdentityNow(), days = 30, lang = 'en') {
   return {
-    queryKey: [ID, 'digest-report', identity, days, lang],
+    queryKey: [ID, 'digest-report', membershipDataIdentity(identity), days, lang],
     queryFn: async () => {
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
@@ -10919,12 +11072,14 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
     ] }) : null
 
   const expandedState = useValue($membershipExpanded)
-  const expanded = expandedState.origin === identity && expandedState.ids.includes(account.id)
+  const expandedData = membershipDataIdentity(identity)
+  const expanded = membershipDataIdentity(expandedState.origin) === expandedData
+    && expandedState.ids.includes(account.id)
   const bodyId = `wm-card-body-${account.id}`
   const toggleExpanded = () => {
     const current = $membershipExpanded.get()
-    const ids = current.origin === identity ? current.ids : []
-    $membershipExpanded.set({ origin: identity,
+    const ids = membershipDataIdentity(current.origin) === expandedData ? current.ids : []
+    $membershipExpanded.set({ origin: expandedData,
       ids: ids.includes(account.id) ? ids.filter(id => id !== account.id) : [...ids, account.id] })
   }
   const identityLabel = membershipIdentityLabel(account, t)
@@ -11251,9 +11406,8 @@ function membershipReadFailures(accounts) {
 }
 
 function MembershipsPage() {
-  // The identity is reactive: switching gateway or profile, or a re-activation
-  // of the same gateway, re-renders this page with a different value, which
-  // re-keys every membership query and re-stamps every piece of local state.
+  // The identity is reactive. Switching gateway or profile selects another
+  // cache. Re-activating the same pair keeps the list and refreshes it.
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
   const plans = useQuery(membershipPlansQuery(identity))
@@ -11275,15 +11429,17 @@ function MembershipsPage() {
   const draft = rawDraft && rawDraft.origin === identity ? rawDraft : null
   const notice = rawNotice && rawNotice.origin === identity ? rawNotice : null
   const busy = membershipBusyKey(rawBusy, identity)
-  const current = snapshot && snapshot.identity === identity ? snapshot : null
+  const current = snapshot && membershipDataVisible(snapshot.identity, identity) ? snapshot : null
 
-  // A change of identity is a different backend, not a refresh. Only state that
-  // belongs elsewhere is dropped, so the effect can never delete a draft that
-  // was opened in the identity now on screen.
+  // A different connection or profile drops the list. A re-activation of the
+  // same mounted page does not: drafts and in-flight actions stay tied to the
+  // activation that started them, and the accounts already on screen stay.
+  const paneData = useRef(null)
   useEffect(() => {
     if (!membershipIdentityCurrent(identity)) return
+    const dataId = membershipDataIdentity(identity)
     const held = $membershipSnapshot.get()
-    if (held && held.identity !== identity) $membershipSnapshot.set(null)
+    if (held && membershipDataIdentity(held.identity) !== dataId) $membershipSnapshot.set(null)
     const typed = $membershipDraft.get()
     if (typed && typed.origin !== identity) $membershipDraft.set(null)
     const custom = $customPlanDraft.get()
@@ -11296,6 +11452,8 @@ function MembershipsPage() {
     if (working && working.origin !== identity) $membershipBusy.set(null)
     const queued = $membershipTarget.get()
     if (queued && queued.origin !== identity) $membershipTarget.set(null)
+    if (paneData.current === dataId) return
+    paneData.current = dataId
     $membershipNative.set(false)
     $membershipAttentionOnly.set(false)
     $membershipExpanded.set({ origin: null, ids: [] })
@@ -11306,12 +11464,17 @@ function MembershipsPage() {
   }, [identity])
 
   useEffect(() => {
-    if (!accounts.data) return
-    // Stamped with the identity that produced it; never adopted from another.
-    if (accounts.data.identity !== identity || !membershipIdentityCurrent(identity) ||
-        accounts.data.read !== latestMembershipRead.get(identity)) return
-    $membershipSnapshot.set({ identity, accounts: accounts.data.accounts, at: accounts.data.at,
-                              store: accounts.data.store, notes: accounts.data.notes })
+    if (!accounts.data || !membershipIdentityCurrent(identity)) return
+    if (!membershipDataVisible(accounts.data.identity, identity)) return
+    const dataId = membershipDataIdentity(identity)
+    const watermark = Math.max(
+      latestMembershipRead.get(dataId) || 0,
+      latestMembershipRead.get(accounts.data.identity) || 0)
+    if (accounts.data.read !== watermark) return
+    $membershipSnapshot.set({
+      identity: dataId, accounts: accounts.data.accounts, at: accounts.data.at,
+      store: accounts.data.store, notes: accounts.data.notes
+    })
   }, [accounts.data, identity])
 
   // Sorted copy: membershipAccounts returns the live cached array, so sort
@@ -11319,7 +11482,7 @@ function MembershipsPage() {
   // filtered list all derive from here and share the order.
   const list = current ? [...membershipAccounts(current)].sort(compareMembershipAccounts) : []
   const accountsReady = !!current
-  const weatherCurrent = weather.data?.identity === identity && membershipIdentityCurrent(identity)
+  const weatherCurrent = membershipDataVisible(weather.data?.identity, identity)
   const weatherById = new Map(
     ((weatherCurrent ? weather.data.accounts : []) || []).map(entry => [entry.account_id, entry]))
   const weatherError = weather.error && membershipIdentityCurrent(identity) ? weather.error : null
@@ -11348,9 +11511,10 @@ function MembershipsPage() {
     }
     if (attentionOnly && !attentionIds.has(target.accountId)) $membershipAttentionOnly.set(false)
     const held = $membershipExpanded.get()
-    const ids = held.origin === identity ? held.ids : []
+    const expandedData = membershipDataIdentity(identity)
+    const ids = membershipDataIdentity(held.origin) === expandedData ? held.ids : []
     if (!ids.includes(target.accountId)) {
-      $membershipExpanded.set({ origin: identity, ids: [...ids, target.accountId] })
+      $membershipExpanded.set({ origin: expandedData, ids: [...ids, target.accountId] })
     }
     for (const group of ['plan', 'allowances', 'advanced']) membershipGroupClosed.delete(`${target.accountId}:${group}`)
     const nav = { ...target }
@@ -11411,8 +11575,9 @@ function MembershipsPage() {
         const payload = await queryClient.fetchQuery({
           ...membershipQuery($membershipNative.get(), captured, generation, operation), staleTime: 0 })
         if (membershipOperationCurrent(captured, operation)) {
-          if (payload.read === latestMembershipRead.get(captured)) {
-            $membershipSnapshot.set({ identity: captured, accounts: payload.accounts,
+          const dataId = membershipDataIdentity(captured)
+          if (payload.read === (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) {
+            $membershipSnapshot.set({ identity: dataId, accounts: payload.accounts,
                                       at: payload.at, store: payload.store, notes: payload.notes })
           }
           setMembershipNotice(captured, 'good', t('memSaved'), operation, key)
@@ -11437,7 +11602,7 @@ function MembershipsPage() {
   const onAction = (kind, account, value, label) => {
     // Defence in depth: the list is already gated by identity, but a click can
     // land between a switch and the re-render.
-    if (!current || current.identity !== membershipIdentityNow()) return refuse()
+    if (!current || current.identity !== membershipDataIdentityNow()) return refuse()
     if (membershipBusyKey($membershipBusy.get(), identity)) return refuseBusy()
     // Draft-opening kinds never write, so they need no revision; every other
     // kind must prove one. An allowlist (not a writer denylist) so a future
@@ -11561,15 +11726,17 @@ function MembershipsPage() {
       const result = await membershipWrite('POST', '/membership/discover?native=true')
       if (!membershipOperationCurrent(captured, operation)) return
       if (Array.isArray(result?.accounts)) {
-        $membershipSnapshot.set({ identity: captured, accounts: result.accounts, at: Date.now(),
+        $membershipSnapshot.set({ identity: membershipDataIdentity(captured), accounts: result.accounts, at: Date.now(),
                                   store: result.store || null, notes: result.notes || [] })
       }
       const summary = t('memDiscovered', result.discovered ?? 0, result.added?.length ?? 0, result.updated?.length ?? 0)
       $membershipNative.set(true)
       try {
         const payload = await queryClient.fetchQuery({ ...membershipQuery(true, captured, generation, operation), staleTime: 0 })
-        if (!membershipOperationCurrent(captured, operation) || payload.read !== latestMembershipRead.get(captured)) return
-        $membershipSnapshot.set({ identity: captured, accounts: payload.accounts,
+        const dataId = membershipDataIdentity(captured)
+        if (!membershipOperationCurrent(captured, operation) ||
+            payload.read !== (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) return
+        $membershipSnapshot.set({ identity: dataId, accounts: payload.accounts,
                                   at: payload.at, store: payload.store, notes: payload.notes })
         setMembershipNotice(captured, 'good', summary, operation)
       } catch (readError) {
@@ -11600,9 +11767,11 @@ function MembershipsPage() {
       membershipTrace({ method: 'GET', path: '/membership/accounts?native=true',
                         identity: captured, generation, outcome: 'refresh' })
       const payload = await queryClient.fetchQuery({ ...membershipQuery(true, captured, generation, operation), staleTime: 0 })
-      if (!membershipOperationCurrent(captured, operation) || payload.read !== latestMembershipRead.get(captured)) return
+      const dataId = membershipDataIdentity(captured)
+      if (!membershipOperationCurrent(captured, operation) ||
+          payload.read !== (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) return
       $membershipNative.set(true)
-      $membershipSnapshot.set({ identity: captured, accounts: payload.accounts,
+      $membershipSnapshot.set({ identity: dataId, accounts: payload.accounts,
                                 at: payload.at, store: payload.store, notes: payload.notes })
       await invalidateWeatherFor(captured)
       // A refresh that could not read every account is not a clean sweep.
@@ -12107,7 +12276,7 @@ function ReportsPage() {
   }
   const lang = uiLocale(t)
   const report = useQuery(digestQuery(identity, days, lang))
-  const current = report.data?.identity === identity && membershipIdentityCurrent(identity)
+  const current = membershipDataVisible(report.data?.identity, identity)
     ? report.data : null
   // A cached report only answers the period it was generated for: switching
   // period or locale withholds it until the next explicit Generate.
@@ -12165,7 +12334,7 @@ function ReportsPage() {
 
 function newsQuery(identity = membershipIdentityNow()) {
   return {
-    queryKey: [ID, 'model-news', identity],
+    queryKey: [ID, 'model-news', membershipDataIdentity(identity)],
     queryFn: async () => {
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
@@ -12180,7 +12349,7 @@ function newsQuery(identity = membershipIdentityNow()) {
 
 function newsSettingsQuery(identity = membershipIdentityNow()) {
   return {
-    queryKey: [ID, 'news-settings', identity],
+    queryKey: [ID, 'news-settings', membershipDataIdentity(identity)],
     queryFn: async () => {
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
@@ -12204,7 +12373,7 @@ async function newsForceRefresh(identity = membershipIdentityNow()) {
     const result = await rest('/news/refresh', { method: 'POST', body: { force: true } })
     if (!current()) return
     if (!result || result.ok === false) throw new Error(result?.detail || result?.error || 'Model news is unavailable.')
-    queryClient.setQueryData([ID, 'model-news', captured], { ...result, identity: captured })
+    queryClient.setQueryData([ID, 'model-news', membershipDataIdentity(captured)], { ...result, identity: captured })
     $newsRefreshState.set({ origin: captured, status: 'idle' })
   } catch {
     if (current()) $newsRefreshState.set({ origin: captured, status: 'error' })
@@ -12220,9 +12389,9 @@ async function newsSaveSettings(liveUpdates, transport = rest) {
 
 async function invalidateNewsFor(identity) {
   try {
-    await queryClient.invalidateQueries({ queryKey: [ID, 'model-news', identity] })
-    await queryClient.invalidateQueries({ queryKey: [ID, 'news-settings', identity] })
-    await queryClient.invalidateQueries({ queryKey: [ID, 'membership-plans', identity] })
+    await queryClient.invalidateQueries({ queryKey: [ID, 'model-news', membershipDataIdentity(identity)] })
+    await queryClient.invalidateQueries({ queryKey: [ID, 'news-settings', membershipDataIdentity(identity)] })
+    await queryClient.invalidateQueries({ queryKey: [ID, 'membership-plans', membershipDataIdentity(identity)] })
   } catch {
     /* the cached news simply stays until its stale time elapses */
   }
@@ -15335,7 +15504,7 @@ function NewsPage() {
     }
   })
   const query = useQuery(newsQuery(identity))
-  const current = query.data?.identity === identity && membershipIdentityCurrent(identity)
+  const current = membershipDataVisible(query.data?.identity, identity)
     ? query.data : null
   const failed = !!(query.error && membershipIdentityCurrent(identity))
   const localItems = current?.local?.items || []
@@ -19649,7 +19818,7 @@ export default {
   register(ctx) {
     pluginLifetime++
     storage = ctx.storage
-    ctx.setInterval(() => $membershipActivation.set(gatewayActivationEpoch()), 250)
+    ctx.setInterval(syncMembershipActivation, 250)
     ctx.setInterval(() => $membershipClock.set(Date.now()), 30_000)
     osApi = ctx.os || null
     $backendCompatibility.set([])
@@ -19713,7 +19882,7 @@ export default {
     ctx.setInterval(() => {
       if (!budgetActivityDirty) return
       budgetActivityDirty = false
-      queryClient.invalidateQueries?.({ queryKey: [ID, 'budget-status', membershipIdentityNow()] })?.catch?.(() => {})
+      queryClient.invalidateQueries?.({ queryKey: [ID, 'budget-status', membershipDataIdentityNow()] })?.catch?.(() => {})
     }, 2_000)
 
     // --- UI ------------------------------------------------------------
@@ -19752,7 +19921,7 @@ export const __test = {
   // Memberships: page, scope, error classification and diagnostics are exported
   // so the real-React harness can drive them without a live Desktop.
   membershipScopeOf, membershipScopeNow, membershipScopeCurrent,
-  membershipIdentityNow, membershipIdentityCurrent,
+  membershipIdentityNow, membershipIdentityCurrent, membershipDataIdentity, membershipDataVisible,
   membershipErrorKind, membershipErrorText, membershipErrorMessage, membershipAccounts,
   membershipWrite, membershipDiagnostics,
   $membershipScope, $membershipSnapshot, $membershipNotice,

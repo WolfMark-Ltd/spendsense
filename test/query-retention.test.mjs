@@ -34,7 +34,9 @@ plugin.register({
     if (failing.has('all') || failing.has(path.split('?')[0])) {
       return Promise.reject(new Error(TRANSPORT_BOOM))
     }
-    return Promise.resolve().then(() => respond(path))
+    const reply = Promise.resolve().then(() => respond(path))
+    if (hold && path.split('?')[0] === hold.path) return hold.promise.then(() => reply)
+    return reply
   },
   storage: { get: (_k, d) => d, set() {}, delete() {} },
   register() {}, registerMany() {}, onDispose() {}, onEvent: () => () => {},
@@ -53,6 +55,7 @@ const account = (id, extra = {}) => ({
 })
 
 let econUsage = 12.34
+let hold = null
 function respond(path) {
   if (path === '/health') return { ok: true, contract: 4, version: 'test', db_present: true }
   if (path === '/budgets/status') return { ok: true, budgets: [], statuses: [] }
@@ -89,6 +92,7 @@ const boot = async (tab = 'costs', { fail = [] } = {}) => {
   queryClient.clear()
   calls.length = 0
   failing.clear()
+  hold = null
   for (const path of fail) failing.add(path)
   econUsage = 12.34
   container = document.createElement('div')
@@ -212,21 +216,72 @@ test('failed billing refresh retains cached figures with a stale alert', async (
   assert.ok(!text().includes(T.I18N.en.costsSummaryStale), 'stale alert cleared after recovery')
 })
 
-// --- identity change: honest reload, one request per query ----------------
-test('reconnect reloads under the new identity exactly once per query', async () => {
+// --- identity change: keep the last read, refresh once --------------------
+test('same backend reconnect keeps figures during refresh and refires once', async () => {
   setLocale('en')
   await boot('costs')
   assert.ok(text().includes('48.50'), 'billing figures loaded')
   calls.length = 0
+  let release
+  hold = { path: '/billing/summary', promise: new Promise(resolve => { release = resolve }) }
   __bumpActivation()
   await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  assert.ok(text().includes('48.50'), 'loaded figures stay visible while the refresh is in flight')
+  assert.ok(!text().includes('Connection changed'), 'a same-backend refresh is not shown as a failed read')
+  release()
+  hold = null
   await flush()
-  assert.ok(text().includes('48.50'), 'figures return under the new identity')
+  assert.ok(text().includes('48.50'), 'figures remain after the refresh settles')
   const costsPaths = ['/health', '/membership/fx', '/budgets/status', '/billing/summary',
     '/membership/accounts', '/rates', '/economics/summary?days=30&trend_months=6']
   for (const path of costsPaths) {
     const count = calls.filter(call => call === path).length
     assert.equal(count, 1, `${path} refires exactly once (got ${count})`)
+  }
+})
+
+test('a different profile does not keep the previous profile figures', async () => {
+  setLocale('en')
+  const { $testProfile } = lib
+  await boot('costs')
+  assert.ok(text().includes('48.50'), 'billing figures loaded')
+  let release
+  hold = { path: '/billing/summary', promise: new Promise(resolve => { release = resolve }) }
+  await React.act(async () => { $testProfile.set('other-profile') })
+  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  assert.ok(!text().includes('48.50'), 'the other profile does not paint the previous profile figures')
+  release()
+  hold = null
+  await flush()
+})
+
+test('a changed store id drops the cached read', async () => {
+  setLocale('en')
+  await boot('costs')
+  assert.ok(text().includes('48.50'), 'billing figures loaded')
+  let generation = 0
+  const original = respond
+  // The next health observation records the store. A later one that differs
+  // drops the read that belonged to the first store.
+  respond = path => {
+    if (path === '/health') return { ok: true, contract: 4, version: 'test', db_present: true, store_id: generation ? 'b'.repeat(64) : 'a'.repeat(64) }
+    return original(path)
+  }
+  try {
+    await React.act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'health'] })
+    })
+    await flush()
+    assert.ok(text().includes('48.50'), 'the first store observation keeps the loaded figures')
+    generation = 1
+    calls.length = 0
+    await React.act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'health'] })
+    })
+    await flush()
+    assert.ok(calls.some(call => call === '/billing/summary'), 'the new store refetches billing')
+  } finally {
+    respond = original
   }
 })
 

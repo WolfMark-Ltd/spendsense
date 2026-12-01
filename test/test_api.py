@@ -337,6 +337,20 @@ class ApiTests(unittest.TestCase):
         # not a manifest that could drift from it.
         self.assertEqual(build["desktop_sha256"], expected)
         self.assertTrue(build["revision"] is None or len(build["revision"]) == 40)
+        self.assertRegex(body["store_id"], r"^[0-9a-f]{64}$")
+        again = self.client.get("/api/plugins/spend-sense/health").json()
+        self.assertEqual(again["store_id"], body["store_id"])
+
+    def test_health_store_id_changes_with_the_store_paths(self):
+        first = self.client.get("/api/plugins/spend-sense/health").json()["store_id"]
+        other = Path("/tmp/spendsense-other-store")
+        with patch.object(plugin_api, "default_db_path", return_value=other / "state.db"), \
+             patch.object(plugin_api.store, "event_db_path", return_value=other / "events.db"), \
+             patch("wolfmark_ledger.membership_store.store_path", return_value=other / "members.json"):
+            moved = self.client.get("/api/plugins/spend-sense/health").json()
+        self.assertRegex(moved["store_id"], r"^[0-9a-f]{64}$")
+        self.assertNotEqual(moved["store_id"], first)
+        self.assertIn("ok", moved)
 
     def test_real_report_endpoint_uses_a_synthetic_state_database(self):
         from wolfmark_ledger import build_ledger_report as real_report

@@ -198,6 +198,28 @@ def _exists_for_health(path: Path) -> bool:
         return False
 
 
+def _store_fingerprint() -> str | None:
+    """Stable id of the files behind this process, not of their contents.
+
+    A redial of the same backend keeps the same paths, so Desktop can keep
+    showing the last read. Pointing the process at a different state database,
+    call store or membership store changes the id and the cached read is
+    dropped. Erasing a ledger does not move these paths; explicit invalidation
+    still covers that. Never raises.
+    """
+    try:
+        from wolfmark_ledger import membership_store
+
+        parts = (
+            str(Path(default_db_path()).resolve()),
+            str(Path(store.event_db_path()).resolve()),
+            str(Path(membership_store.store_path()).resolve()),
+        )
+        return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+    except Exception:
+        return None
+
+
 @router.get("/health")
 def health() -> dict[str, Any]:
     """Cheap liveness/readiness probe. Never raises.
@@ -220,6 +242,7 @@ def health() -> dict[str, Any]:
         "event_db_present": event_db_present,
         "event_db_status": _event_db_status(event_db),
         "rate_card": catalogue.meta(),
+        "store_id": _store_fingerprint(),
     }
 
 

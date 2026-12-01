@@ -828,7 +828,7 @@ test('gateway local calendar labels do not slice the UTC date under a BST label'
  assert.ok(text(page(data)).includes('2026-07-09 00:00:00+01:00'))
 })
 
-test('analytics scope renders without async inventory and isolates profile, socket, connection and activation epoch', () => {
+test('analytics scope renders without async inventory and isolates profile, socket and connection', () => {
  const host=globalThis.analyticsHost
  globalThis.analyticsRouteCalls=[]
  T.$analytics.set({})
@@ -852,11 +852,15 @@ test('analytics scope renders without async inventory and isolates profile, sock
    assert.doesNotThrow(()=>{tree=page()},'real analytics page renders against the async SDK contract')
    assert.ok(globalThis.analyticsSubscriptions.includes(host.state.connectionId),'page subscribes to same-profile connection switches')
    const surface=nodes(tree,n=>n.type==='select' && n.props['aria-label']==='Surface filter')[0]
-   assert.equal(surface.props.value,'','new scope must not inherit another scope’s filter')
+   const seenScope = scopes.slice(0, index).includes(scope)
+   assert.equal(surface.props.value, seenScope ? 'surface-0' : '',
+     seenScope ? 'the same scope keeps its filter across activation' : 'a new scope must not inherit another scope’s filter')
    analyticsKeys.push(JSON.stringify(globalThis.analyticsQueries[0].queryKey))
    surface.props.onChange({target:{value:`surface-${index}`}})
    const baseline=nodes(tree,n=>n.type==='details' && n.props.className==='wm-baseline')[0]
-   assert.equal(baseline.props.open,false,'baseline visibility is scope-local too')
+   assert.equal(baseline.props.open, seenScope, seenScope
+     ? 'the same scope keeps its baseline disclosure across activation'
+     : 'baseline visibility is scope-local too')
    baseline.props.onToggle({currentTarget:{open:true}})
    globalThis.analyticsQueries=[]
    page()
@@ -868,11 +872,14 @@ test('analytics scope renders without async inventory and isolates profile, sock
    baselineKeys.push(JSON.stringify(baselineQuery.queryKey))
    assert.equal(T.$analytics.get()[scope].filters.surface,`surface-${index}`)
   }
-  assert.equal(new Set(scopes).size,cases.length,'same-profile source swaps change scope via epoch')
-  assert.equal(new Set(analyticsKeys).size,cases.length,'analytics query caches are isolated')
-  assert.equal(new Set(baselineKeys).size,cases.length,'baseline query caches are isolated')
-  assert.equal(Object.keys(T.$analytics.get()).length,cases.length,'state is keyed by the same distinct scopes')
-  assert.equal(T.$analytics.get()[scopes[0]].filters.surface,'surface-0','later route selections leave prior state intact')
+  assert.equal(scopes[4],scopes[0],'a new activation of the same profile, socket and connection keeps the scope')
+  assert.equal(new Set(scopes).size,4,'profile, socket and connection each isolate scope; activation does not')
+  assert.equal(baselineKeys[4],baselineKeys[0],'the activation does not fork the baseline cache')
+  assert.equal(new Set(analyticsKeys.slice(0,4)).size,4,'analytics query caches are isolated by profile, socket and connection')
+  assert.equal(new Set(baselineKeys.slice(0,4)).size,4,'baseline query caches are isolated by profile, socket and connection')
+  assert.equal(Object.keys(T.$analytics.get()).length,4,'state is keyed by those scopes')
+  assert.equal(T.$analytics.get()[scopes[0]].filters.surface,'surface-4','the same scope keeps the latest filter, including across activation')
+  assert.equal(T.$analytics.get()[scopes[1]].filters.surface,'surface-1','another profile keeps its own filter')
   assert.deepEqual(globalThis.analyticsRouteCalls,[],'neither scope calculation nor rendering performs route-inventory I/O')
  } finally {
   host.state.profile.set('default')
@@ -926,8 +933,12 @@ test('analytics rejects stale or reactivated gateway requests', async () => {
  await assert.rejects(pending,/connection changed/i)
  await assert.rejects(T.analyticsQuery(7,{},scope).queryFn(),/connection changed/i)
  h.state.connectionId.set('local')
+ const reactivation = T.analyticsQuery(7,{},scope)
  globalThis.analyticsEpoch = (globalThis.analyticsEpoch ?? 0) + 1
- await assert.rejects(T.analyticsQuery(7,{},scope).queryFn(),/connection changed/i)
+ await assert.rejects(reactivation.queryFn(),/connection changed/i)
+ T.setRest(async () => ({ ok: true, totals: { calls: 1 } }))
+ const fresh = await T.analyticsQuery(7,{},scope).queryFn()
+ assert.equal(fresh.totals.calls, 1, 'a read started after the new activation is accepted')
 })
 
 test('usage queued on a previous activation cannot settle on the new gateway', async () => {

@@ -530,7 +530,7 @@ test('a mid-fetch identity change keeps the tagged result and never shows it els
       'no banner while the current identity reads cleanly')
     const cachedA = queryClient.getQueryCache().findAll({
       predicate: query => query.queryKey?.[1] === 'overview-analytics'
-        && query.queryKey.includes(identityA),
+        && query.queryKey.includes(T.membershipDataIdentity(identityA)),
     })
     assert.equal(cachedA.length, 1, 'one cached read for the first identity')
     assert.equal(cachedA[0].state.data?.identity, identityA,
