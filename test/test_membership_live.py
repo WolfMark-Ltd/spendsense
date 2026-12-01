@@ -813,6 +813,46 @@ class BackgroundRefreshTests(LiveTestCase):
             data_dir=self.data, settings={"live_updates": True},
             now=NOW + live.FEED_RETRY_SECONDS))
 
+    def test_older_successful_feed_check_uses_checked_at_without_replacing_newer_cache(self):
+        fetched_at = datetime.fromtimestamp(NOW - 8 * 3600, timezone.utc).isoformat()
+        checked_at = datetime.fromtimestamp(NOW - 8 * 3600, timezone.utc).isoformat()
+        target = live.cache_path(self.data)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({"version": live.PLANS_FEED_VERSION,
+                                      "fetched_at": fetched_at,
+                                      "checked_at": checked_at,
+                                      "state": "ok", "error": "",
+                                      "book": self.cached("2026-11-06.2")}),
+                          encoding="utf-8")
+        older_feed = feed_doc([plan("older-live-plan", family="live", amount=99.0)],
+                              catalogue_version="2026-11-06.1")
+        with mock.patch.object(live, "urlopen", return_value=self.fake_response(older_feed)):
+            result = live.fetch_central(data_dir=self.data,
+                                        settings={"live_updates": True}, now=NOW,
+                                        force=True)
+        self.assertEqual(result["book"]["catalogue_version"], "2026-11-06.2")
+        self.assertEqual(result["fetched_at"], fetched_at)
+        self.assertFalse(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True}, now=NOW + 5 * 3600))
+        self.assertTrue(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True},
+            now=NOW + live.FEED_CACHE_SECONDS))
+
+    def test_usable_validation_warning_keeps_the_success_refresh_window(self):
+        plans = [plan(f"live-plan-{index}", family="live", amount=99.0)
+                 for index in range(live.FEED_MAX_ITEMS + 1)]
+        with mock.patch.object(live, "urlopen",
+                               return_value=self.fake_response(feed_doc(plans))):
+            result = live.fetch_central(data_dir=self.data,
+                                        settings={"live_updates": True}, now=NOW)
+        self.assertEqual(result["state"], "ok")
+        self.assertIn("truncated", result["error"])
+        self.assertFalse(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True}, now=NOW + 5 * 3600))
+        self.assertTrue(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True},
+            now=NOW + live.FEED_CACHE_SECONDS))
+
     def test_queue_returns_while_the_bounded_fetch_runs_in_background(self):
         self.enable()
         started, release = Event(), Event()

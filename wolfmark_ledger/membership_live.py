@@ -159,8 +159,9 @@ def refresh_is_due(*, data_dir: Optional[Path | str] = None,
         return False
     moment = now if now is not None else _time.time()
     cached = load_cache(cache_path(data_dir))
-    if cached.get("error"):
-        stamp = cached.get("checked_at") or cached.get("fetched_at")
+    failed = cached.get("state") in {"error", "stale"}
+    stamp = cached.get("checked_at") or cached.get("fetched_at")
+    if failed:
         if stamp:
             try:
                 if 0 <= moment - datetime.fromisoformat(stamp).timestamp() < FEED_RETRY_SECONDS:
@@ -171,7 +172,7 @@ def refresh_is_due(*, data_dir: Optional[Path | str] = None,
     if not cached.get("book") or not cached.get("fetched_at"):
         return True
     try:
-        age = moment - datetime.fromisoformat(cached["fetched_at"]).timestamp()
+        age = moment - datetime.fromisoformat(stamp or cached["fetched_at"]).timestamp()
     except (TypeError, ValueError):
         age = FEED_CACHE_SECONDS + 1
     return not (0 <= age < FEED_CACHE_SECONDS)

@@ -62,7 +62,7 @@ VERSION = "0.6.55"
 #: bundle can act on. Bump it in the same commit as any backend change the UI
 #: relies on, and raise
 #: ``REQUIRED_BACKEND_CONTRACT`` in ``desktop/plugin.js`` to match.
-API_CONTRACT = 4
+API_CONTRACT = 5
 
 _REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 

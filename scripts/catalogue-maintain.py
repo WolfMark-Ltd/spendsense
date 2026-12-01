@@ -208,7 +208,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "validate":
         revision = revisions.load_revision(cdir, args.revision_id)
         problems = revisions.validate(revision, active)
-        print("PASS — revision can be activated" if not problems else "FAIL")
+        if not problems:
+            message = ("PASS — reconciliation publication checks passed"
+                       if revision.get("status") == "reconciled"
+                       else "PASS — revision can be activated")
+            print(message)
+        else:
+            print("FAIL")
         for problem in problems:
             print(" -", problem)
         return 0 if not problems else 1

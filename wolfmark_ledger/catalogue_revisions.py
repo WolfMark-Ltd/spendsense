@@ -806,12 +806,22 @@ def reconcile(catalogue_dir: Path | str, revision_id: str, *, base_version: str,
     seen = set()
     for change in changes:
         item = dict(change)
-        key = str(item.get("key") or "")
+        raw_key = item.get("key")
+        if not isinstance(raw_key, str) or not raw_key.strip():
+            raise ValueError("reconciliation change keys must be non-empty strings")
+        key = raw_key.strip()
+        item["key"] = key
         evidence = item.get("evidence") or {}
         if not key or key in seen:
             raise ValueError("reconciliation change keys must be present and unique")
-        if not item.get("plan_id") or item.get("materiality") not in ("material", "ambiguous", "review", "cosmetic"):
-            raise ValueError(f"{key}: plan id or materiality is invalid")
+        required_review_fields = ("family", "plan_id", "action", "summary")
+        if any(not isinstance(item.get(field), str) or not item[field].strip()
+               for field in required_review_fields):
+            raise ValueError(f"{key}: family, plan id, action and summary are required for review")
+        if item.get("materiality") not in ("material", "ambiguous", "review", "cosmetic"):
+            raise ValueError(f"{key}: materiality is invalid")
+        if not isinstance(evidence, Mapping):
+            raise ValueError(f"{key}: source evidence must be an object")
         if not evidence.get("source_id") or not str(evidence.get("url") or "").startswith("https://"):
             raise ValueError(f"{key}: source id and HTTPS evidence URL are required")
         seen.add(key)
@@ -898,7 +908,12 @@ def publishable_revision(catalogue_dir: Path | str) -> dict[str, Any]:
         if not (revision.get("validation") or {}).get("ok"):
             continue
         approvals = revision.get("approvals") or []
-        if not approvals or not any(item.get("complete") is True for item in approvals):
+        named_complete = [item for item in approvals
+                          if isinstance(item, Mapping)
+                          and item.get("complete") is True
+                          and isinstance(item.get("by"), str)
+                          and item["by"].strip()]
+        if not named_complete:
             continue
         decisions = revision.get("decisions") or {}
         blocking = (revision.get("diff") or {}).get("blocking") or []
@@ -921,7 +936,9 @@ def publishable_revision(catalogue_dir: Path | str) -> dict[str, Any]:
                     or any(decisions.get(key) != "accept" for key in change_keys)
                     or not any(item.get("action") == "reconciled" for item in history)
                     or not any(item.get("kind") == "owner_review"
-                               and item.get("complete") is True for item in approvals)):
+                               and item.get("complete") is True
+                               and isinstance(item.get("by"), str)
+                               and item["by"].strip() for item in named_complete)):
                 continue
         matches.append(revision)
     if len(matches) != 1:
