@@ -1881,9 +1881,11 @@ function backendPairState(identity, health) {
 
 /** Shared by the shell banner and Settings: one key, one request, one freshness rule. */
 function backendHealthQuery(identity) {
+  const queryKey = [ID, 'health', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'health', membershipDataIdentity(identity)],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       const result = await rest('/health')
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
@@ -2241,12 +2243,14 @@ function sessionSummaryQuery(identity, sessionId, storedId = null) {
   const runtimeSid = String(sessionId || '')
   const storedSid = String(storedId || '')
   const legs = storedSid && storedSid !== runtimeSid ? [storedSid, runtimeSid] : [runtimeSid]
+  const queryKey = [ID, 'session-summary', membershipDataIdentity(identity), runtimeSid, storedSid, 'all']
   return {
-    queryKey: [ID, 'session-summary', membershipDataIdentity(identity), runtimeSid, storedSid, 'all'],
+    queryKey,
     retry: false,
     staleTime: 2500,
     refetchInterval: 5000,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!runtimeSid || typeof rest !== 'function') throw new Error('Session summary unavailable.')
       let first = null
       let matched = null
@@ -4247,8 +4251,10 @@ function analyticsQuery(days, filters, scope) {
   const parameters = new URLSearchParams({days:String(days)})
   for (const key of ['model','provider','surface','task','parent','scope']) if (filters[key]) parameters.set(key,filters[key])
   const generation = typeof gatewayActivationEpoch === 'function' ? gatewayActivationEpoch() : 0
-  return {queryKey:[ID,'analytics',scope,days,...['model','provider','surface','task','parent','scope'].map(k=>filters[k] || '')],
+  const queryKey = [ID,'analytics',scope,days,...['model','provider','surface','task','parent','scope'].map(k=>filters[k] || '')]
+  return {queryKey,
     queryFn:async()=>{
+      noteReadCapture(queryKey, membershipIdentityNow())
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge (ctx.rest).')
       const currentScope = () => analyticsScope(host.state.profile?.get(), host.state.gateway?.get(), host.state.connectionId?.get())
       const accept = () => currentScope() === scope && (typeof gatewayActivationEpoch !== 'function' || gatewayActivationEpoch() === generation)
@@ -5178,9 +5184,11 @@ const $billingNotice = atom(null)
 const $billingProfiles = atom({ profiles: [], loading: true, error: '' })
 
 function billingQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'billing-profiles', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'billing-profiles', membershipDataIdentity(identity)],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       const result = await rest('/billing/profiles')
@@ -5215,9 +5223,11 @@ function billingErrorMessage(error, t = needsAttentionEn) {
 }
 
 function billingSummaryQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'billing-summary', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'billing-summary', membershipDataIdentity(identity)],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       const result = await rest('/billing/summary')
@@ -5295,9 +5305,11 @@ async function awaitOverviewAnalyticsSettled(identity, { signal, timeoutMs = 75_
 }
 
 function economicsQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'economics-summary', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'economics-summary', membershipDataIdentity(identity)],
+    queryKey,
     queryFn: async ({ signal } = {}) => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       await awaitOverviewAnalyticsSettled(identity, { signal })
@@ -5312,9 +5324,11 @@ function economicsQuery(identity = membershipIdentityNow()) {
 }
 
 function fxQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'fx-rates', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'fx-rates', membershipDataIdentity(identity)],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       const result = await rest('/membership/fx')
@@ -6019,9 +6033,11 @@ const $budgetBusy = atom(null)
 let budgetActivityDirty = false
 const BUDGET_RANK = { disabled: -2, unavailable: -1, normal: 0, info: 1, warning: 2, exceeded: 3 }
 function budgetQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'budget-status', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'budget-status', membershipDataIdentity(identity)],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('Budget service unavailable.')
       const result = await rest('/budgets/status')
@@ -6580,9 +6596,11 @@ const PRODUCT_CSS = [
 ].join('') + BUDGET_CSS;
 
 function pricingStatusQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'pricing-status', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'pricing-status', membershipDataIdentity(identity)],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('Pricing status is unavailable.')
       const result = await rest('/rates')
@@ -7639,9 +7657,11 @@ const $ledgerEraseState = atom(null)
 const $membershipClock = atom(Date.now())
 
 function overviewAnalyticsQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'overview-analytics', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'overview-analytics', membershipDataIdentity(identity)],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('Analytics is unavailable.')
       const result = await rest('/analytics?days=30')
@@ -8772,9 +8792,11 @@ function AboutPage() {
 
 /** Backend query for the authoritative ledger. `rest` is ctx.rest (scoped). */
 function backendQuery(days, basis, identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'ledger', membershipDataIdentity(identity), days, basis]
   return {
-    queryKey: [ID, 'ledger', membershipDataIdentity(identity), days, basis],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') {
         throw new Error('This desktop build has no plugin backend bridge (ctx.rest).')
@@ -9249,9 +9271,7 @@ function syncMembershipActivation() {
   // Invalidating in this listener would restart the in-flight read with the
   // previous activation still closed over it.
   const refresh = () => {
-    const matches = query => Array.isArray(query.queryKey)
-      && query.queryKey[0] === ID
-      && query.queryKey.includes(dataIdentity)
+    const matches = query => queryServesData(query, dataIdentity)
     try {
       cancelUnsettledReads(dataIdentity)
       queryClient.invalidateQueries({ predicate: matches })?.catch?.(() => {})
@@ -9261,14 +9281,27 @@ function syncMembershipActivation() {
   else refresh()
 }
 
+function analyticsScopeMatchesData(scope, dataIdentity) {
+  if (typeof scope !== 'string' || !dataIdentity) return false
+  let parts
+  try { parts = JSON.parse(scope) } catch { return false }
+  if (!Array.isArray(parts)) return false
+  const profile = parts[0] || 'default'
+  const connectionId = parts[2] || 'local'
+  return `${connectionId}|${profile}` === dataIdentity
+}
+
+function queryServesData(query, dataIdentity) {
+  if (!Array.isArray(query?.queryKey) || query.queryKey[0] !== ID || !dataIdentity) return false
+  if (query.queryKey.includes(dataIdentity)) return true
+  return query.queryKey[1] === 'analytics' && analyticsScopeMatchesData(query.queryKey[2], dataIdentity)
+}
+
 function cancelUnsettledReads(dataIdentity) {
   if (!dataIdentity || !queryClient?.getQueryCache) return
-  const matches = query => Array.isArray(query.queryKey)
-    && query.queryKey[0] === ID
-    && query.queryKey.includes(dataIdentity)
   try {
     const cache = queryClient.getQueryCache()
-    for (const query of cache?.findAll?.({ predicate: matches }) || []) {
+    for (const query of cache?.findAll?.({ predicate: query => queryServesData(query, dataIdentity) }) || []) {
       if (query.state?.data === undefined) query.cancel?.({ silent: true })
     }
   } catch { /* a missing cache must not block the identity change */ }
@@ -9286,8 +9319,7 @@ function refetchStaleUnsettled(dataIdentity) {
   let current = ''
   try { current = membershipIdentityNow() } catch { return }
   const matches = query => {
-    if (!Array.isArray(query.queryKey) || query.queryKey[0] !== ID || !query.queryKey.includes(dataIdentity)) return false
-    if (query.state?.data !== undefined) return false
+    if (!queryServesData(query, dataIdentity) || query.state?.data !== undefined) return false
     const captured = readCapture.get(JSON.stringify(query.queryKey))
     return Boolean(captured) && captured !== current
   }
@@ -9364,10 +9396,7 @@ function noteVerifiedStore(dataIdentity, storeId) {
 }
 
 function dropReadsForStoreChange(dataIdentity) {
-  const matches = query => Array.isArray(query.queryKey)
-    && query.queryKey[0] === ID
-    && query.queryKey.includes(dataIdentity)
-    && query.queryKey[1] !== 'health'
+  const matches = query => queryServesData(query, dataIdentity) && query.queryKey[1] !== 'health'
   try {
     // Reset clears the other store's payload and refetches what is on screen.
     // Health itself is left in place: it is the observation that detected the change.
@@ -9639,9 +9668,11 @@ function membershipQuery(native = false, identity = membershipIdentityNow(),
 
 function membershipPlansQuery(identity = membershipIdentityNow(),
                               generation = gatewayActivationEpoch()) {
+  const queryKey = [ID, 'membership-plans', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'membership-plans', membershipDataIdentity(identity)],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       membershipTrace({ method: 'GET', path: '/membership/plans', identity, generation, outcome: 'start' })
       const result = await rest('/membership/plans')
@@ -9654,9 +9685,11 @@ function membershipPlansQuery(identity = membershipIdentityNow(),
 }
 
 function weatherQuery(identity = membershipIdentityNow(), native = false) {
+  const queryKey = [ID, 'allowance-weather', membershipDataIdentity(identity), native ? 'native' : 'stored']
   return {
-    queryKey: [ID, 'allowance-weather', membershipDataIdentity(identity), native ? 'native' : 'stored'],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       const result = await rest(`/allowance/weather${native ? '?native=true' : ''}`)
@@ -9671,9 +9704,11 @@ function weatherQuery(identity = membershipIdentityNow(), native = false) {
 }
 
 function digestQuery(identity = membershipIdentityNow(), days = 30, lang = 'en') {
+  const queryKey = [ID, 'digest-report', membershipDataIdentity(identity), days, lang]
   return {
-    queryKey: [ID, 'digest-report', membershipDataIdentity(identity), days, lang],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       const result = await rest(`/reports/digest?days=${days}&lang=${lang}`)
@@ -12333,9 +12368,11 @@ function ReportsPage() {
 /* ------------------------------------------------------------- model news */
 
 function newsQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'model-news', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'model-news', membershipDataIdentity(identity)],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       const result = await rest('/news/refresh', { method: 'POST' })
@@ -12348,9 +12385,11 @@ function newsQuery(identity = membershipIdentityNow()) {
 }
 
 function newsSettingsQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'news-settings', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'news-settings', membershipDataIdentity(identity)],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       const result = await rest('/news')

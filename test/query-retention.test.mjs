@@ -15,9 +15,9 @@ import { test } from 'node:test'
 import { flat, loadPageHarness, translatorFor } from './render-harness.mjs'
 
 const lib = await loadPageHarness({
-  extraExports: `export { host, $testConnectionId, $testProfile, $testGateway, __bumpActivation, gatewayActivationEpoch } from '@hermes/plugin-sdk'`,
+  extraExports: `export { host, $testConnectionId, $testProfile, $testGateway, __bumpActivation, __bumpActivationQuiet, gatewayActivationEpoch } from '@hermes/plugin-sdk'`,
 })
-const { plugin, T, React, ReactDOMClient, QueryClientProvider, queryClient, i18nBackend, __bumpActivation } = lib
+const { plugin, T, React, ReactDOMClient, QueryClientProvider, queryClient, i18nBackend, __bumpActivation, __bumpActivationQuiet, $testConnectionId, $testProfile, $testGateway } = lib
 
 const setLocale = locale => {
   i18nBackend.t = translatorFor(T.I18N, locale)
@@ -84,7 +84,7 @@ const flush = async (times = 12) => {
 }
 let root = null
 let container = null
-const boot = async (tab = 'costs', { fail = [] } = {}) => {
+const boot = async (tab = 'costs', { fail = [], pending = null } = {}) => {
   if (root) {
     await React.act(async () => { root.unmount() })
     container.remove()
@@ -92,7 +92,7 @@ const boot = async (tab = 'costs', { fail = [] } = {}) => {
   queryClient.clear()
   calls.length = 0
   failing.clear()
-  hold = null
+  hold = pending
   for (const path of fail) failing.add(path)
   econUsage = 12.34
   container = document.createElement('div')
@@ -240,6 +240,29 @@ test('same backend reconnect keeps figures during refresh and refires once', asy
   }
 })
 
+test('a pending billing read restarts when the same profile returns', async () => {
+  setLocale('en')
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  try {
+    await boot('costs', { pending: { path: '/billing/summary', promise: pending } })
+    assert.ok(!text().includes('48.50'), 'the first billing read has not landed')
+    await React.act(async () => { __bumpActivationQuiet(); $testProfile.set('other-profile') })
+    await flush(2)
+    hold = null
+    const started = calls.filter(call => call === '/billing/summary').length
+    await React.act(async () => { __bumpActivationQuiet(); $testProfile.set('default') })
+    await flush()
+    assert.ok(text().includes('48.50'), 'the returned profile loads its billing figures')
+    assert.ok(!text().includes('Connection changed'), 'the abandoned read is not the page failure')
+    assert.ok(calls.filter(call => call === '/billing/summary').length > started, 'the return starts a new billing read')
+  } finally {
+    release()
+    $testProfile.set('default')
+    hold = null
+  }
+})
+
 test('a different profile does not keep the previous profile figures', async () => {
   setLocale('en')
   const { $testProfile } = lib
@@ -252,6 +275,7 @@ test('a different profile does not keep the previous profile figures', async () 
   assert.ok(!text().includes('48.50'), 'the other profile does not paint the previous profile figures')
   release()
   hold = null
+  $testProfile.set('default')
   await flush()
 })
 
@@ -273,6 +297,8 @@ test('a changed store id drops the cached read', async () => {
     })
     await flush()
     assert.ok(text().includes('48.50'), 'the first store observation keeps the loaded figures')
+    const usageKey = ['spend-sense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
+    queryClient.setQueryData(usageKey, { ok: true, totals: { calls: 4 } })
     generation = 1
     calls.length = 0
     await React.act(async () => {
@@ -280,6 +306,7 @@ test('a changed store id drops the cached read', async () => {
     })
     await flush()
     assert.ok(calls.some(call => call === '/billing/summary'), 'the new store refetches billing')
+    assert.equal(queryClient.getQueryState(usageKey)?.data, undefined, 'the new store drops the usage report')
   } finally {
     respond = original
   }
