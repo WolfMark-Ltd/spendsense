@@ -26,6 +26,7 @@ jobs:
           cache-dependency-path: test/harness/package-lock.json
       - run: python scripts/managed-tests.py python
       - run: npm ci --prefix test/harness
+      - run: npm audit --prefix test/harness --audit-level=high
       - run: node --check desktop/plugin.js
       - run: bash scripts/node-tests.sh browserless
   chromium:
