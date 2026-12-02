@@ -248,6 +248,12 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
     # An explicit, accepted verification status (above all a retirement) is a
     # lifecycle decision. Price corroboration must not overwrite it.
     explicit_verification: dict[str, dict[str, Any]] = {}
+    # A retirement note describes the retirement. If the retirement is not
+    # accepted, the note must not be installed over the existing wording.
+    retirement_keys = {str(item.get("plan_id")): str(item.get("key"))
+                       for item in report.get("changes") or []
+                       if item.get("action") == "verification_changed"
+                       and (item.get("after") or {}).get("status") == "retired"}
     changes_by_plan: dict[str, list[dict[str, Any]]] = {}
     for item in report.get("changes") or []:
         changes_by_plan.setdefault(str(item.get("plan_id")), []).append(item)
@@ -303,8 +309,13 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
                     "notes": "New plan observed by the catalogue check.",
                 }
         elif action == "verification_refreshed" and pid in plans:
-            plans[pid]["verification"] = {**(plans[pid].get("verification") or {}),
-                                          **(change.get("after") or {})}
+            # A refresh advances only the date it was checked. Copying the whole
+            # block could restore a stale status over an accepted promotion.
+            after = change.get("after") or {}
+            verification = dict(plans[pid].get("verification") or {})
+            if "checked_at" in after:
+                verification["checked_at"] = after["checked_at"]
+            plans[pid]["verification"] = verification
         elif action.endswith("_changed") and pid in plans and action not in ("price_changed", "currency_changed", "period_changed"):
             row = plans[pid]
             field = action[:-len("_changed")]
@@ -324,6 +335,11 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
                                        **(change.get("after") or {})}
                 explicit_verification[pid] = dict(change.get("after") or {})
             elif field == "verification_note":
+                retirement_key = retirement_keys.get(pid)
+                if retirement_key and retirement_key not in accepted:
+                    # The note says the plan is retired; without that decision
+                    # the existing status and description must stay together.
+                    continue
                 row["verification"] = {**row.get("verification", {}), "notes": change.get("after")}
             elif field in ("access", "model_restrictions"):
                 row[field] = change.get("after")
@@ -476,6 +492,7 @@ def correction_report(catalogue: Mapping[str, Any], corrections: list[dict[str, 
     """Diff authored corrections against the approved catalogue."""
     plans = {p["id"]: p for p in catalogue.get("plans") or []}
     changes = []
+    authored_additions: set[str] = set()
     for correction in corrections:
         why = str(correction.get("why") or "").strip()
         evidence = dict(correction.get("evidence") or {})
@@ -491,6 +508,9 @@ def correction_report(catalogue: Mapping[str, Any], corrections: list[dict[str, 
                 raise ValueError("add_plan needs a plan id")
             if plan_id in plans:
                 raise ValueError(f"add_plan targets existing plan {plan_id!r}")
+            if plan_id in authored_additions:
+                raise ValueError(f"add_plan proposes {plan_id!r} more than once")
+            authored_additions.add(plan_id)
             for required in ("provider_family", "name", "price"):
                 if not added.get(required):
                     raise ValueError(f"{plan_id}: add_plan needs {required}")
@@ -525,6 +545,8 @@ def correction_report(catalogue: Mapping[str, Any], corrections: list[dict[str, 
             after = {"status": value,
                      "checked_at": correction.get("checked_at",
                                                   (plan.get("verification") or {}).get("checked_at"))}
+        elif field == "windows":
+            after = _normalise_windows(value)
         else:
             after = value
         if before == after:
@@ -556,6 +578,18 @@ def correction_report(catalogue: Mapping[str, Any], corrections: list[dict[str, 
             "requires_owner": bool(blocking)}
 
 
+def _normalise_windows(windows: Any) -> list[dict[str, Any]]:
+    """Structural window shape, in the loader's id order.
+
+    The loader sorts windows by id and derives scope_explicit. Comparing or
+    storing the authored order would re-report the same windows as a change on
+    every re-stage.
+    """
+    cleaned = [{k: v for k, v in window.items() if k != "scope_explicit"}
+               for window in (windows or []) if isinstance(window, Mapping)]
+    return sorted(cleaned, key=lambda window: str(window.get("id") or ""))
+
+
 def _field_value(plan: Mapping[str, Any], field: str) -> Any:
     if field == "kind":
         return plan.get("kind")
@@ -578,8 +612,7 @@ def _field_value(plan: Mapping[str, Any], field: str) -> Any:
     if field == "windows":
         # The loader derives ``scope_explicit`` from ``scope``; compare and store
         # the authored shape rather than the derived one.
-        return [{k: v for k, v in window.items() if k != "scope_explicit"}
-                for window in (plan.get("entitlements") or {}).get("windows") or []]
+        return _normalise_windows((plan.get("entitlements") or {}).get("windows"))
     return plan.get(field)
 
 
@@ -599,7 +632,7 @@ def _normalise_requires(catalogue_dir: Path | str, requires: Optional[Iterable[s
     for entry in requires or []:
         revision = str(entry or "").strip()
         if not revision:
-            continue
+            raise ValueError("required revision id is blank")
         if not _REVISION_ID_RE.fullmatch(revision):
             raise ValueError(f"required revision id is invalid: {revision!r}")
         if revision_id and revision == revision_id:
@@ -890,6 +923,70 @@ def _load_active(catalogue_dir: Path | str) -> dict[str, Any]:
     return mem.load_plan_catalogue(Path(catalogue_dir) / "plans.json")
 
 
+def _has_named_approval(revision: Mapping[str, Any]) -> bool:
+    return any(isinstance(item, Mapping)
+               and item.get("complete") is True
+               and isinstance(item.get("by"), str)
+               and item["by"].strip()
+               for item in revision.get("approvals") or [])
+
+
+def activation_problems(revision: Mapping[str, Any], catalogue: Mapping[str, Any],
+                        catalogue_dir: Path | str, *,
+                        raw_bytes: Optional[bytes] = None,
+                        decisions: Mapping[str, str] | None = None) -> list[str]:
+    """Every prerequisite for activation, in one place.
+
+    ``validate`` proves the revision's content; this adds the financial gates:
+    approved status, a complete named approval, approved ancestry and
+    hash-bound dependencies. ``activate`` and the CLI ``validate`` both call
+    this, so the command cannot report PASS for something activation refuses.
+    """
+    problems = validate(revision, catalogue, decisions, catalogue_dir=catalogue_dir)
+    status = str(revision.get("status") or "")
+    if status != "approved":
+        problems.append(f"revision is {status or 'unknown'}, not approved")
+    if not _has_named_approval(revision):
+        problems.append("no complete named approval is recorded")
+    if raw_bytes is None:
+        raw_bytes = (Path(catalogue_dir) / "plans.json").read_bytes()
+    evidence = ancestry_evidence(catalogue_dir, raw_bytes=raw_bytes)
+    if evidence["state"] != "approved":
+        problems.append(
+            f"catalogue ancestry is not explicitly approved ({evidence['state']}): "
+            f"{evidence['catalogue_version'] or 'unknown'} SHA-256 "
+            f"{evidence['catalogue_sha256'][:12]}… needs exactly one hash-bound approved record")
+    digest = evidence["catalogue_sha256"]
+    base = str(revision.get("base_version") or "")
+    for entry in revision.get("requires") or []:
+        try:
+            required_id = _normalise_requires(catalogue_dir, [entry],
+                                              revision_id=str(revision.get("revision_id") or ""))[0]
+        except (ValueError, OSError) as exc:
+            problems.append(f"dependency: {exc}")
+            continue
+        try:
+            dependency = load_revision(catalogue_dir, required_id)
+        except KeyError:
+            problems.append(f"required revision {required_id} is missing")
+            continue
+        dep_status = str(dependency.get("status") or "")
+        if dep_status != "activated":
+            problems.append(f"required revision {required_id} is {dep_status!r}; activate it first")
+            continue
+        landed = str(dependency.get("applied_version") or "")
+        if landed != base:
+            problems.append(
+                f"required revision {required_id} landed at {landed or 'unknown'}, not {base}; "
+                f"re-stage this revision against {landed}")
+        if dependency.get("active_catalogue_sha256") != digest:
+            problems.append(
+                f"required revision {required_id} did not produce the active catalogue bytes")
+        if not _has_named_approval(dependency):
+            problems.append(f"required revision {required_id} has no complete named approval")
+    return problems
+
+
 def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
              dry_run: bool = False) -> dict[str, Any]:
     """Promote a revision to the active catalogue.
@@ -915,34 +1012,9 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
             raise ValueError(
                 f"revision base {base or 'unknown'} does not match the active catalogue "
                 f"{current or 'unknown'}; re-stage against the current version")
-        problems = validate(revision, active, catalogue_dir=catalogue_dir)
+        problems = activation_problems(revision, active, catalogue_dir, raw_bytes=raw_bytes)
         if problems:
             raise ValueError("revision cannot be activated: " + "; ".join(problems[:6]))
-        # Ancestry is a financial precondition, not a comment: the catalogue
-        # this revision builds on must itself have exactly one explicit,
-        # hash-bound approval. Approving this revision does not approve its base.
-        evidence = ancestry_evidence(catalogue_dir, raw_bytes=raw_bytes)
-        if evidence["state"] != "approved":
-            raise ValueError(
-                f"catalogue ancestry is not explicitly approved ({evidence['state']}): "
-                f"{current or 'unknown'} SHA-256 {evidence['catalogue_sha256'][:12]}… needs exactly "
-                "one hash-bound approved revision record before a later revision can be activated")
-        for required_id in revision.get("requires") or []:
-            try:
-                dependency = load_revision(catalogue_dir, str(required_id))
-            except KeyError as exc:
-                raise ValueError(f"required revision {required_id} is missing") from exc
-            if str(dependency.get("status")) != "activated":
-                raise ValueError(
-                    f"required revision {required_id} is {dependency.get('status')!r}; "
-                    "activate it first")
-            landed = str(dependency.get("applied_version") or "")
-            if landed != base:
-                raise ValueError(
-                    f"required revision {required_id} landed at {landed or 'unknown'}, not {base}; "
-                    f"re-stage this revision against {landed} to apply it after that revision")
-        if str(revision.get("status")) not in ("approved", "staged"):
-            raise ValueError(f"revision status is {revision.get('status')!r}")
         candidate = build_candidate(raw, revision.get("observations") or [], revision.get("diff") or {},
                                     revision.get("decisions") or {},
                                     version=str(revision.get("proposed_version")))

@@ -8,6 +8,7 @@ they are asserted rather than remembered.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import unittest
 from pathlib import Path
@@ -59,6 +60,33 @@ class RegisterCoverageTests(unittest.TestCase):
         for plan in self.plans:
             source_id = (plan.get("verification") or {}).get("source_id")
             self.assertIn(plan["id"], self.rows[source_id].get("cited_by") or [], plan["id"])
+
+    def test_the_register_regenerates_from_plans_and_overrides(self):
+        spec = importlib.util.spec_from_file_location(
+            "register_sources", ROOT / "scripts" / "register-sources.py")
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        plans_doc = json.loads((CATALOGUE / "plans.json").read_text())
+        built = module.build(plans_doc)
+        self.assertEqual(built, self.register,
+                         "regeneration must reproduce sources.json without editing plans.json")
+
+    def test_alias_rows_record_no_separate_read(self):
+        for alias, target in self.aliases.items():
+            row = self.rows[alias]
+            self.assertEqual(row.get("status"), "not_fetched", alias)
+            self.assertIsNone(row.get("retrieved_at"), alias)
+            self.assertIn("No separate evidence read", row.get("notes") or "", alias)
+
+    def test_source_notes_distinguish_pooled_credits_and_conditional_seats(self):
+        hf = self.rows["huggingface-pricing"]["notes"]
+        self.assertIn("pooled", hf)
+        self.assertIn("conflict", hf)
+        self.assertIn("PRO", hf)
+        business = self.rows["openai-business-help"]["notes"]
+        self.assertIn("conditional single-seat", business)
+        self.assertIn("existing workspaces", business)
 
     def test_manual_and_parsed_counts_add_up(self):
         parsed = [row for row in self.register["sources"] if row.get("parsed")]

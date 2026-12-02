@@ -16,9 +16,14 @@ and are never read or written by this tool.
     python3 scripts/catalogue-maintain.py approve rev-… --by mark \
         --accept price_changed:opencode-go.go --reject plan_removed:commandcode.team-pro
 
-    # Promote, or roll back a version
+    # Promote, or roll back a version. Activation needs an approved revision
+    # (a complete named approval) and an explicitly approved base catalogue.
     python3 scripts/catalogue-maintain.py activate rev-… --by mark [--dry-run]
     python3 scripts/catalogue-maintain.py rollback 2026-10-30.3 --by mark [--dry-run]
+
+    # After an activation that adds a plan, rebuild the source register and
+    # commit it with plans.json:
+    python3 scripts/register-sources.py --write
 
 Without ``--fixtures`` the sources are fetched over the network; a source the
 register marks ``not_fetched`` is skipped and reported, never guessed at.
@@ -213,14 +218,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "validate":
         revision = revisions.load_revision(cdir, args.revision_id)
-        problems = revisions.validate(revision, active, catalogue_dir=cdir)
-        if revision.get("status") != "reconciled":
-            evidence = revisions.ancestry_evidence(cdir)
-            if evidence["state"] != "approved":
-                problems.append(
-                    f"ancestry: {evidence['catalogue_version'] or 'unknown'} "
-                    f"SHA-256 {evidence['catalogue_sha256'][:12]}… is {evidence['state']}; "
-                    "its reconciled/activated record needs explicit hash-bound owner approval first")
+        if revision.get("status") == "reconciled":
+            problems = revisions.validate(revision, active, catalogue_dir=cdir)
+        else:
+            # The same prerequisites activation enforces, including the approval
+            # record, approved ancestry and hash-bound dependencies.
+            problems = revisions.activation_problems(revision, active, cdir)
         if not problems and revision.get("status") == "reconciled":
             try:
                 publication = revisions.publishable_revision(cdir)

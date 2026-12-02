@@ -16,7 +16,7 @@ A revision record is approval evidence only when **all** of these hold:
 | `applied_version` / `proposed_version` | both equal the catalogue version |
 | `active_catalogue_sha256` | full lowercase SHA-256 of the catalogue **bytes** |
 | `validation.ok` | `true` |
-| `approvals[]` | at least one entry with `complete: true` and a non-empty `by` |
+| `approvals[]` | at least one entry with `complete: true`, a non-empty `by`, and — for a reconciled record — `kind: "owner_review"` |
 | `decisions` | every key in `diff.blocking` is `accept` or `reject` |
 | `history` | `activated` for status `activated`; `reconciled` for status `reconciled` |
 | reconciled extras | provenance kind `github_merge_provenance`, a SpendSense pull URL, a full 40-hex commit, the same digest, and every changed key decided `accept` |
@@ -33,25 +33,48 @@ the two answers cannot drift.
   approval.
 - **ambiguous** — two or more records match. Never resolved by picking one.
 
-Activation of a revision is allowed only from `approved`. A complete approval of
-the *later* revision does not approve its base: the base must carry its own
-explicit, hash-bound approval first (for example, approving the reconciled
-`2026-11-06.1` record on its own evidence).
+Activation is allowed only from the **approved** status, and only with a complete
+named approval on that revision. `staged` is never sufficient, even when nothing
+blocks: a revision with no material changes still needs `approve` to record who
+accepted it, or the next activation would have no ancestry record to rely on. A
+complete approval of the *later* revision does not approve its base: the base must
+carry its own explicit, hash-bound approval first (for example, approving the
+reconciled `2026-11-06.1` record on its own evidence).
+
+`activation_problems()` is the single prerequisite list. The CLI `validate` and
+`activate()` both call it, so `validate` cannot report PASS while activation would
+refuse.
 
 ## Dependencies
 
 A revision may declare `requires: [revision_id, …]`. Activation refuses until
-each required revision is `activated`, and refuses if one landed at a different
-version — a dependent revision must be re-staged against the version its
-predecessor produced. A missing or misspelled requirement is an error at staging
-time, never a silently unenforced note.
+each required revision is `activated`, carries a complete named approval, landed
+at exactly the dependent revision's base version, **and** its recorded
+`active_catalogue_sha256` equals the active catalogue bytes. Version and status
+alone are not enough: a rollback followed by a different revision taking the same
+version leaves the record's version equal but its bytes different, and the
+dependency must fail. A dependent revision is therefore re-staged against the
+version its predecessor produced. Blank, missing, self-referential or misspelled
+requirements are errors at staging time, never silently unenforced notes.
 
 ## Publication eligibility
 
-Only `material` changes are eligible for subscription news (`publishable_changes()`).
-A verification-only re-read is `verification_refreshed` with `cosmetic`
-materiality and is excluded by construction, so it cannot become a subscription
-event.
+Only material changes with an explicit `accept` decision are eligible for
+subscription news (`publishable_changes()`). A rejected change was not applied, so
+announcing it would be false. A verification-only re-read is
+`verification_refreshed` with `cosmetic` materiality, advances only
+`checked_at`, and is excluded by construction; it cannot change a plan's
+lifecycle status or become a subscription event.
+
+## Source register
+
+`catalogue/sources.json` is generated from `plans.json` plus the reviewed
+`catalogue/source-overrides.json`. The overrides carry corrected URLs, retrieval
+metadata and notes, so regeneration is reproducible without editing the active
+(unapproved) catalogue, and alias rows never carry `cited_by`. After an
+activation that adds a plan, run `python3 scripts/register-sources.py --write`
+and commit `catalogue/sources.json` with the catalogue; the register coverage
+tests fail until that step is done.
 
 ## What each side owns
 

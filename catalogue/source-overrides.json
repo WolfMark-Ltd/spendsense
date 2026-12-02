@@ -1,0 +1,111 @@
+{
+  "generated_at": "2026-12-02T00:05:00Z",
+  "note": "Reviewed corrections applied by scripts/register-sources.py. Kept out of plans.json so regenerating the register never edits the active catalogue.",
+  "notes": [
+    "Register hand-corrected on 2026-12-01/02 by the G08 source review: four URL problems fixed (kimi/moonshot, minimax, volcengine, xai-grok), one duplicate marked as an alias, and retrieved_at moved forward only on rows that were actually re-read. No family, adapter, evidence_kind, complete flag or cited_by entry changed.",
+    "Alias rows carry no cited_by: a citation belongs to the canonical row so coverage is counted once. Aliases retained: minimax-coding-plan, moonshot-coding-plan, ollama-cloud-pricing, xai-grok-pricing."
+  ],
+  "overrides_version": 1,
+  "sources": {
+    "alibaba-coding-plan": {
+      "notes": "Coding Plan docs price Pro at $50/month with request quotas; Lite discontinued. Pro publishes 6,000 requests per rolling 5 hours, 45,000 per week (Monday 00:00 UTC+8) and 90,000 per subscription month, plus its supported-model list. Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z"
+    },
+    "anthropic-claude-pricing": {
+      "notes": "claude.com/pricing lists Free, Pro ($20 monthly / $17 on annual, $200 up front), Max ($100, 5x Pro, $100 monthly API credits) and Ultra ($200, 10x Pro weekly, no 5-hour limit, $200 monthly API credits). 'Max 5x' and 'Max 20x' are old labels. Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z"
+    },
+    "cline-pricing": {
+      "notes": "cline.bot/pricing sells a free open-source tool and a custom Enterprise plan; no Cline Pass subscription. models.dev still lists a 'cline-pass' provider, which is aggregator lag, not a live plan. Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z"
+    },
+    "commandcode-provider-api": {
+      "notes": "docs/provider sells the API on credits: 'pay as you go from credits ... requests bill at the underlying API rates, no markup'. There is no $15/month Provider plan; the plan table lists Go, GOAT, Pro, Max 10x, Max 20x, MOAT, Team Pro and Enterprise. Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z"
+    },
+    "huggingface-pricing": {
+      "notes": "PRO $9/month carries a $2 monthly inference grant that is PRO-only. Organisation plans: Team $20/user/month; Enterprise is custom-priced on huggingface.co/enterprise and docs/hub/en/enterprise, while huggingface.co/pricing shows $500/user/month — recorded as a conflict, not a settled fee. Team and Enterprise include $2 per seat per month of pooled compute credits shared across the organisation (Inference Providers, Endpoints, Spaces upgrades, Jobs), applied before pay-as-you-go; that pool is separate from the PRO grant. Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z"
+    },
+    "kimi-coding-plan": {
+      "fetched_url": "https://www.kimi.com/code",
+      "notes": "Kimi Code is sold on the membership tiers (Plus, Max, Ultra); the previously registered API page documents pay-as-you-go inference and explicitly has no subscription. Plan prices are rendered as images, so no price is captured here. K2 series retires by end-December 2026. Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z",
+      "url": "https://www.kimi.com/code"
+    },
+    "minimax-coding-plan": {
+      "fetched_url": null,
+      "notes": "Alias of minimax-m-plan. The old platform.minimax.io/docs/coding-plan URL returns 404; the M Plan product page is the price source and is recorded against the canonical row. No separate evidence read: the canonical row carries the check.",
+      "retrieved_at": null,
+      "status": "not_fetched",
+      "url": "https://www.minimax.io/m-plan"
+    },
+    "models-dev-catalogue": {
+      "notes": "Live models.dev api.json (324 providers) still enumerates cline-pass, kimi-code-plan-global, minimax-coding-plan, tencent-coding-plan, umans-ai-coding-plan, volcengine-coding-plan, opencode-go and commandcode. Presence is not evidence of a price or an entitlement, and it keeps retired products. Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z",
+      "status": "fetched"
+    },
+    "moonshot-coding-plan": {
+      "fetched_url": null,
+      "notes": "Alias of kimi-coding-plan: the same product (Kimi Code). Kept so older citations resolve; no separate evidence. Checked 2026-12-01. No separate evidence read: the canonical row carries the check.",
+      "retrieved_at": null,
+      "status": "not_fetched",
+      "url": "https://www.kimi.com/code"
+    },
+    "ollama-cloud-pricing": {
+      "fetched_url": null,
+      "notes": "Alias of ollama-pricing, which is parser-backed and checked daily. The product page is ollama.com/pricing; price and allowance evidence lives on the canonical row. No separate evidence read: the canonical row carries the check.",
+      "retrieved_at": null,
+      "status": "not_fetched"
+    },
+    "openai-business-help": {
+      "notes": "Business Standard $25/user/month or $20 annual; Premium $125/user/month or $100 annual; Premium seats are not subject to the five-hour limit. Usual minimum is 2 seats; OpenAI also documents a conditional single-seat configuration for some customers creating a new workspace, availability limited, and existing workspaces may keep a different minimum — one seat is conditional eligibility, not a default. Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z"
+    },
+    "openai-chatgpt-pricing": {
+      "notes": "Individual plans Free $0, Go $8, Plus $20, Pro 'from $100' with a choice of three usage tiers and up to $500 monthly API credits. The three Pro tier prices are not machine-readable, so the per-tier split is not recorded. Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z"
+    },
+    "opencode-console-models": {
+      "notes": "Console is a prepaid credit gateway (cost plus a processing fee); the subscription product is OpenCode Go (Go $10, Go Plus $40, Go Teams $20/member with a two-member minimum). Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z"
+    },
+    "openrouter-credits-api": {
+      "notes": "Balance endpoint requires a user credential: an unauthenticated probe on 2026-12-01 returned 401. It cannot be checked unattended and must stay an owner-run probe."
+    },
+    "tencent-coding-plan": {
+      "notes": "Token Plan Personal Edition: Lite $7 (1,000 credits), Standard $17 (2,600), Pro $51 (7,900), Max $103 (15,900) per subscription month; unused credits forfeit; no downgrades; hy4-preview retires 7 Dec 2026 and DeepSeek-V4-Flash 10 Dec 2026. Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z"
+    },
+    "umans-ai": {
+      "notes": "Pay-per-token wallet (DeepSeek V4.1 Flash $0.15/$0.60, Kimi K3.1 Pro $2.00/$10.00, GLM 5.3 $1.40/$4.40 per MTok); 'Umans Coder' and 'Umans Flash' are aliases of DeepSeek V4.1 Flash. Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z"
+    },
+    "volcengine-coding-plan": {
+      "notes": "No Coding Plan price page located: the registered URL is the Ark documentation root and its body is client-rendered, returning navigation only through an extractor, a headless browser and a text proxy (2026-12-01). Unpriced and unverified until a real page is found.",
+      "retrieved_at": null,
+      "status": "not_fetched"
+    },
+    "x-subscription-pricing": {
+      "notes": "docs.x.ai/x-subscription/pricing now redirects to docs.grok.com (last updated 11 Oct 2026): Free $0, Plus $8/month ($80/yr), Premium $30 ($300/yr), Super $100 ($1,000/yr), Ultra $200 ($2,000/yr); teams are priced per seat at the same tiers and exclude Plus; Enterprise is contact-sales. Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z"
+    },
+    "xai-grok-pricing": {
+      "fetched_url": null,
+      "notes": "Alias of xai-supergrok. x.ai/grok redirects to grok.com/product/grok; the price list is on grok.com/pricing and is recorded against the canonical row. No separate evidence. No separate evidence read: the canonical row carries the check.",
+      "retrieved_at": null,
+      "status": "not_fetched",
+      "url": "https://grok.com/pricing"
+    },
+    "xai-supergrok": {
+      "fetched_url": "https://grok.com/pricing",
+      "notes": "SuperGrok is a legacy plan: 'existing Cursor, SuperGrok and X Premium plans continue'. The published list is Free $0, Plus $8, Premium $30, Super $100, Ultra $200, Enterprise custom (grok.com/pricing, 1 Dec 2026); no SuperGrok price is published, so this row stays unpriced and unverified.",
+      "retrieved_at": "2026-12-01T23:20:00Z",
+      "url": "https://grok.com/pricing"
+    },
+    "zai-coding-plan": {
+      "notes": "Lite $18, Pro $80, Max $168 per month (20% quarterly / 30% yearly promotions). Each plan has a 5-hour and a weekly credit allowance: 2,000/12,000/28,000 per 5 hours and 10,000/60,000/140,000 weekly, for GLM-5.4, GLM-5.3 and GLM-5.3-Flash. Checked 2026-12-01.",
+      "retrieved_at": "2026-12-01T23:20:00Z"
+    }
+  }
+}

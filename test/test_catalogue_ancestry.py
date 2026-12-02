@@ -136,6 +136,24 @@ class AncestryApproval(AncestryCase):
         self.assertTrue(result["activated"])
         self.assertNotEqual(result["from_version"], result["to_version"])
 
+    def test_activation_requires_a_named_approval_even_when_nothing_blocks(self):
+        seed_approved_ancestry(self.dir)
+        revision = self.stage([name_correction("opencode-go.go", "Go (renamed)")])
+        self.assertEqual(revision["diff"]["blocking"], [])
+        with self.assertRaisesRegex(ValueError, r"revision is staged, not approved"):
+            R.activate(self.dir, revision["revision_id"], by="fixture-owner")
+        self.approve(revision)
+        result = R.activate(self.dir, revision["revision_id"], by="fixture-owner")
+        self.assertTrue(result["activated"])
+
+    def test_activation_requires_the_approval_record_to_name_someone(self):
+        seed_approved_ancestry(self.dir)
+        revision = self.stage([name_correction("opencode-go.go", "Go (renamed)")])
+        approved = self.approve(revision)
+        tampered = {**approved, "approvals": [{"complete": True, "by": "  "}]}
+        problems = R.activation_problems(tampered, self.active, self.dir)
+        self.assertTrue(any("no complete named approval" in problem for problem in problems), problems)
+
     def test_ancestry_is_bound_to_the_catalogue_bytes(self):
         seed_approved_ancestry(self.dir)
         original = (self.dir / "plans.json").read_bytes()
@@ -195,10 +213,43 @@ class RevisionDependencies(AncestryCase):
         self.assertEqual(names["opencode-go.go"], "Go (renamed)")
         self.assertEqual(names["anthropic.claude-max-5x"], "Claude Max 5x (renamed)")
 
+    def test_a_dependency_is_bound_to_the_predecessor_bytes(self):
+        seed_approved_ancestry(self.dir)
+        predecessor = self.stage([name_correction("opencode-go.go", "Go (renamed)")])
+        self.approve(predecessor)
+        R.activate(self.dir, predecessor["revision_id"], by="fixture-owner")
+        # Same version, different bytes: the rollback/replacement scenario.
+        original = (self.dir / "plans.json").read_bytes()
+        (self.dir / "plans.json").write_bytes(original + b" ")
+        seed_approved_ancestry(self.dir)
+        self.active = M.load_plan_catalogue(self.dir / "plans.json")
+        dependent = self.stage([name_correction("anthropic.claude-max-5x", "Claude Max 5x (renamed)")],
+                               requires=[predecessor["revision_id"]])
+        self.approve(dependent)
+        with self.assertRaisesRegex(ValueError, "did not produce the active catalogue bytes"):
+            R.activate(self.dir, dependent["revision_id"], by="fixture-owner")
+
+    def test_validate_and_activate_share_prerequisites(self):
+        seed_approved_ancestry(self.dir)
+        predecessor = self.stage([name_correction("opencode-go.go", "Go (renamed)")])
+        dependent = self.stage([name_correction("anthropic.claude-max-5x", "Claude Max 5x (renamed)")],
+                               requires=[predecessor["revision_id"]])
+        self.approve(dependent)
+        problems = R.activation_problems(dependent, self.active, self.dir)
+        self.assertTrue(any("activate it first" in problem for problem in problems), problems)
+        with self.assertRaises(ValueError) as caught:
+            R.activate(self.dir, dependent["revision_id"], by="fixture-owner")
+        shared = [problem for problem in problems if problem in str(caught.exception)]
+        self.assertTrue(shared, (problems, str(caught.exception)))
+
     def test_a_dependency_on_an_unknown_revision_is_refused_at_staging(self):
         with self.assertRaisesRegex(ValueError, "does not exist"):
             self.stage([name_correction("opencode-go.go", "Go (renamed)")],
                        requires=["rev-20990101T000000Z-ffffffffffff"])
+
+    def test_a_blank_dependency_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "blank"):
+            self.stage([name_correction("opencode-go.go", "Go (renamed)")], requires=["   "])
 
     def test_a_revision_cannot_require_itself(self):
         revision = self.stage([name_correction("opencode-go.go", "Go (renamed)")])
@@ -233,6 +284,70 @@ class SubscriptionNewsEligibility(AncestryCase):
         revision = self.stage([price_correction("opencode-go.go", 12.0)])
         rejected = self.approve(revision, {"price_changed:opencode-go.go": "reject"})
         self.assertEqual(R.publishable_changes(rejected), [])
+
+    def test_a_refresh_does_not_restore_a_stale_status(self):
+        seed_approved_ancestry(self.dir)
+        revision = self.stage([
+            {"plan_id": "x-subscription.teams", "field": "verification_status", "value": "verified",
+             "checked_at": "2026-12-02", "why": "vendor confirms the plan is live",
+             "evidence": {"source_id": "x-subscription-pricing"}},
+            {"plan_id": "x-subscription.teams", "field": "verification_status", "value": "provisional",
+             "checked_at": "2026-12-03", "why": "date-only re-read keeps the old status in the diff",
+             "evidence": {"source_id": "x-subscription-pricing"}},
+        ])
+        keys = [change["key"] for change in revision["diff"]["changes"]]
+        self.assertIn("verification_refreshed:x-subscription.teams", keys)
+        self.approve(revision, {change["key"]: "accept" for change in revision["diff"]["changes"]})
+        R.activate(self.dir, revision["revision_id"], by="fixture-owner")
+        final = M.load_plan_catalogue(self.dir / "plans.json")
+        plan = next(p for p in final["plans"] if p["id"] == "x-subscription.teams")
+        self.assertEqual(plan["verification"]["status"], "verified")
+        self.assertEqual(plan["verification"]["checked_at"], "2026-12-03")
+
+    def test_a_rejected_retirement_keeps_its_old_note(self):
+        seed_approved_ancestry(self.dir)
+        before = next(p for p in self.active["plans"] if p["id"] == "commandcode.provider")
+        revision = self.stage([
+            {"plan_id": "commandcode.provider", "field": "verification_status", "value": "retired",
+             "checked_at": "2026-12-01", "why": "the plan is no longer published",
+             "evidence": {"source_id": "commandcode-pricing"}},
+            {"plan_id": "commandcode.provider", "field": "verification_note",
+             "value": "Retired: this wording must not appear without the decision.",
+             "why": "describe the retirement", "evidence": {"source_id": "commandcode-pricing"}},
+        ])
+        retirement = "verification_changed:commandcode.provider"
+        note = "verification_note_changed:commandcode.provider"
+        self.assertIn(note, [change["key"] for change in revision["diff"]["changes"]])
+        approved = self.approve(revision, {retirement: "reject"})
+        self.assertNotIn(note, approved["decisions"])
+        R.activate(self.dir, revision["revision_id"], by="fixture-owner")
+        final = M.load_plan_catalogue(self.dir / "plans.json")
+        plan = next(p for p in final["plans"] if p["id"] == "commandcode.provider")
+        self.assertEqual(plan["verification"]["status"], "verified")
+        self.assertEqual(plan["verification"]["notes"], before["verification"]["notes"])
+
+    def test_two_authored_additions_cannot_share_an_id(self):
+        addition = {"provider_family": "demo", "name": "Demo", "kind": "subscription",
+                    "billing_arrangement": "recurring_subscription",
+                    "price": {"amount": 5.0, "currency": "USD", "period": "month"},
+                    "verification": {"status": "verified"}}
+        corrections = [{"add_plan": {"id": "demo.one", **addition}, "why": "first",
+                        "evidence": {"source_id": "opencode-go-plan"}},
+                       {"add_plan": {"id": "demo.one", **addition, "name": "Demo Two"}, "why": "second",
+                        "evidence": {"source_id": "opencode-go-plan"}}]
+        with self.assertRaisesRegex(ValueError, "more than once"):
+            R.correction_report(self.active, corrections)
+
+    def test_authored_windows_compare_in_loader_order(self):
+        plan = max(self.active["plans"],
+                   key=lambda p: len((p.get("entitlements") or {}).get("windows") or []))
+        windows = list((plan.get("entitlements") or {}).get("windows") or [])
+        self.assertGreaterEqual(len(windows), 2, "need a plan with at least two windows")
+        correction = {"plan_id": plan["id"], "field": "windows", "value": list(reversed(windows)),
+                      "why": "same windows in a different authored order",
+                      "evidence": {"source_id": "anthropic-claude-pricing"}}
+        report = R.correction_report(self.active, [correction])
+        self.assertEqual([change for change in report["changes"] if change["action"] == "windows_changed"], [])
 
     def test_an_accepted_retirement_survives_a_price_correction(self):
         seed_approved_ancestry(self.dir)
