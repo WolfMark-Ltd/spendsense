@@ -32,6 +32,15 @@ values; the steps do not change.
   supported release SHA (`$PREV`, usually the latest tag).
 - Repository CI green on `$REF` (all five jobs), checked independently —
   CI is a precondition, not a substitute for this procedure.
+- Set once per run, before any stage (values below are the worked
+  example; substitute the release under test):
+  ```bash
+  QA=/tmp/ss-qa REF=5ddfd574562c9b052c166d1eb3940e3409629303 \
+    PREV=1540dae21b2f85c885a0b3dfa13933f281981ca6
+  ```
+  Every later command uses these variables plus the per-case exports from
+  the isolation contract. `$HOME` (the OS user's home) must never appear
+  in an install path: the isolated home is always `$HERMES_HOME`.
 
 ## Isolation contract
 
@@ -54,35 +63,53 @@ One operator constraint: Hermes runs **one `serve` backend per OS user**
 `hermes serve --stop`, which targets every server on the host) before
 starting the next.
 
-Authenticated API access in isolation uses a disposable dashboard token:
+Both overrides were verified honoured by Hermes Agent v0.23.5:
+`HERMES_HOME` routes the CLI, the served backend and its
+`desktop-plugins/` root (all install/serve evidence below was captured
+that way), and `HERMES_DESKTOP_USER_DATA_DIR` routes Electron's userData
+(proven with the real Electron runtime plus Hermes' own path resolver,
+headless with no windows; the full GUI launch remains the Stage 11 owner
+pass). Re-confirm both against the installed Hermes source when the
+Hermes version changes.
+
+Authenticated API access in isolation uses a disposable dashboard token.
+Start every backend with the full per-case environment:
 
 ```bash
+export HERMES_HOME=$QA/<case>/hermes-home
+export HERMES_DESKTOP_USER_DATA_DIR=$QA/<case>/desktop-user-data
 export HERMES_DASHBOARD_SESSION_TOKEN=ssqa-<case>-token-001
 hermes serve --host 127.0.0.1 --port 0 --skip-build </dev/null
-# wait for: HERMES_BACKEND_READY port=<PORT>
-curl -H "Authorization: Bearer $HERMES_DASHBOARD_SESSION_TOKEN" \
-  http://127.0.0.1:<PORT>/api/plugins/spend-sense/health
+# wait for: HERMES_BACKEND_READY port=<PORT>, then export PORT=<PORT>
+curl --fail -s -H "Authorization: Bearer $HERMES_DASHBOARD_SESSION_TOKEN" \
+  http://127.0.0.1:$PORT/api/plugins/spend-sense/health
 ```
 
 `--port 0` auto-assigns a loopback port; `--skip-build` skips the web-UI
 build, which install verification does not need.
+
+Check discipline: every check command in this procedure exits non-zero on
+failure (`curl --fail`, `test`, `shasum -c`, `python3` with explicit
+`sys.exit(1)`). Stop at the first failure and record it; never proceed
+past a red check to "see the rest".
 
 ## Stage 0 — Groundwork
 
 1. Create a clean worktree at the candidate: it is the approved source of
    truth for every later byte comparison.
    ```bash
-   git worktree add --detach /tmp/ss-qa/worktree-<ver> $REF
+   git worktree add --detach $QA/worktree-<ver> $REF
    ```
 2. Record the approved identity quartet from that tree:
    - `plugin.yaml` version, `dashboard/plugin_api.py` `VERSION` and
      `API_CONTRACT`, `desktop/plugin.js` `PLUGIN_VERSION` and
      `REQUIRED_BACKEND_CONTRACT`.
-   - `shasum -a 256 desktop/plugin.js` — the approved Desktop digest.
+   - `shasum -a 256 desktop/plugin.js` — the approved Desktop digest;
+     export it as `APPROVED_DESKTOP_SHA` for the digest checks below.
 3. Run the pairing-contract fixture suite (labels apply: these stub the
    Hermes SDK, they do not launch the native app):
    ```bash
-   cd /tmp/ss-qa/worktree-<ver>
+   cd $QA/worktree-<ver>
    npm ci --prefix test/harness
    python3 scripts/managed-tests.py browserless compatibility.test.mjs
    ```
@@ -90,24 +117,63 @@ build, which install verification does not need.
 
 ## Stage 1 — Fresh install
 
-1. `hermes plugins install WolfMark-Ltd/spendsense --ref $REF --yes-deps --enable`
-   under a fresh `$QA/iso-fresh` home (stdin from `/dev/null`).
-2. Verify the backend half:
-   - `git -C $HOME/plugins/spend-sense rev-parse HEAD` equals `$REF`;
-     `git status --short` is empty; `plugin.yaml` declares the candidate.
-   - `.install-metadata.json` names `spend-sense` pinned at `$REF` with the
-     expected source URL.
-3. Reconcile the Desktop half with Hermes' own reconciler (the same
-   function the backend's `POST /api/desktop-plugins/reconcile` route
-   invokes; headless form):
+Export the per-case environment first (see the isolation contract), with
+`<case>` = `iso-fresh`. Every path below hangs off `$HERMES_HOME`.
+
+1. Install the candidate (stdin from `/dev/null`):
    ```bash
-   hermes-venv-python /path/to/native_reconcile.py $HOME
+   hermes plugins install WolfMark-Ltd/spendsense --ref $REF --yes-deps --enable </dev/null
    ```
-   Expect `touched: [<home>/desktop-plugins/spend-sense]`, `refused: []`.
-4. Start the isolated backend and read the live pairing triple from
-   `/health`: `version`, `build.revision == $REF`,
-   `build.desktop_sha256 == shasum(desktop-plugins/spend-sense/plugin.js)
-   == approved source digest`, `build.contract == API_CONTRACT`.
+2. Verify the backend half:
+   ```bash
+   test "$(git -C "$HERMES_HOME/plugins/spend-sense" rev-parse HEAD)" = "$REF"
+   test -z "$(git -C "$HERMES_HOME/plugins/spend-sense" status --short)"
+   ```
+   plus `plugin.yaml` declares the candidate and `.install-metadata.json`
+   names `spend-sense` pinned at `$REF` with the expected source URL.
+3. Reconcile the Desktop half by invoking Hermes' own reconciler
+   directly — the same `reconcile_desktop_halves_report` function the
+   backend's `POST /api/desktop-plugins/reconcile` route calls (that
+   route is Webapp-gated and answers 404 on plain `serve`, so the
+   procedure calls the function instead). No helper file is needed; the
+   snippet below discovers the isolated home's committed interpreter
+   from its own `facts.json` and fails loudly if discovery is ambiguous:
+   ```bash
+   HERMES_SRC=$(hermes --version | sed -n 's/^Install directory: //p')
+   test -n "$HERMES_SRC" -a -f "$HERMES_SRC/hermes_cli/desktop_plugin_halves.py"
+   VENV_PY=$(python3 -c "
+   import glob, json, os, sys
+   facts = glob.glob(os.path.join(os.environ['HERMES_HOME'], 'installs', '*', 'facts.json'))
+   if len(facts) != 1:
+       print('expected one install state, found: %s' % facts); sys.exit(1)
+   venv = json.load(open(facts[0]))['packages']['venv']['environment']
+   py = os.path.join(venv, 'bin', 'python')
+   if not os.path.isfile(py):
+       print('no venv python at %s' % py); sys.exit(1)
+   print(py)")
+   "$VENV_PY" - "$HERMES_SRC" "$HERMES_HOME" <<'EOF'
+   import hashlib, json, sys
+   from pathlib import Path
+   sys.path.insert(0, sys.argv[1])
+   from hermes_cli.desktop_plugin_halves import reconcile_desktop_halves_report
+   home = Path(sys.argv[2]).resolve()
+   report = reconcile_desktop_halves_report(home, home / "desktop-plugins")
+   if report.get("refused"):
+       print("REFUSED:", json.dumps(report["refused"])); sys.exit(1)
+   print("touched:", json.dumps(report.get("touched")))
+   pub = home / "desktop-plugins" / "spend-sense" / "plugin.js"
+   print("published sha256:", hashlib.sha256(pub.read_bytes()).hexdigest() if pub.exists() else "ABSENT")
+   EOF
+   test "$(shasum -a 256 "$HERMES_HOME/desktop-plugins/spend-sense/plugin.js" | cut -d' ' -f1)" \
+     = "$APPROVED_DESKTOP_SHA"
+   ```
+   Expect `touched: ["<home>/desktop-plugins/spend-sense"]`, no `REFUSED`,
+   and the published digest equal to the approved digest. Later stages
+   reuse this same snippet; only the case (hence `$HERMES_HOME`) changes.
+4. Start the isolated backend (isolation-contract block) and read the live
+   pairing triple from `/health`: `version`, `build.revision == $REF`,
+   `build.desktop_sha256` equal to both the published file digest and the
+   approved digest, `build.contract == API_CONTRACT`.
 5. Save: health JSON, install metadata, package marker, published digest.
 
 Pass criteria: exact revision installed, metadata pinned, published bytes
@@ -119,8 +185,8 @@ Seed user data through the real API (plus the real collector for usage —
 hook payloads synthetic, recording code genuine). Nothing here touches live
 data; the isolated home starts with no credentials.
 
-1. Plant label-only credential slots (no secrets) in the isolated
-   `auth.json`, e.g.
+1. Plant label-only credential slots (no secrets) in the isolated home's
+   `$HERMES_HOME/auth.json`, e.g.
    `{"credential_pool": {"anthropic": [{"label": "qa-slot"}]}}` (`chmod 600`).
 2. `POST /membership/discover` (default `native=false` makes no provider
    calls), then `GET /membership/accounts`.
@@ -161,10 +227,10 @@ $PREV`), seeded per Stage 2, then moved to `$REF`:
    ```
 4. Before restarting anything, re-hash every JSON store: the installer
    must leave them byte-identical.
-5. Reconcile the Desktop half (Stage 1 step 3) and confirm the published
-   digest now equals the candidate's approved digest.
-6. Restart the isolated backend and re-read `/health` plus every Stage 2
-   payload. Expect: new version/revision/contract/digest, identical
+5. Restart the isolated backend, reconcile via the Stage 1 snippet, and
+   confirm the published digest now equals the candidate's approved
+   digest.
+6. Re-read `/health` plus every Stage 2 payload. Expect: new version/revision/contract/digest, identical
    memberships (plan, override, seats, exhaustion), billing, budgets, FX,
    and identical analytics totals (calls, tokens, `list_usd`, priced share).
    One legitimate difference: derived `fee.at` timestamps re-evaluate at
@@ -175,10 +241,11 @@ $PREV`), seeded per Stage 2, then moved to `$REF`:
 Re-run the Stage 3 move with the already-installed `$REF`:
 
 1. All JSON stores stay byte-identical.
-2. Reconcile re-copies identical bytes (same digest, newer file mtime):
-   the current Hermes reconciler compares source timestamps, so a
-   same-bytes reinstall always recopies. Harmless, but note it — a
-   content-based reconciler would skip it.
+2. With the backend running, reconcile via the Stage 1 snippet: it
+   re-copies identical bytes (same digest, newer file mtime) because the
+   current Hermes reconciler compares source timestamps, so a same-bytes
+   reinstall always recopies. Harmless, but note it — a content-based
+   reconciler would skip it.
 
 ## Stage 5 — Version mismatch
 
@@ -186,11 +253,13 @@ Mismatch detection has three independent layers; verify each at its own
 level and label the evidence honestly:
 
 1. **Backend identity (native).** Serve a contract-divergent backend in an
-   isolated home and read its `/health` triple. If the installer cannot
-   fetch the old pin (see Stage 7), self-clone at the old SHA and adopt it:
+   isolated home and read its `/health` triple. Let `$MISMATCH_SHA` be the
+   older contract-divergent SHA under test. If the installer cannot
+   fetch that pin (see Stage 7), self-clone at it and adopt it (with the
+   case environment exported so `$HERMES_HOME` is the isolated home):
    ```bash
-   git clone <url> $HOME/plugins/spend-sense
-   git -C $HOME/plugins/spend-sense checkout -q $OLD_SHA
+   git clone https://github.com/WolfMark-Ltd/spendsense.git "$HERMES_HOME/plugins/spend-sense"
+   git -C "$HERMES_HOME/plugins/spend-sense" checkout -q $MISMATCH_SHA
    hermes plugins adopt spend-sense && hermes plugins enable spend-sense
    ```
 2. **File skew (native).** Stage a mixed pair (new `plugin.js` bytes beside
@@ -213,16 +282,21 @@ timestamp: a published copy whose marker `sourceMtimeMs` is not older than
 the package's is kept without comparing bytes. Prove the mechanism and the
 detection in isolation:
 
-1. Record the published digest and marker `sourceMtimeMs`.
-2. Change the source `plugins/spend-sense/desktop/plugin.js` bytes and pin
-   its mtime backwards (`touch -t`), simulating a timestamp-preserving
-   restore or checkout.
-3. Reconcile: expect `touched: []` — the stale copy is kept. Detection is
-   the hash comparison: published digest differs from both the source file
-   and the backend-advertised `build.desktop_sha256`.
+1. Record the published digest and marker `sourceMtimeMs`, then stop the
+   isolated backend: the probe edits the installed tree, so no backend
+   may be running while its bytes are unapproved.
+2. Change the source `$HERMES_HOME/plugins/spend-sense/desktop/plugin.js`
+   bytes and pin its mtime backwards (`touch -t`), simulating a
+   timestamp-preserving restore or checkout.
+3. Reconcile via the Stage 1 snippet: expect `touched: []` — the stale
+   copy is kept. Detection is the hash comparison: published digest
+   differs from both the source file and the last backend-advertised
+   `build.desktop_sha256`.
 4. Heal: `git checkout -- desktop/plugin.js` in the installed tree,
-   `touch` it current, reconcile again — the copy republishes and all
-   three digests agree.
+   `touch` it current, reconcile again via the snippet — the copy
+   republishes and source, published and approved digests agree. Only
+   then restart the backend and re-check `/health`, confirming the probe
+   left the running build unharmed.
 
 Upstream `NousResearch/hermes-agent#154773` (open at last check) would make
 both reconcilers compare bytes; until it ships, stale copies remain
@@ -233,7 +307,7 @@ possible and every release must re-verify this stage.
 1. **Invalid pin.** Install with a bogus `--ref`: expect a clean git error,
    nothing installed, `plugins/` unchanged.
 2. **Kill mid-install.** Start a fresh install, terminate the process
-   mid-clone, then inspect: the live plugin name must be untouched; only
+   mid-clone, then inspect: no `spend-sense` directory may exist yet; only
    a staging directory (`plugins/.install-*`, owner-only) may remain.
    Re-running the same install must succeed with a clean tree at the exact
    SHA. Note any orphaned `.install-*` staging as hygiene debt — the
@@ -256,24 +330,25 @@ Desktop half, and only the `spend-sense` entry of `.install-metadata.json`.
 
 1. Stop the isolated backend. In the installed clone:
    ```bash
-   git fetch -q origin $PREV_SHA   # installer clones are shallow; the old
-                                   # commit is usually absent until fetched
-   git checkout -q $PREV_SHA
+   git fetch -q origin $PREV   # installer clones are shallow; the old
+                               # commit is usually absent until fetched
+   git checkout -q $PREV
    ```
-   then set `spend-sense.revision` to `$PREV_SHA` in
-   `plugins/.install-metadata.json` (that entry only).
-2. Reconcile the Desktop half and confirm the previous digest republishes.
-3. Restart the backend: `/health` must report the old version, revision,
-   contract and digest, and every Stage 2 payload must read back
-   identically — the older build reads the newer build's data.
-4. Re-upgrade with the native Stage 3 move, reconcile, restart, and
-   re-verify the full preservation comparison.
+   then set `spend-sense.revision` to `$PREV` in
+   `$HERMES_HOME/plugins/.install-metadata.json` (that entry only).
+2. Restart the backend, reconcile via the Stage 1 snippet, and confirm
+   the previous digest republishes.
+3. `/health` must report the old version, revision, contract and digest,
+   and every Stage 2 payload must read back identically — the older build
+   reads the newer build's data.
+4. Re-upgrade with the native Stage 3 move, restart, reconcile via the
+   API, and re-verify the full preservation comparison.
 
 ## Stage 9 — Captured-data deletion scope
 
-On a seeded isolated home (server running), snapshot the whole home tree
-(hashes per file, excluding volatile runtime state: installs, logs,
-caches, sessions, locks, WAL sidecars):
+On a seeded isolated home (server running), snapshot the whole
+`$HERMES_HOME` tree (hashes per file, excluding volatile runtime state:
+installs, logs, caches, sessions, locks, WAL sidecars):
 
 1. **Erase usage.** `POST /settings/erase-usage-ledger` with a wrong or
    missing `confirm` must return 400 and change nothing. With
@@ -373,7 +448,7 @@ collectors, or revalues history.
 
 ## Evidence handling
 
-- One directory per run, e.g. `/tmp/ss-qa/evidence/<ver>/`, with
+- One directory per run, e.g. `$QA/evidence/<ver>/`, with
   `health-*.json`, install metadata, package markers, published digests,
   API payload snapshots, usage-row dumps and check logs.
 - Compare JSON stores by hash and usage databases by logical row content.
