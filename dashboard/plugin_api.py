@@ -382,15 +382,20 @@ def analytics(
         raise HTTPException(status_code=500, detail="analytics report failed") from exc
 
 
+def _parse_project_selection(selected: str | None) -> set[str] | None:
+    if selected is None:
+        return None
+    ids = set(selected.split(","))
+    if not ids or any(not re.fullmatch(r"[0-9a-f]{64}|unattributed", item) for item in ids):
+        raise HTTPException(status_code=422, detail="invalid project selection")
+    return ids
+
+
 @router.get("/projects")
 def projects(days: int = Query(30, ge=1, le=365),
              selected: str | None = Query(None, max_length=7000)) -> dict[str, Any]:
     """Project-associated timestamped calls, using the shared analytics rules."""
-    ids = None
-    if selected is not None:
-        ids = set(selected.split(","))
-        if not ids or any(not re.fullmatch(r"[0-9a-f]{64}|unattributed", item) for item in ids):
-            raise HTTPException(status_code=422, detail="invalid project selection")
+    ids = _parse_project_selection(selected)
     try:
         arrangements = members.route_arrangements_payload()
         kinds = members.route_kinds_payload()
@@ -790,6 +795,7 @@ def allowance_weather_report(
 def digest_report(
     days: int = Query(30, description="Trailing window in days: 7 or 30"),
     lang: str = Query("en", pattern="^(en|zh)$", description="Report language"),
+    selected: str | None = Query(None, max_length=7000),
 ) -> dict[str, Any]:
     """A readable Markdown digest assembled from existing reports.
 
@@ -799,8 +805,9 @@ def digest_report(
     """
     if days not in (7, 30):
         raise HTTPException(status_code=400, detail="days must be 7 or 30")
+    ids = _parse_project_selection(selected)
     try:
-        return digest.build_digest(days=days, lang=lang)
+        return digest.build_digest(days=days, lang=lang, **({"project_ids": ids} if ids is not None else {}))
     except (StoreUnreadable, LockUnavailable) as exc:
         raise _store_unreadable(exc) from exc
     except CatalogueError as exc:

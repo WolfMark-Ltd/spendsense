@@ -293,6 +293,37 @@ test('page entry fetches nothing until Generate', async () => {
   assert.match(text(), /\$5\.00/)
 })
 
+test('project selection filters generated reports and invalidates copy and download', async () => {
+  queryClient.clear(); transportCtl.reset()
+  $testConnectionId.set('gateway-a'); $testProfile.set('default')
+  T.$digestDays.set(30)
+  const ids = ['a'.repeat(64), 'b'.repeat(64)]
+  transportCtl.respond(call => {
+    if (call.path.startsWith('/projects?')) return { ok: true, projects: [
+      { id: ids[0], path: '/synthetic/one', kind: 'repository' },
+      { id: ids[1], path: '/synthetic/two', kind: 'directory' },
+    ] }
+    const url = new URL(call.path, 'http://localhost')
+    return { ...digestFixture(Number(url.searchParams.get('days')), url.searchParams.get('lang')),
+      project_ids: (url.searchParams.get('selected') || '').split(',').filter(Boolean).sort() }
+  })
+  const { container } = await renderPage()
+  await flush(5)
+  await clickByText(container, 'Generate report'); await flush(5)
+  const checkboxes = container.querySelectorAll('.wm-project-picker input')
+  assert.equal(checkboxes.length, 2)
+  await React.act(async () => { checkboxes[0].click(); checkboxes[1].click() })
+  await flush(2)
+  assert.equal(container.querySelector('.wm-digest'), null)
+  assert.ok([...container.querySelectorAll('button')].find(b => b.textContent.includes('Copy')).disabled)
+  await clickByText(container, 'Generate report'); await flush(5)
+  assert.deepEqual(new URL(digestCalls().at(-1).path, 'http://localhost').searchParams.get('selected').split(','), ids)
+  assert.ok(container.querySelector('.wm-digest'))
+  await clickByText(container, 'All projects'); await flush(2)
+  assert.equal(checkboxes[0].checked, false)
+  assert.equal(checkboxes[1].checked, false)
+})
+
 test('switching period withholds the older report until Generate', async () => {
   const { container, text } = await bootReports()
   assert.match(text(), /Usage/)

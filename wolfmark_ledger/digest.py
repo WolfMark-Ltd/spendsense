@@ -65,6 +65,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "heading_value": "Usage value (API-equivalent)",
         "heading_spending": "API expenditure and cash",
         "heading_fees": "Subscription fees",
+        "heading_fees_profile": "Subscription fees · all projects",
+        "heading_allowances_profile": "Current allowance status · all projects",
+        "heading_coverage_profile": "Attribution and reconciliation · all projects",
+        "project_filter": "Selected projects",
         "heading_allowances": "Current allowance status",
         "heading_changes": "Changes since the previous {days} days",
         "heading_coverage": "Attribution and reconciliation",
@@ -202,6 +206,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "heading_value": "用量价值（API 等值）",
         "heading_spending": "API 支出与现金",
         "heading_fees": "订阅费用",
+        "heading_fees_profile": "订阅费用 · 所有项目",
+        "heading_allowances_profile": "当前额度状态 · 所有项目",
+        "heading_coverage_profile": "归因与对账 · 所有项目",
+        "project_filter": "所选项目",
         "heading_allowances": "当前额度状态",
         "heading_changes": "与前 {days} 天相比",
         "heading_coverage": "归因与对账",
@@ -623,7 +631,7 @@ def _fees_section(S: Mapping[str, str], window_label: str,
                   headline: Mapping[str, Any], covers: bool, calls: int,
                   pricing_partial: bool, groups: Any = (),
                   accounts: Any = (),
-                  window_since: Any = None) -> dict[str, Any]:
+                  window_since: Any = None, profile_only: bool = False) -> dict[str, Any]:
     lines: list[dict[str, str]] = []
     group_rows = [g for g in (groups or []) if isinstance(g, dict)]
     group_by_currency = {str(g.get("currency") or "unknown"): g for g in group_rows}
@@ -663,6 +671,15 @@ def _fees_section(S: Mapping[str, str], window_label: str,
             {"label": S["label_fees_monthly"].format(currency="USD"), "value": S["unknown"]},
             {"label": S["label_fees_window"].format(currency="USD"), "value": S["unknown"]},
         ])
+    if profile_only:
+        notes = [S["note_fees_prorata"]]
+        if unknown_fee_accounts:
+            notes.append(S["note_unknown_fee_accounts"].format(count=unknown_fee_accounts))
+        if missing_window_accounts:
+            notes.append(S["note_historical_fee_missing"].format(count=missing_window_accounts))
+        return {"id": "fees", "heading": S["heading_fees_profile"], "window": window_label,
+                "kind": "lines", "lines": lines, "notes": notes,
+                "fee_lower_bound": fee_lower_bound}
     # Declared fees stand on their own; the usage-derived lines below follow
     # the same coverage rules as every other section.
     lower = pricing_partial or not covers
@@ -1044,7 +1061,7 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
                  plans: Mapping[str, Any] | None = None,
                  profiles_path=None, data_dir=None, catalogue: Catalogue | None = None,
                  native_snapshots: Mapping[str, Any] | None = None,
-                 fx_file=None) -> dict[str, Any]:
+                 fx_file=None, project_ids: set[str] | None = None) -> dict[str, Any]:
     """Assemble the local digest for a trailing window.
 
     Read-only across the call store, membership store and catalogues.
@@ -1077,7 +1094,7 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
         event_db_path, state_db_path=state_db_path, days=days, now=moment,
         catalogue=book, profiles_path=profiles_path,
         route_arrangements=arrangements or None, route_kinds=kinds or None,
-        project_data=True)
+        project_data=True, project_ids=project_ids)
     econ = economics.build_economics_report(
         days=days, trend_months=0, now=moment, event_db_path=event_db_path,
         state_db_path=state_db_path, membership_path=membership_path,
@@ -1119,7 +1136,8 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
     fees_section = _fees_section(
         S, period_label, econ.get("headline") or {}, covers, calls,
         _attributed_pricing_partial(econ.get("accounts")), econ.get("groups"),
-        accounts=econ.get("accounts"), window_since=window_since)
+        accounts=econ.get("accounts"), window_since=window_since,
+        profile_only=project_ids is not None)
     sections: list[dict[str, Any]] = []
     sections.append(_report_coverage_section(
         S, period_label, covers=covers, calls=calls, totals=totals,
@@ -1153,20 +1171,31 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
                                    covers, calls))
     sections.append(_spending_section(S, period_label, report.get("billing") or {}, covers, calls))
     sections.append(fees_section)
-    sections.append(_allowances_section(S, cycle_label, list(wx.get("accounts", []))))
+    allowances = _allowances_section(S, cycle_label, list(wx.get("accounts", [])))
+    if project_ids is not None:
+        allowances["heading"] = S["heading_allowances_profile"]
+    sections.append(allowances)
     changes = _changes_section(S, period_label, days, report.get("previous") or {}, totals)
     if changes is not None:
         sections.append(changes)
-    sections.append(_coverage_section(
+    coverage = _coverage_section(
         S, period_label, econ.get("coverage") or {},
-        (wx.get("coverage") or {}).get("reconciliation") or {}))
+        (wx.get("coverage") or {}).get("reconciliation") or {})
+    if project_ids is not None:
+        coverage["heading"] = S["heading_coverage_profile"]
+    sections.append(coverage)
     sections.append({"id": "methodology", "heading": S["heading_methodology"],
                      "window": "", "kind": "notes", "lines": [],
                      "notes": [S["method_local"], S["method_windows"], S["method_value"],
                                S["method_missing"], S["project_method"]]})
 
+    markdown = _render_markdown(S["title"], period_label, generated_label, sections)
+    if project_ids is not None:
+        markdown += "\n## " + S["project_filter"] + "\n\n" + "\n".join(
+            "- `" + project_id + "`" for project_id in sorted(project_ids)) + "\n"
     return {
         "ok": True,
+        "project_ids": sorted(project_ids) if project_ids is not None else [],
         "generated_at": datetime.fromtimestamp(moment, timezone.utc).isoformat().replace("+00:00", "Z"),
         "days": days,
         "lang": lang,
@@ -1174,7 +1203,7 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
         "period": {"label": period_label, "start": window.get("since"),
                    "end": window.get("until"), "timezone": window.get("timezone")},
         "sections": sections,
-        "markdown": _render_markdown(S["title"], period_label, generated_label, sections),
+        "markdown": markdown,
         "filename": filename,
         "empty": calls == 0,
     }

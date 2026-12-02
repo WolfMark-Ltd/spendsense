@@ -8,8 +8,8 @@ const suites = {
   browserless: [
     ['about', 21, true],
     ['analytics', 59], ['budgets', 32, true], ['cache-savings', 37],
-    ['compatibility', 16], ['dashboard-entry', 1], ['digest', 2],
-    ['digest-render', 24, true], ['economics', 32], ['economics-render', 64, true],
+    ['compatibility', 16], ['dashboard-entry', 1], ['digest', 3],
+    ['digest-render', 25, true], ['economics', 32], ['economics-render', 64, true],
     ['membership', 40], ['membership-scope', 100, true], ['memberships-reading', 7, true],
     ['news', 24],
     ['news-editorial', 51], ['news-groups', 52], ['news-layout.chromium', 16],

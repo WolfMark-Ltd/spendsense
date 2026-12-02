@@ -247,6 +247,44 @@ class DigestShapeTests(DigestCase):
         self.assertIn('/synthetic/project', result['markdown'])
         self.assertIn('Unattributed', result['markdown'])
 
+    def test_project_filter_preserves_shared_fee_scope_and_markdown(self):
+        self.standard_fixture()
+        with closing(sqlite3.connect(self.state)) as conn, conn:
+            conn.execute("CREATE TABLE sessions (id TEXT, parent_session_id TEXT, model_config TEXT, cwd TEXT, git_repo_root TEXT)")
+            conn.executemany("INSERT INTO sessions VALUES (?, NULL, NULL, ?, ?)", [
+                ("a", "/synthetic/one", "/synthetic/one"),
+                ("b", "/synthetic/two", "/synthetic/two"),
+            ])
+        with closing(sqlite3.connect(self.events)) as conn, conn:
+            conn.execute("UPDATE calls SET session_id='a' WHERE event_id IN ('event-0', 'event-3')")
+            conn.execute("UPDATE calls SET session_id='b' WHERE event_id='event-1'")
+        aid = analytics._project_identity({"session_id": "a"}, {"a": ("/synthetic/one", "repository")})[0]
+        bid = analytics._project_identity({"session_id": "b"}, {"b": ("/synthetic/two", "repository")})[0]
+        for lang in ("en", "zh"):
+            whole = self.report(lang=lang)
+            for ids, count in [({aid}, 1), ({aid, bid}, 2), ({"unattributed"}, 1), ({"f" * 64}, 0)]:
+                with self.subTest(lang=lang, ids=ids):
+                    result = self.report(lang=lang, project_ids=ids)
+                    expected = analytics.build_analytics_report(
+                        self.events, state_db_path=self.state, days=7, now=NOW,
+                        catalogue=self.book, profiles_path=self.profiles,
+                        project_data=True, project_ids=ids)
+                    usage = self.section(result, "usage")
+                    self.assertEqual(usage["lines"][0]["value"], str(expected["totals"]["calls"]))
+                    self.assertEqual(expected["totals"]["calls"], count)
+                    fees = self.section(result, "fees")
+                    self.assertEqual(fees["lines"], self.section(whole, "fees")["lines"][:2])
+                    self.assertEqual(fees["heading"], D.STRINGS[lang]["heading_fees_profile"])
+                    self.assertEqual(self.section(result, "allowances")["heading"], D.STRINGS[lang]["heading_allowances_profile"])
+                    self.assertEqual(self.section(result, "coverage")["heading"], D.STRINGS[lang]["heading_coverage_profile"])
+                    self.assertEqual(result["project_ids"], sorted(ids))
+                    for project_id in ids:
+                        self.assertIn(project_id, result["markdown"])
+                    if aid in ids:
+                        self.assertIn("/synthetic/one", result["markdown"])
+                    if bid not in ids:
+                        self.assertNotIn("/synthetic/two", result["markdown"])
+
     def test_usage_figures_match_analytics(self):
         self.standard_fixture()
         result = self.report()

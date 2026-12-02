@@ -10012,15 +10012,18 @@ function weatherQuery(identity = membershipIdentityNow(), native = false) {
   }
 }
 
-function digestQuery(identity = membershipIdentityNow(), days = 30, lang = 'en') {
-  const queryKey = [ID, 'digest-report', membershipDataIdentity(identity), days, lang]
+function digestQuery(identity = membershipIdentityNow(), days = 30, lang = 'en', selected = []) {
+  const ids = [...selected].sort()
+  const queryKey = [ID, 'digest-report', membershipDataIdentity(identity), days, lang, ...ids]
   return {
     queryKey,
     queryFn: async () => {
       noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
-      const result = await rest(`/reports/digest?days=${days}&lang=${lang}`)
+      const params = new URLSearchParams({ days: String(days), lang })
+      if (ids.length) params.set('selected', ids.join(','))
+      const result = await rest(`/reports/digest?${params}`)
       if (!result || result.ok === false) throw new Error(result?.error || 'Report is unavailable.')
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       return { ...result, identity }
@@ -12831,28 +12834,37 @@ function DigestReportsPage({ onProjects } = {}) {
   const [actionFeedback, setActionFeedback] = useState(null)
   const identity = useValue($membershipIdentity)
   const days = useValue($digestDays)
+  const lang = uiLocale(t)
+  const [selection, setSelection] = useState({ identity, ids: [] })
+  const selected = selection.identity === identity ? selection.ids : []
+  const selectionKey = [...selected].sort().join(',')
+  const allProjects = useQuery(projectsQuery(identity, days))
+  const options = membershipDataVisible(allProjects.data?.identity, identity) ? allProjects.data.projects || [] : []
   const actionGeneration = useRef(0)
-  const actionScope = useRef({ identity, days, generation: 0 })
-  actionScope.current = { ...actionScope.current, identity, days }
+  const actionScope = useRef({ identity, days, lang, selectionKey, generation: 0 })
+  actionScope.current = { ...actionScope.current, identity, days, lang, selectionKey }
   const visibleActionFeedback = actionFeedback?.identity === identity && actionFeedback?.days === days
+    && actionFeedback?.lang === lang && actionFeedback?.selectionKey === selectionKey
     ? actionFeedback : null
   useEffect(() => {
-    actionScope.current = { identity, days, generation: ++actionGeneration.current }
+    actionScope.current = { identity, days, lang, selectionKey, generation: ++actionGeneration.current }
     setActionFeedback(null)
-  }, [identity, days])
+  }, [identity, days, lang, selectionKey])
   const clearActionFeedback = () => {
-    actionScope.current = { identity, days, generation: ++actionGeneration.current }
+    actionScope.current = { identity, days, lang, selectionKey, generation: ++actionGeneration.current }
     setActionFeedback(null)
   }
   const runReportAction = action => {
-    const scope = { identity, days, generation: ++actionGeneration.current }
+    const scope = { identity, days, lang, selectionKey, generation: ++actionGeneration.current }
     actionScope.current = scope
     setActionFeedback(null)
     return action(notice => {
       const current = actionScope.current
       if (current.generation === scope.generation
-          && current.identity === scope.identity && current.days === scope.days) {
-        setActionFeedback({ ...notice, identity: scope.identity, days: scope.days })
+          && current.identity === scope.identity && current.days === scope.days
+          && current.lang === scope.lang && current.selectionKey === scope.selectionKey) {
+        setActionFeedback({ ...notice, identity: scope.identity, days: scope.days,
+          lang: scope.lang, selectionKey: scope.selectionKey })
         return true
       }
       return false
@@ -12862,17 +12874,17 @@ function DigestReportsPage({ onProjects } = {}) {
     clearActionFeedback()
     return report.refetch()
   }
-  const lang = uiLocale(t)
-  const report = useQuery(digestQuery(identity, days, lang))
+  const report = useQuery(digestQuery(identity, days, lang, selected))
   const current = membershipDataVisible(report.data?.identity, identity)
     ? report.data : null
   // A cached report only answers the period it was generated for: switching
   // period or locale withholds it until the next explicit Generate.
-  const matches = current && current.days === days && current.lang === lang ? current : null
+  const matches = current && current.days === days && current.lang === lang
+    && [...(current.project_ids || [])].sort().join(',') === selectionKey ? current : null
   const failed = !!(report.error && membershipIdentityCurrent(identity))
   const compatibilityWarning = isBackendCompatibilityError(report.error)
     && hasBackendCompatibilityFailure(identity, report.error.path, 'GET')
-  return jsx(ProductShell, { pageStyles: REPORTS_CSS, children:
+  return jsx(ProductShell, { pageStyles: [REPORTS_CSS, PROJECTS_CSS], children:
     jsxs('div', { className: 'wm-shell wm-reports', children: [
       jsxs('div', { className: 'wm-reports-bar', children: [
         jsx('h2', { children: t('reportsTitle') }),
@@ -12893,6 +12905,10 @@ function DigestReportsPage({ onProjects } = {}) {
               digestDownload(matches, t, onFeedback)), children: t('rpSave') }),
         ] }),
       ] }),
+      jsx(ProjectPicker, { rows: options, selected, t, onChange: ids => {
+        clearActionFeedback(); setSelection({ identity, ids })
+      } }),
+      allProjects.error ? jsx('p', { role: 'alert', children: t('projectError') }) : null,
       visibleActionFeedback ? jsx('p', { className: 'wm-report-feedback',
         role: visibleActionFeedback.kind === 'error' ? 'alert' : 'status',
         'aria-live': visibleActionFeedback.kind === 'error' ? 'assertive' : 'polite',

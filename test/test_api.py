@@ -295,6 +295,17 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.json()["markdown"], "# Digest\n")
         builder.assert_called_once_with(days=7, lang="en")
 
+    def test_digest_validates_and_forwards_project_selection(self):
+        project = "a" * 64
+        with patch.object(plugin_api.digest, "build_digest", return_value={"ok": True}) as builder:
+            response = self.client.get("/api/plugins/spend-sense/reports/digest",
+                                       params={"selected": f"{project},unattributed"})
+        self.assertEqual(response.status_code, 200)
+        builder.assert_called_once_with(days=30, lang="en", project_ids={project, "unattributed"})
+        for value in ("", "bad", f"{project},", "A" * 64):
+            self.assertEqual(self.client.get("/api/plugins/spend-sense/reports/digest",
+                                            params={"selected": value}).status_code, 422)
+
     def test_digest_rejects_other_windows_and_languages(self):
         bad_days = self.client.get("/api/plugins/spend-sense/reports/digest",
                                    params={"days": 5})
