@@ -106,6 +106,13 @@ past a red check to "see the rest".
      `REQUIRED_BACKEND_CONTRACT`.
    - `shasum -a 256 desktop/plugin.js` — the approved Desktop digest;
      export it as `APPROVED_DESKTOP_SHA` for the digest checks below.
+   - The previous release's digest, without a second checkout:
+     ```bash
+     PREV_DESKTOP_SHA=$(git show $PREV:desktop/plugin.js | shasum -a 256 | cut -d' ' -f1)
+     ```
+     Stages that verify the `$PREV` build compare against this, not the
+     candidate digest (same for any `$MISMATCH_SHA` build: substitute its
+     SHA in the same command).
 3. Run the pairing-contract fixture suite (labels apply: these stub the
    Hermes SDK, they do not launch the native app):
    ```bash
@@ -137,8 +144,11 @@ Export the per-case environment first (see the isolation contract), with
    route is Webapp-gated and answers 404 on plain `serve`, so the
    procedure calls the function instead). No helper file is needed; the
    snippet below discovers the isolated home's committed interpreter
-   from its own `facts.json` and fails loudly if discovery is ambiguous:
+   from its own `facts.json` and fails loudly if discovery is ambiguous.
+   It compares the published digest against `$EXPECTED_DESKTOP_SHA`,
+   which each stage sets to the digest of the release it just installed:
    ```bash
+   EXPECTED_DESKTOP_SHA=$APPROVED_DESKTOP_SHA
    HERMES_SRC=$(hermes --version | sed -n 's/^Install directory: //p')
    test -n "$HERMES_SRC" -a -f "$HERMES_SRC/hermes_cli/desktop_plugin_halves.py"
    VENV_PY=$(python3 -c "
@@ -165,11 +175,12 @@ Export the per-case environment first (see the isolation contract), with
    print("published sha256:", hashlib.sha256(pub.read_bytes()).hexdigest() if pub.exists() else "ABSENT")
    EOF
    test "$(shasum -a 256 "$HERMES_HOME/desktop-plugins/spend-sense/plugin.js" | cut -d' ' -f1)" \
-     = "$APPROVED_DESKTOP_SHA"
+     = "$EXPECTED_DESKTOP_SHA"
    ```
    Expect `touched: ["<home>/desktop-plugins/spend-sense"]`, no `REFUSED`,
-   and the published digest equal to the approved digest. Later stages
-   reuse this same snippet; only the case (hence `$HERMES_HOME`) changes.
+   and the published digest equal to the expected digest. Later stages
+   reuse this same snippet; only the case (hence `$HERMES_HOME`) and the
+   expected digest change.
 4. Start the isolated backend (isolation-contract block) and read the live
    pairing triple from `/health`: `version`, `build.revision == $REF`,
    `build.desktop_sha256` equal to both the published file digest and the
@@ -212,7 +223,8 @@ data; the isolated home starts with no credentials.
 ## Stage 3 — Upgrade from the previous release
 
 Use a second isolated home installed at `$PREV` (Stage 1 with `$REF :=
-$PREV`), seeded per Stage 2, then moved to `$REF`:
+$PREV` and `$EXPECTED_DESKTOP_SHA := $PREV_DESKTOP_SHA`), seeded per
+Stage 2, then moved to `$REF`:
 
 1. `hermes plugins check-updates` (read-only). Note: a pinned plugin
    reports `up to date` with no Latest version — pin moves are always
@@ -227,9 +239,9 @@ $PREV`), seeded per Stage 2, then moved to `$REF`:
    ```
 4. Before restarting anything, re-hash every JSON store: the installer
    must leave them byte-identical.
-5. Restart the isolated backend, reconcile via the Stage 1 snippet, and
-   confirm the published digest now equals the candidate's approved
-   digest.
+5. Set `$EXPECTED_DESKTOP_SHA := $APPROVED_DESKTOP_SHA`, restart the
+   isolated backend, reconcile via the Stage 1 snippet, and confirm the
+   published digest now equals the candidate's approved digest.
 6. Re-read `/health` plus every Stage 2 payload. Expect: new version/revision/contract/digest, identical
    memberships (plan, override, seats, exhaustion), billing, budgets, FX,
    and identical analytics totals (calls, tokens, `list_usd`, priced share).
@@ -238,7 +250,8 @@ $PREV`), seeded per Stage 2, then moved to `$REF`:
 
 ## Stage 4 — Same-version reinstall
 
-Re-run the Stage 3 move with the already-installed `$REF`:
+Re-run the Stage 3 move with the already-installed `$REF`
+(`$EXPECTED_DESKTOP_SHA` stays the candidate digest):
 
 1. All JSON stores stay byte-identical.
 2. With the backend running, reconcile via the Stage 1 snippet: it
@@ -256,7 +269,9 @@ level and label the evidence honestly:
    isolated home and read its `/health` triple. Let `$MISMATCH_SHA` be the
    older contract-divergent SHA under test. If the installer cannot
    fetch that pin (see Stage 7), self-clone at it and adopt it (with the
-   case environment exported so `$HERMES_HOME` is the isolated home):
+   case environment exported so `$HERMES_HOME` is the isolated home).
+   Set `$EXPECTED_DESKTOP_SHA` to that build's digest (Stage 0 command
+   with `$MISMATCH_SHA`) before reconciling:
    ```bash
    git clone https://github.com/WolfMark-Ltd/spendsense.git "$HERMES_HOME/plugins/spend-sense"
    git -C "$HERMES_HOME/plugins/spend-sense" checkout -q $MISMATCH_SHA
@@ -289,9 +304,10 @@ detection in isolation:
    bytes and pin its mtime backwards (`touch -t`), simulating a
    timestamp-preserving restore or checkout.
 3. Reconcile via the Stage 1 snippet: expect `touched: []` — the stale
-   copy is kept. Detection is the hash comparison: published digest
-   differs from both the source file and the last backend-advertised
-   `build.desktop_sha256`.
+   copy is kept. Detection is the hash comparison: the published digest
+   still matches the last backend-advertised `build.desktop_sha256` but
+   differs from the changed source file — the copy is stale exactly
+   because the reconciler never looked at the bytes.
 4. Heal: `git checkout -- desktop/plugin.js` in the installed tree,
    `touch` it current, reconcile again via the snippet — the copy
    republishes and source, published and approved digests agree. Only
@@ -300,7 +316,9 @@ detection in isolation:
 
 Upstream `NousResearch/hermes-agent#154773` (open at last check) would make
 both reconcilers compare bytes; until it ships, stale copies remain
-possible and every release must re-verify this stage.
+possible and every release must re-verify this stage. (`$EXPECTED_DESKTOP_SHA`
+stays the candidate digest throughout: the stale copy under test is the
+candidate's own published bytes.)
 
 ## Stage 7 — Failed and interrupted installation
 
@@ -336,13 +354,15 @@ Desktop half, and only the `spend-sense` entry of `.install-metadata.json`.
    ```
    then set `spend-sense.revision` to `$PREV` in
    `$HERMES_HOME/plugins/.install-metadata.json` (that entry only).
-2. Restart the backend, reconcile via the Stage 1 snippet, and confirm
-   the previous digest republishes.
+2. Set `$EXPECTED_DESKTOP_SHA := $PREV_DESKTOP_SHA`, restart the
+   backend, reconcile via the Stage 1 snippet, and confirm the previous
+   digest republishes.
 3. `/health` must report the old version, revision, contract and digest,
    and every Stage 2 payload must read back identically — the older build
    reads the newer build's data.
-4. Re-upgrade with the native Stage 3 move, restart, reconcile via the
-   API, and re-verify the full preservation comparison.
+4. Set `$EXPECTED_DESKTOP_SHA := $APPROVED_DESKTOP_SHA` and re-upgrade
+   with the native Stage 3 move, restart, reconcile via the Stage 1
+   snippet, and re-verify the full preservation comparison.
 
 ## Stage 9 — Captured-data deletion scope
 
