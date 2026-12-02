@@ -403,15 +403,27 @@
         },
         "verification": {
           "checked_at": "2026-12-02",
-          "notes": "Per-user organisation plan. Checked 2026-12-02: $20/user/month on huggingface.co/enterprise and docs/hub/en/enterprise; includes $2/seat/month pooled compute credits shared across compute (PRO-only credit claim corrected).",
+          "notes": "Per-user organisation plan. Re-read 2026-12-02: $20/user/month on huggingface.co/enterprise and docs/hub/en/enterprise. Includes $2 per seat per month of pooled compute credits shared across the organisation (Inference Providers pricing, 2026-12-02); the $2 grant described for PRO is a separate individual benefit.",
           "source_id": "huggingface-pricing",
           "status": "verified"
         }
       },
       "evidence": {
-        "retrieved_at": "2026-12-01",
+        "retrieved_at": "2026-12-02",
         "source_id": "huggingface-pricing",
-        "url": "https://huggingface.co/pricing"
+        "supporting": [
+          {
+            "retrieved_at": "2026-12-02",
+            "source_id": "huggingface-inference-pricing",
+            "url": "https://huggingface.co/docs/inference-providers/main/pricing"
+          },
+          {
+            "retrieved_at": "2026-12-02",
+            "source_id": "huggingface-pricing",
+            "url": "https://huggingface.co/pricing"
+          }
+        ],
+        "url": "https://huggingface.co/docs/hub/en/enterprise"
       },
       "why": "Team is $20 per user per month and was absent from the catalogue; the organisation plans also carry pooled compute credits, not PRO-only inference credits."
     },
@@ -464,15 +476,27 @@
         ],
         "verification": {
           "checked_at": "2026-12-02",
-          "notes": "Enterprise is sold at custom pricing: huggingface.co/enterprise and docs/hub/en/enterprise list 'Custom pricing', while huggingface.co/pricing shows '$500/month per user'. The two official pages conflict, so no amount is recorded. Includes the same pooled $2/seat/month compute credits as Team; Enterprise Plus adds 5% of ACV in credits and is not modelled.",
+          "notes": "Custom pricing: huggingface.co/enterprise and docs/hub/en/enterprise list 'Custom pricing', while huggingface.co/pricing shows '$500/month per user' (both re-read 2026-12-02). The two official pages conflict, so no amount is recorded. Includes the same pooled $2/seat/month compute credits as Team; Enterprise Plus adds 5% of ACV in credits and is not modelled.",
           "source_id": "huggingface-pricing",
           "status": "verified"
         }
       },
       "evidence": {
-        "retrieved_at": "2026-12-01",
+        "retrieved_at": "2026-12-02",
         "source_id": "huggingface-pricing",
-        "url": "https://huggingface.co/docs/hub/en/enterprise"
+        "supporting": [
+          {
+            "retrieved_at": "2026-12-02",
+            "source_id": "huggingface-enterprise",
+            "url": "https://huggingface.co/enterprise"
+          },
+          {
+            "retrieved_at": "2026-12-02",
+            "source_id": "huggingface-inference-pricing",
+            "url": "https://huggingface.co/docs/inference-providers/main/pricing"
+          }
+        ],
+        "url": "https://huggingface.co/pricing"
       },
       "why": "Enterprise is a real plan with no settled list price (custom pricing on two official pages, $500/user/month on the pricing page). Recorded unpriced with the conflict stated rather than hardcoding a disputed fee."
     },
@@ -904,7 +928,7 @@
       "why": "Max list price re-read on 1 Dec 2026: $168/month unchanged. Moving checked_at forward records the fresh check without changing the status."
     }
   ],
-  "created_at": "2026-12-02T05:16:20+00:00",
+  "created_at": "2026-12-02T05:52:48+00:00",
   "decisions": {},
   "diff": {
     "blocking": [
@@ -968,17 +992,6 @@
         "action": "windows_changed",
         "after": [
           {
-            "amount": null,
-            "currency": null,
-            "detail": "",
-            "duration_minutes": 10080,
-            "id": "current-week",
-            "kind": "rolling",
-            "label": "Current week",
-            "limit": "percent",
-            "scope": "account"
-          },
-          {
             "amount": 200.0,
             "currency": "USD",
             "detail": "$200 a month in Claude Platform API credits, up from $100 on Max. A credit grant for building on the API, not a subscription usage allowance.",
@@ -987,6 +1000,17 @@
             "kind": "monthly",
             "label": "Claude Platform API credits",
             "limit": "credit_value_usd",
+            "scope": "account"
+          },
+          {
+            "amount": null,
+            "currency": null,
+            "detail": "",
+            "duration_minutes": 10080,
+            "id": "current-week",
+            "kind": "rolling",
+            "label": "Current week",
+            "limit": "percent",
             "scope": "account"
           }
         ],
@@ -1013,7 +1037,7 @@
         "key": "windows_changed:anthropic.claude-max-20x",
         "materiality": "material",
         "plan_id": "anthropic.claude-max-20x",
-        "summary": "Claude Ultra: windows [{'id': 'current-week', 'label': 'Current week', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'percent', 'scope': 'account', 'amount': None, 'currency': None, 'detail': ''}] \u2192 [{'amount': None, 'currency': None, 'detail': '', 'duration_minutes': 10080, 'id': 'current-week', 'kind': 'rolling', 'label': 'Current week', 'limit': 'percent', 'scope': 'account'}, {'id': 'api-credits-month', 'label': 'Claude Platform API credits', 'kind': 'monthly', 'duration_minutes': None, 'limit': 'credit_value_usd', 'scope': 'account', 'amount': 200.0, 'currency': 'USD', 'detail': '$200 a month in Claude Platform API credits, up from $100 on Max. A credit grant for building on the API, not a subscription usage allowance.'}] \u2014 Ultra's included API credit grant is published ('$200 a month in API credits, up from $100 on Max') and was not recorded."
+        "summary": "Claude Ultra: windows [{'id': 'current-week', 'label': 'Current week', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'percent', 'scope': 'account', 'amount': None, 'currency': None, 'detail': ''}] \u2192 [{'amount': 200.0, 'currency': 'USD', 'detail': '$200 a month in Claude Platform API credits, up from $100 on Max. A credit grant for building on the API, not a subscription usage allowance.', 'duration_minutes': None, 'id': 'api-credits-month', 'kind': 'monthly', 'label': 'Claude Platform API credits', 'limit': 'credit_value_usd', 'scope': 'account'}, {'amount': None, 'currency': None, 'detail': '', 'duration_minutes': 10080, 'id': 'current-week', 'kind': 'rolling', 'label': 'Current week', 'limit': 'percent', 'scope': 'account'}] \u2014 Ultra's included API credit grant is published ('$200 a month in API credits, up from $100 on Max') and was not recorded."
       },
       {
         "action": "name_changed",
@@ -1073,6 +1097,17 @@
         "action": "windows_changed",
         "after": [
           {
+            "amount": 100.0,
+            "currency": "USD",
+            "detail": "$100 a month in Claude Platform API credits, included with Max. A credit grant for building on the API, not a subscription usage allowance.",
+            "duration_minutes": null,
+            "id": "api-credits-month",
+            "kind": "monthly",
+            "label": "Claude Platform API credits",
+            "limit": "credit_value_usd",
+            "scope": "account"
+          },
+          {
             "amount": null,
             "currency": null,
             "detail": "",
@@ -1115,17 +1150,6 @@
             "label": "Sonnet week",
             "limit": "percent",
             "scope": "model"
-          },
-          {
-            "amount": 100.0,
-            "currency": "USD",
-            "detail": "$100 a month in Claude Platform API credits, included with Max. A credit grant for building on the API, not a subscription usage allowance.",
-            "duration_minutes": null,
-            "id": "api-credits-month",
-            "kind": "monthly",
-            "label": "Claude Platform API credits",
-            "limit": "credit_value_usd",
-            "scope": "account"
           }
         ],
         "authored": true,
@@ -1184,7 +1208,7 @@
         "key": "windows_changed:anthropic.claude-max-5x",
         "materiality": "material",
         "plan_id": "anthropic.claude-max-5x",
-        "summary": "Claude Max 5x: windows [{'id': 'current-session', 'label': 'Current session', 'kind': 'rolling', 'duration_minutes': 300, 'limit': 'percent', 'scope': 'account', 'amount': None, 'currency': None, 'detail': ''}, {'id': 'current-week', 'label': 'Current week', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'percent', 'scope': 'account', 'amount': None, 'currency': None, 'detail': ''}, {'id': 'opus-week', 'label': 'Opus week', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'percent', 'scope': 'model', 'amount': None, 'currency': None, 'detail': ''}, {'id': 'sonnet-week', 'label': 'Sonnet week', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'percent', 'scope': 'model', 'amount': None, 'currency': None, 'detail': ''}] \u2192 [{'amount': None, 'currency': None, 'detail': '', 'duration_minutes': 300, 'id': 'current-session', 'kind': 'rolling', 'label': 'Current session', 'limit': 'percent', 'scope': 'account'}, {'amount': None, 'currency': None, 'detail': '', 'duration_minutes': 10080, 'id': 'current-week', 'kind': 'rolling', 'label': 'Current week', 'limit': 'percent', 'scope': 'account'}, {'amount': None, 'currency': None, 'detail': '', 'duration_minutes': 10080, 'id': 'opus-week', 'kind': 'rolling', 'label': 'Opus week', 'limit': 'percent', 'scope': 'model'}, {'amount': None, 'currency': None, 'detail': '', 'duration_minutes': 10080, 'id': 'sonnet-week', 'kind': 'rolling', 'label': 'Sonnet week', 'limit': 'percent', 'scope': 'model'}, {'id': 'api-credits-month', 'label': 'Claude Platform API credits', 'kind': 'monthly', 'duration_minutes': None, 'limit': 'credit_value_usd', 'scope': 'account', 'amount': 100.0, 'currency': 'USD', 'detail': '$100 a month in Claude Platform API credits, included with Max. A credit grant for building on the API, not a subscription usage allowance.'}] \u2014 The included API credit grant is published on claude.com/pricing ('$100 a month in API credits to build on the Claude Platform') and was not recorded."
+        "summary": "Claude Max 5x: windows [{'id': 'current-session', 'label': 'Current session', 'kind': 'rolling', 'duration_minutes': 300, 'limit': 'percent', 'scope': 'account', 'amount': None, 'currency': None, 'detail': ''}, {'id': 'current-week', 'label': 'Current week', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'percent', 'scope': 'account', 'amount': None, 'currency': None, 'detail': ''}, {'id': 'opus-week', 'label': 'Opus week', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'percent', 'scope': 'model', 'amount': None, 'currency': None, 'detail': ''}, {'id': 'sonnet-week', 'label': 'Sonnet week', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'percent', 'scope': 'model', 'amount': None, 'currency': None, 'detail': ''}] \u2192 [{'amount': 100.0, 'currency': 'USD', 'detail': '$100 a month in Claude Platform API credits, included with Max. A credit grant for building on the API, not a subscription usage allowance.', 'duration_minutes': None, 'id': 'api-credits-month', 'kind': 'monthly', 'label': 'Claude Platform API credits', 'limit': 'credit_value_usd', 'scope': 'account'}, {'amount': None, 'currency': None, 'detail': '', 'duration_minutes': 300, 'id': 'current-session', 'kind': 'rolling', 'label': 'Current session', 'limit': 'percent', 'scope': 'account'}, {'amount': None, 'currency': None, 'detail': '', 'duration_minutes': 10080, 'id': 'current-week', 'kind': 'rolling', 'label': 'Current week', 'limit': 'percent', 'scope': 'account'}, {'amount': None, 'currency': None, 'detail': '', 'duration_minutes': 10080, 'id': 'opus-week', 'kind': 'rolling', 'label': 'Opus week', 'limit': 'percent', 'scope': 'model'}, {'amount': None, 'currency': None, 'detail': '', 'duration_minutes': 10080, 'id': 'sonnet-week', 'kind': 'rolling', 'label': 'Sonnet week', 'limit': 'percent', 'scope': 'model'}] \u2014 The included API credit grant is published on claude.com/pricing ('$100 a month in API credits to build on the Claude Platform') and was not recorded."
       },
       {
         "action": "verification_changed",
@@ -1275,7 +1299,7 @@
             ],
             "verification": {
               "checked_at": "2026-12-02",
-              "notes": "Enterprise is sold at custom pricing: huggingface.co/enterprise and docs/hub/en/enterprise list 'Custom pricing', while huggingface.co/pricing shows '$500/month per user'. The two official pages conflict, so no amount is recorded. Includes the same pooled $2/seat/month compute credits as Team; Enterprise Plus adds 5% of ACV in credits and is not modelled.",
+              "notes": "Custom pricing: huggingface.co/enterprise and docs/hub/en/enterprise list 'Custom pricing', while huggingface.co/pricing shows '$500/month per user' (both re-read 2026-12-02). The two official pages conflict, so no amount is recorded. Includes the same pooled $2/seat/month compute credits as Team; Enterprise Plus adds 5% of ACV in credits and is not modelled.",
               "source_id": "huggingface-pricing",
               "status": "verified"
             }
@@ -1284,9 +1308,21 @@
         "authored": true,
         "before": null,
         "evidence": {
-          "retrieved_at": "2026-12-01",
+          "retrieved_at": "2026-12-02",
           "source_id": "huggingface-pricing",
-          "url": "https://huggingface.co/docs/hub/en/enterprise"
+          "supporting": [
+            {
+              "retrieved_at": "2026-12-02",
+              "source_id": "huggingface-enterprise",
+              "url": "https://huggingface.co/enterprise"
+            },
+            {
+              "retrieved_at": "2026-12-02",
+              "source_id": "huggingface-inference-pricing",
+              "url": "https://huggingface.co/docs/inference-providers/main/pricing"
+            }
+          ],
+          "url": "https://huggingface.co/pricing"
         },
         "family": "huggingface",
         "key": "plan_added:huggingface.enterprise",
@@ -1355,7 +1391,7 @@
             },
             "verification": {
               "checked_at": "2026-12-02",
-              "notes": "Per-user organisation plan. Checked 2026-12-02: $20/user/month on huggingface.co/enterprise and docs/hub/en/enterprise; includes $2/seat/month pooled compute credits shared across compute (PRO-only credit claim corrected).",
+              "notes": "Per-user organisation plan. Re-read 2026-12-02: $20/user/month on huggingface.co/enterprise and docs/hub/en/enterprise. Includes $2 per seat per month of pooled compute credits shared across the organisation (Inference Providers pricing, 2026-12-02); the $2 grant described for PRO is a separate individual benefit.",
               "source_id": "huggingface-pricing",
               "status": "verified"
             }
@@ -1364,9 +1400,21 @@
         "authored": true,
         "before": null,
         "evidence": {
-          "retrieved_at": "2026-12-01",
+          "retrieved_at": "2026-12-02",
           "source_id": "huggingface-pricing",
-          "url": "https://huggingface.co/pricing"
+          "supporting": [
+            {
+              "retrieved_at": "2026-12-02",
+              "source_id": "huggingface-inference-pricing",
+              "url": "https://huggingface.co/docs/inference-providers/main/pricing"
+            },
+            {
+              "retrieved_at": "2026-12-02",
+              "source_id": "huggingface-pricing",
+              "url": "https://huggingface.co/pricing"
+            }
+          ],
+          "url": "https://huggingface.co/docs/hub/en/enterprise"
         },
         "family": "huggingface",
         "key": "plan_added:huggingface.team",
@@ -1927,17 +1975,6 @@
         "action": "windows_changed",
         "after": [
           {
-            "amount": 10000.0,
-            "currency": null,
-            "detail": "1x the Lite allowance.",
-            "duration_minutes": 10080,
-            "id": "weekly-credits",
-            "kind": "rolling",
-            "label": "Weekly credits",
-            "limit": "credits",
-            "scope": "account"
-          },
-          {
             "amount": 2000.0,
             "currency": null,
             "detail": "2,000 credits per rolling 5 hours; quota releases five hours after consumption.",
@@ -1945,6 +1982,17 @@
             "id": "five-hour-credits",
             "kind": "rolling",
             "label": "5-hour credits",
+            "limit": "credits",
+            "scope": "account"
+          },
+          {
+            "amount": 10000.0,
+            "currency": null,
+            "detail": "1x the Lite allowance.",
+            "duration_minutes": 10080,
+            "id": "weekly-credits",
+            "kind": "rolling",
+            "label": "Weekly credits",
             "limit": "credits",
             "scope": "account"
           }
@@ -1972,7 +2020,7 @@
         "key": "windows_changed:zai-coding-plan.lite",
         "materiality": "material",
         "plan_id": "zai-coding-plan.lite",
-        "summary": "GLM Coding Plan Lite: windows [{'id': 'weekly-credits', 'label': 'Weekly credits', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'credits', 'scope': 'account', 'amount': 10000.0, 'currency': None, 'detail': '1x the Lite allowance.'}] \u2192 [{'amount': 10000.0, 'currency': None, 'detail': '1x the Lite allowance.', 'duration_minutes': 10080, 'id': 'weekly-credits', 'kind': 'rolling', 'label': 'Weekly credits', 'limit': 'credits', 'scope': 'account'}, {'id': 'five-hour-credits', 'label': '5-hour credits', 'kind': 'rolling', 'duration_minutes': 300, 'limit': 'credits', 'scope': 'account', 'amount': 2000.0, 'currency': None, 'detail': '2,000 credits per rolling 5 hours; quota releases five hours after consumption.'}] \u2014 Each plan carries a 5-hour credit limit as well as the weekly one (2,000 per 5 hours against 10,000 weekly). Only the weekly window was recorded."
+        "summary": "GLM Coding Plan Lite: windows [{'id': 'weekly-credits', 'label': 'Weekly credits', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'credits', 'scope': 'account', 'amount': 10000.0, 'currency': None, 'detail': '1x the Lite allowance.'}] \u2192 [{'amount': 2000.0, 'currency': None, 'detail': '2,000 credits per rolling 5 hours; quota releases five hours after consumption.', 'duration_minutes': 300, 'id': 'five-hour-credits', 'kind': 'rolling', 'label': '5-hour credits', 'limit': 'credits', 'scope': 'account'}, {'amount': 10000.0, 'currency': None, 'detail': '1x the Lite allowance.', 'duration_minutes': 10080, 'id': 'weekly-credits', 'kind': 'rolling', 'label': 'Weekly credits', 'limit': 'credits', 'scope': 'account'}] \u2014 Each plan carries a 5-hour credit limit as well as the weekly one (2,000 per 5 hours against 10,000 weekly). Only the weekly window was recorded."
       },
       {
         "action": "verification_note_changed",
@@ -2016,17 +2064,6 @@
         "action": "windows_changed",
         "after": [
           {
-            "amount": 140000.0,
-            "currency": null,
-            "detail": "14x the Lite allowance.",
-            "duration_minutes": 10080,
-            "id": "weekly-credits",
-            "kind": "rolling",
-            "label": "Weekly credits",
-            "limit": "credits",
-            "scope": "account"
-          },
-          {
             "amount": 28000.0,
             "currency": null,
             "detail": "28,000 credits per rolling 5 hours; quota releases five hours after consumption.",
@@ -2034,6 +2071,17 @@
             "id": "five-hour-credits",
             "kind": "rolling",
             "label": "5-hour credits",
+            "limit": "credits",
+            "scope": "account"
+          },
+          {
+            "amount": 140000.0,
+            "currency": null,
+            "detail": "14x the Lite allowance.",
+            "duration_minutes": 10080,
+            "id": "weekly-credits",
+            "kind": "rolling",
+            "label": "Weekly credits",
             "limit": "credits",
             "scope": "account"
           }
@@ -2061,7 +2109,7 @@
         "key": "windows_changed:zai-coding-plan.max",
         "materiality": "material",
         "plan_id": "zai-coding-plan.max",
-        "summary": "GLM Coding Plan Max: windows [{'id': 'weekly-credits', 'label': 'Weekly credits', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'credits', 'scope': 'account', 'amount': 140000.0, 'currency': None, 'detail': '14x the Lite allowance.'}] \u2192 [{'amount': 140000.0, 'currency': None, 'detail': '14x the Lite allowance.', 'duration_minutes': 10080, 'id': 'weekly-credits', 'kind': 'rolling', 'label': 'Weekly credits', 'limit': 'credits', 'scope': 'account'}, {'id': 'five-hour-credits', 'label': '5-hour credits', 'kind': 'rolling', 'duration_minutes': 300, 'limit': 'credits', 'scope': 'account', 'amount': 28000.0, 'currency': None, 'detail': '28,000 credits per rolling 5 hours; quota releases five hours after consumption.'}] \u2014 Each plan carries a 5-hour credit limit as well as the weekly one (28,000 per 5 hours against 140,000 weekly). Only the weekly window was recorded."
+        "summary": "GLM Coding Plan Max: windows [{'id': 'weekly-credits', 'label': 'Weekly credits', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'credits', 'scope': 'account', 'amount': 140000.0, 'currency': None, 'detail': '14x the Lite allowance.'}] \u2192 [{'amount': 28000.0, 'currency': None, 'detail': '28,000 credits per rolling 5 hours; quota releases five hours after consumption.', 'duration_minutes': 300, 'id': 'five-hour-credits', 'kind': 'rolling', 'label': '5-hour credits', 'limit': 'credits', 'scope': 'account'}, {'amount': 140000.0, 'currency': None, 'detail': '14x the Lite allowance.', 'duration_minutes': 10080, 'id': 'weekly-credits', 'kind': 'rolling', 'label': 'Weekly credits', 'limit': 'credits', 'scope': 'account'}] \u2014 Each plan carries a 5-hour credit limit as well as the weekly one (28,000 per 5 hours against 140,000 weekly). Only the weekly window was recorded."
       },
       {
         "action": "verification_note_changed",
@@ -2105,17 +2153,6 @@
         "action": "windows_changed",
         "after": [
           {
-            "amount": 60000.0,
-            "currency": null,
-            "detail": "6x the Lite allowance.",
-            "duration_minutes": 10080,
-            "id": "weekly-credits",
-            "kind": "rolling",
-            "label": "Weekly credits",
-            "limit": "credits",
-            "scope": "account"
-          },
-          {
             "amount": 12000.0,
             "currency": null,
             "detail": "12,000 credits per rolling 5 hours; quota releases five hours after consumption.",
@@ -2123,6 +2160,17 @@
             "id": "five-hour-credits",
             "kind": "rolling",
             "label": "5-hour credits",
+            "limit": "credits",
+            "scope": "account"
+          },
+          {
+            "amount": 60000.0,
+            "currency": null,
+            "detail": "6x the Lite allowance.",
+            "duration_minutes": 10080,
+            "id": "weekly-credits",
+            "kind": "rolling",
+            "label": "Weekly credits",
             "limit": "credits",
             "scope": "account"
           }
@@ -2150,7 +2198,7 @@
         "key": "windows_changed:zai-coding-plan.pro",
         "materiality": "material",
         "plan_id": "zai-coding-plan.pro",
-        "summary": "GLM Coding Plan Pro: windows [{'id': 'weekly-credits', 'label': 'Weekly credits', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'credits', 'scope': 'account', 'amount': 60000.0, 'currency': None, 'detail': '6x the Lite allowance.'}] \u2192 [{'amount': 60000.0, 'currency': None, 'detail': '6x the Lite allowance.', 'duration_minutes': 10080, 'id': 'weekly-credits', 'kind': 'rolling', 'label': 'Weekly credits', 'limit': 'credits', 'scope': 'account'}, {'id': 'five-hour-credits', 'label': '5-hour credits', 'kind': 'rolling', 'duration_minutes': 300, 'limit': 'credits', 'scope': 'account', 'amount': 12000.0, 'currency': None, 'detail': '12,000 credits per rolling 5 hours; quota releases five hours after consumption.'}] \u2014 Each plan carries a 5-hour credit limit as well as the weekly one (12,000 per 5 hours against 60,000 weekly). Only the weekly window was recorded."
+        "summary": "GLM Coding Plan Pro: windows [{'id': 'weekly-credits', 'label': 'Weekly credits', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'credits', 'scope': 'account', 'amount': 60000.0, 'currency': None, 'detail': '6x the Lite allowance.'}] \u2192 [{'amount': 12000.0, 'currency': None, 'detail': '12,000 credits per rolling 5 hours; quota releases five hours after consumption.', 'duration_minutes': 300, 'id': 'five-hour-credits', 'kind': 'rolling', 'label': '5-hour credits', 'limit': 'credits', 'scope': 'account'}, {'amount': 60000.0, 'currency': None, 'detail': '6x the Lite allowance.', 'duration_minutes': 10080, 'id': 'weekly-credits', 'kind': 'rolling', 'label': 'Weekly credits', 'limit': 'credits', 'scope': 'account'}] \u2014 Each plan carries a 5-hour credit limit as well as the weekly one (12,000 per 5 hours against 60,000 weekly). Only the weekly window was recorded."
       }
     ],
     "counts": {
@@ -2162,10 +2210,10 @@
     "requires_owner": true
   },
   "history": [],
-  "note": "G08 consolidated source review, restaged 2 Dec 2026 on 0.6.58 main. Corrections unchanged: retire CommandCode Provider; Claude Max + API credits; HF Team/Enterprise (Enterprise custom-priced, pooled compute credits); ChatGPT Business conditional single seat; X team seat tiers; MiniMax annual prices; Z.ai 5-hour credits; OpenCode Teams minimum. Verification re-reads are cosmetic and cannot become news. Activation additionally requires explicit hash-bound approval of 2026-11-06.1.",
+  "note": "G08 consolidated source review, restaged 2 Dec 2026 after PR #143 review. Corrections: retire CommandCode Provider (note tied to the retirement decision); Claude Max + API credits; HF Team/Enterprise (Enterprise custom-priced with the $500 conflict stated; pooled $2/seat/month compute credits separated from the PRO grant); ChatGPT Business conditional single-seat guidance; X team seat tiers; MiniMax annual prices; Z.ai 5-hour credits; OpenCode Teams minimum. Activation requires explicit hash-bound approval of 2026-11-06.1.",
   "observations": [],
   "proposed_version": "2026-12-02.1",
-  "revision_id": "rev-20261202T051620Z-c0f89377c02f",
+  "revision_id": "rev-20261202T055248Z-59e54a16dbd7",
   "sources": [],
   "status": "staged"
 }
