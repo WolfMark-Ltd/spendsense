@@ -106,6 +106,7 @@ function deferred() {
 const transportCtl = controller()
 const intervalHandles = []
 
+const os = {}
 plugin.register({
   rest: transportCtl.transport,
   storage: { get: (_k, d) => d, set() {}, delete() {} },
@@ -117,7 +118,7 @@ plugin.register({
     return () => clearInterval(handle)
   },
   addEventListener: () => () => {},
-  os: {}, pet: null, i18n: { register() {}, t: key => key },
+  os, pet: null, i18n: { register() {}, t: key => key },
 })
 
 const account = (id, extra = {}) => ({
@@ -3269,7 +3270,7 @@ test('recovery clipboard includes raw seat history and membership documents', as
     : call.path === '/membership/plans' ? plansOk()
       : { ok: true, profiles: [], loaded: true, error: '' })
   let copied = ''
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copied = text } } })
+  os.writeClipboard = async text => { copied = text; return true }
   try {
     const container = document.createElement('div'); document.body.appendChild(container)
     const root = ReactDOMClient.createRoot(container); roots.push(root)
@@ -3282,5 +3283,5 @@ test('recovery clipboard includes raw seat history and membership documents', as
     assert.deepEqual(bundle.route_entitlements, entitlementStore)
     assert.deepEqual(bundle.budget_guardrails.budgets, [])
     assert.equal(bundle.budget_guardrails.rev, 'fixture')
-  } finally { delete navigator.clipboard }
+  } finally { delete os.writeClipboard }
 })
