@@ -381,6 +381,10 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
             # The accepted lifecycle state (for example a retirement) stands;
             # the price itself was already applied above.
             continue
+        if (row.get("verification") or {}).get("status") == "retired":
+            # A retirement persists until an accepted verification change says
+            # otherwise; a price-only revision must not revive the plan.
+            continue
         observation = families.get(str(change.get("family")))
         observed_row = next((item for item in (observation or {}).get("plans") or []
                              if item.get("id") == pid), None)
@@ -585,8 +589,11 @@ def _normalise_windows(windows: Any) -> list[dict[str, Any]]:
     storing the authored order would re-report the same windows as a change on
     every re-stage.
     """
+    entries = list(windows or [])
+    if any(not isinstance(window, Mapping) for window in entries):
+        raise ValueError("windows must be objects, not malformed entries")
     cleaned = [{k: v for k, v in window.items() if k != "scope_explicit"}
-               for window in (windows or []) if isinstance(window, Mapping)]
+               for window in entries]
     return sorted(cleaned, key=lambda window: str(window.get("id") or ""))
 
 
@@ -676,6 +683,8 @@ def _normalise_preconditions(requires: Iterable[str],
             field = str(entry.get("field") or "").strip()
             if not plan_id or not field or "value" not in entry:
                 raise ValueError("precondition plan_field needs plan_id, field and value")
+            if isinstance(entry.get("value"), (list, dict)):
+                raise ValueError("precondition plan_field value must be a scalar")
             cleaned.append({"kind": "plan_field", "plan_id": plan_id, "field": field,
                             "value": entry.get("value")})
         else:
@@ -1040,7 +1049,14 @@ def activation_problems(revision: Mapping[str, Any], catalogue: Mapping[str, Any
                 f"required revision {required_id} did not produce the active catalogue bytes")
         if not _has_named_approval(dependency):
             problems.append(f"required revision {required_id} has no complete named approval")
-    for requirement in revision.get("preconditions") or []:
+    try:
+        requirements = _normalise_preconditions(
+            revision.get("requires") or [], revision.get("preconditions"),
+            revision_id=str(revision.get("revision_id") or ""))
+    except (ValueError, TypeError) as exc:
+        problems.append(f"precondition: {exc}")
+        requirements = []
+    for requirement in requirements:
         kind = str(requirement.get("kind") or "")
         if kind == "decision":
             required_id = str(requirement.get("revision_id") or "")
@@ -1057,10 +1073,19 @@ def activation_problems(revision: Mapping[str, Any], catalogue: Mapping[str, Any
             expected = requirement.get("value")
             plan = next((item for item in catalogue.get("plans") or []
                          if item.get("id") == plan_id), None)
+            if plan is None:
+                problems.append(f"required plan {plan_id} is missing from the active catalogue")
+                continue
             actual: Any = plan
+            present = True
             for part in field.split("."):
-                actual = (actual or {}).get(part) if isinstance(actual, Mapping) else None
-            if actual != expected:
+                if not isinstance(actual, Mapping) or part not in actual:
+                    present = False
+                    break
+                actual = actual[part]
+            if not present:
+                problems.append(f"required plan state {plan_id}.{field} does not exist")
+            elif actual != expected:
                 problems.append(
                     f"required plan state {plan_id}.{field} is {actual!r}, not {expected!r}")
     return problems

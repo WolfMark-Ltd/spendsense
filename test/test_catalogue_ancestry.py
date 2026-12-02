@@ -331,6 +331,106 @@ class RevisionDependencies(AncestryCase):
         self.assertTrue(any("cannot require itself" in problem for problem in problems), problems)
 
 
+class CatalogueSemantics(AncestryCase):
+    def test_a_price_only_revision_keeps_a_retirement(self):
+        path = self.dir / "plans.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        plan = next(p for p in doc["plans"] if p["id"] == "commandcode.provider")
+        plan["verification"]["status"] = "retired"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        seed_approved_ancestry(self.dir)
+        self.active = M.load_plan_catalogue(path)
+        revision = self.stage([price_correction("commandcode.provider", 16.0)])
+        self.approve(revision, {"price_changed:commandcode.provider": "accept"})
+        R.activate(self.dir, revision["revision_id"], by="fixture-owner")
+        final = M.load_plan_catalogue(path)
+        plan = next(p for p in final["plans"] if p["id"] == "commandcode.provider")
+        self.assertEqual(plan["verification"]["status"], "retired")
+        self.assertEqual(plan["price"]["amount"], 16.0)
+
+    def test_malformed_windows_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "windows must be objects"):
+            self.stage([{"plan_id": "opencode-go.go", "field": "windows", "value": [None],
+                         "why": "malformed fixture", "evidence": {"source_id": "opencode-go-plan"}}])
+
+    def test_a_missing_plan_cannot_satisfy_a_null_precondition(self):
+        seed_approved_ancestry(self.dir)
+        revision = self.stage([name_correction("opencode-go.go", "Go (renamed)")],
+                              preconditions=[{"kind": "plan_field", "plan_id": "missing.plan",
+                                              "field": "verification.status", "value": None}])
+        self.approve(revision)
+        problems = R.activation_problems(revision, self.active, self.dir)
+        self.assertTrue(any("required plan missing.plan is missing" in problem for problem in problems),
+                        problems)
+
+    def test_a_missing_field_cannot_satisfy_a_null_precondition(self):
+        seed_approved_ancestry(self.dir)
+        revision = self.stage([name_correction("opencode-go.go", "Go (renamed)")],
+                              preconditions=[{"kind": "plan_field", "plan_id": "opencode-go.go",
+                                              "field": "verification.nope", "value": None}])
+        self.approve(revision)
+        problems = R.activation_problems(revision, self.active, self.dir)
+        self.assertTrue(any("does not exist" in problem for problem in problems), problems)
+
+    def test_a_numeric_field_matches_its_numeric_requirement(self):
+        seed_approved_ancestry(self.dir)
+        revision = self.stage([name_correction("opencode-go.go", "Go (renamed)")],
+                              preconditions=[{"kind": "plan_field", "plan_id": "opencode-go.go",
+                                              "field": "price.amount", "value": 10.0}])
+        self.approve(revision)
+        problems = R.activation_problems(revision, self.active, self.dir)
+        self.assertFalse(any("required plan state" in problem for problem in problems), problems)
+
+    def test_a_padded_decision_precondition_is_still_enforced(self):
+        seed_approved_ancestry(self.dir)
+        predecessor = self.stage([self._retirement(),
+                                  name_correction("opencode-go.go", "Go (renamed)")])
+        key = "verification_changed:commandcode.provider"
+        self.approve(predecessor, {key: "reject", "name_changed:opencode-go.go": "accept"})
+        R.activate(self.dir, predecessor["revision_id"], by="fixture-owner")
+        self.active = M.load_plan_catalogue(self.dir / "plans.json")
+        dependent = self.stage([name_correction("anthropic.claude-max-5x", "Claude Max 5x (renamed)")],
+                               requires=[predecessor["revision_id"]],
+                               preconditions=[{"kind": "decision",
+                                               "revision_id": predecessor["revision_id"], "key": key}])
+        self.approve(dependent)
+        stored = R.load_revision(self.dir, dependent["revision_id"])
+        stored["preconditions"] = [{**stored["preconditions"][0],
+                                    "revision_id": f" {predecessor['revision_id']} "}]
+        (R.revisions_dir(self.dir) / f"{dependent['revision_id']}.json").write_text(
+            json.dumps(stored, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        problems = R.activation_problems(stored, self.active, self.dir)
+        self.assertTrue(any("was not accepted" in problem for problem in problems), problems)
+
+    def _retirement(self):
+        return {"plan_id": "commandcode.provider", "field": "verification_status",
+                "value": "retired", "checked_at": "2026-12-01",
+                "why": "the plan is no longer published",
+                "evidence": {"source_id": "commandcode-pricing"}}
+
+
+class CliHelpers(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "catalogue_maintain", ROOT / "scripts" / "catalogue-maintain.py")
+        assert spec is not None and spec.loader is not None
+        self.cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.cli)
+
+    def test_state_values_keep_the_catalogue_type(self):
+        self.assertEqual(self.cli.state_value("12.0"), 12.0)
+        self.assertIs(self.cli.state_value("true"), True)
+        self.assertEqual(self.cli.state_value("retired"), "retired")
+        with self.assertRaises(ValueError):
+            self.cli.state_value("[1]")
+
+    def test_blank_require_tokens_are_refused(self):
+        self.assertEqual(self.cli.require_tokens(["a,b"]), ["a", "b"])
+        with self.assertRaisesRegex(ValueError, "blank"):
+            self.cli.require_tokens([" "])
+
+
 class SubscriptionNewsEligibility(AncestryCase):
     def test_a_verification_only_revision_cannot_become_subscription_news(self):
         revision = self.stage([verification_refresh("opencode-go.go", "2026-12-02")])

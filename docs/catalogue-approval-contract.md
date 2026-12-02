@@ -67,10 +67,13 @@ predecessor lands:
   required revision must be `accept`. Activating the predecessor proves it ran,
   not that it accepted the change the dependent revision needs.
 - `{"kind": "plan_field", "plan_id": …, "field": …, "value": …}` — the active
-  catalogue must hold that value after activation. The CommandCode wallet uses
-  both: the retirement decision must be accepted *and*
-  `commandcode.provider`'s verification status must be `retired`. A predecessor
-  that activated while rejecting the retirement passes neither.
+  catalogue must hold that value after activation, compared with the type the
+  catalogue stores (a numeric requirement is numeric, not text). The plan and the
+  field must exist: a missing plan or field fails, including when the requirement
+  is `null`. The CommandCode wallet uses both kinds: the retirement decision must
+  be accepted *and* `commandcode.provider`'s verification status must be
+  `retired`. A predecessor that activated while rejecting the retirement passes
+  neither, and a later price-only revision cannot revive the retired plan.
 
 ## Publication eligibility
 

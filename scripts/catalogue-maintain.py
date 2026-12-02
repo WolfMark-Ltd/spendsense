@@ -79,6 +79,29 @@ def _print_diff(report: dict) -> None:
         print("\nNothing blocking: only additions or cosmetic changes.")
 
 
+def require_tokens(entries: list[str]) -> list[str]:
+    """Split repeated/comma-separated --requires values, rejecting blanks."""
+    raw = [part for entry in entries for part in entry.split(",")]
+    if any(not part.strip() for part in raw):
+        raise ValueError("--requires contains a blank revision id")
+    return [part.strip() for part in raw]
+
+
+def state_value(text: str):
+    """Type a --require-state value the way the catalogue stores it.
+
+    Numbers and booleans are JSON scalars; anything else stays text. Lists and
+    objects are refused because a field requirement is a single value.
+    """
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return text
+    if isinstance(parsed, (list, dict)):
+        raise ValueError("a required field value must be a scalar")
+    return parsed
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--catalogue-dir", help="catalogue directory (default: ./catalogue)")
@@ -102,7 +125,8 @@ def main(argv: list[str] | None = None) -> int:
     stage_p.add_argument("--require-decision", action="append", default=[], metavar="REVISION_ID:KEY",
                          help="a decision the required revision must have accepted")
     stage_p.add_argument("--require-state", action="append", default=[], metavar="PLAN_ID:FIELD=VALUE",
-                         help="a plan field the active catalogue must hold, e.g. plan.verification.status=retired")
+                         help="a plan field the active catalogue must hold, e.g. "
+                              "commandcode.provider:verification.status=retired")
     sub.add_parser("status", help="active version, revisions and archives")
 
     review_p = sub.add_parser("review", help="print a revision's diff")
@@ -183,7 +207,11 @@ def main(argv: list[str] | None = None) -> int:
         if not any(o.get("usable") for o in observations) and not corrections:
             print("No usable observation and no corrections: nothing to stage.", file=sys.stderr)
             return 2
-        required = [part.strip() for entry in args.requires for part in entry.split(",") if part.strip()]
+        try:
+            required = require_tokens(args.requires)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         preconditions = []
         for entry in args.require_decision:
             revision_ref, sep, key = entry.partition(":")
@@ -198,8 +226,13 @@ def main(argv: list[str] | None = None) -> int:
             if not sep or not sep2 or not plan_id.strip() or not field.strip():
                 print(f"--require-state expects PLAN_ID:FIELD=VALUE, got {entry!r}", file=sys.stderr)
                 return 2
+            try:
+                typed = state_value(value)
+            except ValueError as exc:
+                print(f"--require-state {entry!r}: {exc}", file=sys.stderr)
+                return 2
             preconditions.append({"kind": "plan_field", "plan_id": plan_id.strip(),
-                                  "field": field.strip(), "value": value})
+                                  "field": field.strip(), "value": typed})
         revision = revisions.stage(cdir, active, observations, snapshots, note=args.note,
                                    version=args.version, corrections=corrections,
                                    requires=required, preconditions=preconditions)
