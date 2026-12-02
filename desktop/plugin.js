@@ -5191,6 +5191,7 @@ function ledgerTabForHash(hash) {
   if (/billing/.test(value)) return 'costs'
   if (/usage/.test(value)) return 'usage'
   if (/costs/.test(value)) return 'costs'
+  if (/projects/.test(value)) return 'projects'
   if (/reports/.test(value)) return 'reports'
   if (/news/.test(value)) return 'news'
   return 'overview'
@@ -12570,7 +12571,7 @@ const $projectSelection = atom([])
 function projectsQuery(identity, days, selected = [], enabled = true) {
   const ids = [...selected].sort()
   const key = [ID, 'projects', membershipDataIdentity(identity), days, ...ids]
-  return { queryKey: key, enabled, retry: false, staleTime: 30000,
+  return { queryKey: key, enabled, retry: false, staleTime: 30000, refetchInterval: 60000,
     queryFn: async () => {
       noteReadCapture(key, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
@@ -12647,7 +12648,7 @@ function ProjectsPage() {
   const method = jsx(InfoTip, { id: 'project-method', label: t('infoLabel'), text: t('projectMethod'), wide: true })
   const totals = data?.totals
   return jsx(ProductShell, { pageStyles: PROJECTS_CSS, children: jsxs('main', { className: 'wm-shell wm-project-grid', children: [
-    jsx(ProductHeader, { title: t('projectTitle'), actions: jsxs('div', { className:'wm-topactions', children:[method, jsx(ProductButton, { type:'button', className:'wm-button', disabled:!data, onClick:()=>downloadProjectsCsv(data,t), children:t('projectCsv') })] }) }),
+    jsx(ProductHeader, { title: t('projectTitle'), actions: jsxs('div', { className:'wm-topactions', children:[method, jsx(ProductButton, { type:'button', className:'wm-button', disabled:source.isFetching, onClick:()=>{ all.refetch(); if(selected.length) filtered.refetch() }, children:t('usageRefresh') }), jsx(ProductButton, { type:'button', className:'wm-button', disabled:!data, onClick:()=>downloadProjectsCsv(data,t), children:t('projectCsv') })] }) }),
     jsx(AnalyticsSegments, { label: t('projectPeriod'), value: String(days), options: [['1','1d'],['7','7d'],['30','30d'],['90','90d'],['365','365d']], onChange: v => $projectDays.set(Number(v)) }),
     jsx(ProjectPicker, { rows: options, selected, onChange: value => $projectSelection.set(value), t }),
     source.error ? jsx('p', { role: 'alert', children: t('projectError') }) : null,
@@ -12694,11 +12695,12 @@ function ProjectReportsPage({ onBack }) {
   const optionsQuery = useQuery(projectsQuery(identity, days))
   const query = useQuery(projectsQuery(identity, days, selected, false))
   const options = membershipDataVisible(optionsQuery.data?.identity, identity) ? optionsQuery.data.projects || [] : []
-  const report = generated && generated.identity === identity && generated.days === days && generated.selection === [...selected].sort().join(',') ? generated.report : null
+  const language = uiLocale(t)
+  const report = generated && generated.identity === identity && generated.language === language && generated.days === days && generated.selection === [...selected].sort().join(',') ? generated.report : null
   const generate = async () => {
     setGenerated(null); setFeedback(null)
     const result = await query.refetch()
-    if (!result.error && !result.isError && result.data && membershipIdentityCurrent(identity)) setGenerated({ identity, days, selection:[...selected].sort().join(','), report:projectReport(result.data, days, t) })
+    if (!result.error && !result.isError && result.data && membershipIdentityCurrent(identity)) setGenerated({ identity, language, days, selection:[...selected].sort().join(','), report:projectReport(result.data, days, t) })
     else setFeedback({kind:'error', message:t('projectError')})
   }
   return jsx(ProductShell, { pageStyles:[REPORTS_CSS, PROJECTS_CSS], children: jsxs('main', { className:'wm-shell wm-reports wm-project-grid', children:[

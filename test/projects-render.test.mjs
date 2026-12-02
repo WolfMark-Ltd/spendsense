@@ -69,3 +69,21 @@ test('a failed refresh cannot export a cached project report as freshly generate
   assert.ok([...el.querySelectorAll('button')].find(node=>node.textContent==='Copy Markdown').disabled)
   assert.doesNotMatch(el.textContent,/Monthly expenditure/)
 })
+
+test('a generated report is withheld when the interface language changes',async()=>{
+  const el=await boot('en',T.ReportsRoot)
+  await React.act(async()=>[...el.querySelectorAll('button')].find(node=>node.textContent==='Project report').click());await flush(5)
+  await React.act(async()=>[...el.querySelectorAll('button')].find(node=>node.textContent==='Generate report').click());await flush(6)
+  assert.match(el.textContent,/Monthly expenditure/)
+  i18nBackend.t=translatorFor(T.I18N,'zh')
+  await React.act(async()=>root.render(React.createElement(QueryClientProvider,{client:queryClient},React.createElement(T.ReportsRoot))))
+  await flush(5)
+  assert.doesNotMatch(el.textContent,/Monthly expenditure/)
+})
+test('Projects exposes a refresh control',async()=>{
+  const el=await boot('en')
+  const refresh=[...el.querySelectorAll('button')].find(node=>node.textContent.includes('Refresh'))
+  assert.ok(refresh)
+  await React.act(async()=>refresh.click());await flush(4)
+  assert.ok(el.querySelector('input[type=checkbox]'))
+})

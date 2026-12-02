@@ -168,9 +168,9 @@ def _project_snapshot(session_id: str) -> tuple[str | None, str | None]:
             if not row:
                 return None, None
             if row[0] and str(row[0]).strip():
-                return str(row[0]).strip(), "repository"
+                return str(row[0]), "repository"
             if row[1] and str(row[1]).strip():
-                return str(row[1]).strip(), "directory"
+                return str(row[1]), "directory"
         finally:
             conn.close()
     except (OSError, sqlite3.Error):

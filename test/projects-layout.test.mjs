@@ -29,5 +29,12 @@ test('Projects layout is responsive and keyboard reachable', {skip:!chrome}, asy
     if(process.env.WP58_SCREENSHOT_DIR){const shot=await page.command('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});writeFileSync(join(process.env.WP58_SCREENSHOT_DIR,`projects-${locale}-${theme}-${width}.png`),Buffer.from(shot.data,'base64'))}
    }})
   }
- } finally {if(browser)await stopChromium({...browser,client:connection?.client});connection?.socket.close();if(server)await new Promise(resolve=>server.close(resolve));rmSync(work,{recursive:true,force:true,maxRetries:5,retryDelay:100})}
+ } finally {
+  const errors=[]
+  try { if(browser) await stopChromium({...browser,client:connection?.client}) } catch(error) { errors.push(error) }
+  try { connection?.socket.close() } catch(error) { errors.push(error) }
+  try { if(server) await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve())) } catch(error) { errors.push(error) }
+  try { rmSync(work,{recursive:true,force:true,maxRetries:5,retryDelay:100}) } catch(error) { errors.push(error) }
+  if(errors.length) throw new AggregateError(errors,'Projects browser cleanup failed')
+ }
 })

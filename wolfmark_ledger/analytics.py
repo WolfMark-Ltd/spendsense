@@ -700,18 +700,20 @@ def _project_sessions(state_db_path: Path | str | None) -> dict[str, tuple[str, 
         return {}
     result = {}
     for sid, root, cwd in rows:
-        root = str(root or "").strip()
-        value = root or str(cwd or "").strip()
+        root = str(root or "")
+        root = root if root.strip() else ""
+        directory = str(cwd or "")
+        value = root or (directory if directory.strip() else "")
         if sid and value:
             result[str(sid)] = (value, "repository" if root else "directory")
     return result
 
 
 def _project_identity(raw: dict[str, Any], sessions: dict[str, tuple[str, str]]) -> tuple[str, str, str, str]:
-    path = str(raw.get("project_path") or "").strip()
+    path = str(raw.get("project_path") or "")
     kind = str(raw.get("project_kind") or "")
     source = "snapshot"
-    if not path or kind not in ("repository", "directory"):
+    if not path.strip() or kind not in ("repository", "directory"):
         path, kind = sessions.get(str(raw.get("session_id") or ""), ("", ""))
         source = "session"
     if not path:
@@ -822,6 +824,8 @@ def build_analytics_report(
     project_data: bool = False, project_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Aggregate only recorded calls in the local-calendar, half-open window."""
+    if project_ids is not None and not project_data:
+        raise ValueError("project selection requires project data")
     now = time.time() if now is None else now
     days = max(1, min(int(days), 365))
     since, until, zone = _local_window(days, now)

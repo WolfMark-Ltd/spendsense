@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from wolfmark_ledger import collector, store
-from wolfmark_ledger.analytics import build_analytics_report
+from wolfmark_ledger.analytics import build_analytics_report, _project_identity, _project_sessions
 from wolfmark_ledger.pricing import Catalogue, Rate
 
 
@@ -61,6 +61,15 @@ class ProjectTests(unittest.TestCase):
             store._WRITER.close()
             store._WRITER = store._WRITER_PATH = store._WRITER_GENERATION = None
 
+    def test_distinct_paths_preserve_whitespace_and_selection_requires_project_data(self):
+        first = _project_identity({'project_path':'/work/demo', 'project_kind':'repository'}, {})
+        second = _project_identity({'project_path':'/work/demo ', 'project_kind':'repository'}, {})
+        self.assertNotEqual(first[0], second[0])
+        self.assertEqual(second[1], '/work/demo ')
+        self.assertEqual(_project_identity({'project_path':'   ', 'project_kind':'directory'}, {})[0], 'unattributed')
+        with self.assertRaises(ValueError):
+            build_analytics_report(project_ids={first[0]})
+
     def test_endpoint_validates_selection_and_passes_exact_ids(self):
         from fastapi import HTTPException
         from dashboard import plugin_api
@@ -79,7 +88,8 @@ class ProjectTests(unittest.TestCase):
             path = Path(directory) / 'state.db'
             with closing(sqlite3.connect(path)) as conn, conn:
                 conn.execute('CREATE TABLE sessions (id TEXT, cwd TEXT, git_repo_root TEXT)')
-                conn.execute('INSERT INTO sessions VALUES (?, ?, ?)', ('s', '/work/sub', '/work'))
+                conn.execute('INSERT INTO sessions VALUES (?, ?, ?)', ('s', '/work/sub', '/work '))
             with patch('wolfmark_ledger.db.default_db_path', return_value=path):
-                self.assertEqual(collector._project_snapshot('s'), ('/work', 'repository'))
+                self.assertEqual(collector._project_snapshot('s'), ('/work ', 'repository'))
+                self.assertEqual(_project_sessions(path)['s'], ('/work ', 'repository'))
                 self.assertEqual(collector._project_snapshot('missing'), (None, None))

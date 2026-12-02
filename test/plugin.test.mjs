@@ -784,6 +784,7 @@ test('settings-section hashes select Settings, never Costs', () => {
   assert.equal(T.ledgerTabForHash('#membership'), 'memberships')
   assert.equal(T.ledgerTabForHash('#billing'), 'costs')
   assert.equal(T.ledgerTabForHash('#costs'), 'costs')
+  assert.equal(T.ledgerTabForHash('#projects'), 'projects')
   assert.equal(T.ledgerTabForHash('#usage'), 'usage')
   assert.equal(T.ledgerTabForHash('#reports'), 'reports')
   assert.equal(T.ledgerTabForHash('#news'), 'news')
