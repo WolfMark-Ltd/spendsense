@@ -19,6 +19,11 @@ from wolfmark_ledger import catalogue_sources as S
 from wolfmark_ledger import membership as M
 from wolfmark_ledger import membership_store as store
 
+try:  # unittest discover puts test/ on the path; package imports do not
+    from .approval_fixtures import seed_approved_ancestry
+except ImportError:  # pragma: no cover - exercised by discover
+    from approval_fixtures import seed_approved_ancestry
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "test" / "fixtures" / "catalogue"
 
@@ -143,7 +148,15 @@ class Diffing(CatalogueCase):
         self.assertNotIn("plan_removed:cline-pass.standard", keys)
 
 
-class StagingAndApproval(CatalogueCase):
+class ApprovedAncestryCase(CatalogueCase):
+    """A copied catalogue with explicit approval, for activation tests."""
+
+    def setUp(self):
+        super().setUp()
+        seed_approved_ancestry(self.catalogue_dir)
+
+
+class StagingAndApproval(ApprovedAncestryCase):
     def test_staging_writes_a_revision_and_leaves_the_active_catalogue_alone(self):
         before = (self.catalogue_dir / "plans.json").read_bytes()
         revision = self.stage("demo-change", note="october review")
@@ -184,7 +197,7 @@ class StagingAndApproval(CatalogueCase):
         self.assertIn("no decision recorded", str(ctx.exception))
 
 
-class Activation(CatalogueCase):
+class Activation(ApprovedAncestryCase):
     def _approve(self, fixture, decisions, note=""):
         revision = self.stage(fixture, note=note)
         return R.approve(self.catalogue_dir, revision["revision_id"], decisions, by="reviewer",
@@ -295,7 +308,7 @@ class Activation(CatalogueCase):
         self.assertEqual(fee["effective"]["amount"], 8.5)
 
 
-class ActivationRoundTripTests(CatalogueCase):
+class ActivationRoundTripTests(ApprovedAncestryCase):
     """Activation and rollback preserve the catalogue they were given."""
 
     def _activate_demo_change(self, catalogue=None):

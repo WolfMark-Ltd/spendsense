@@ -92,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
     stage_p.add_argument("--with-observations", action="store_true",
                          help="with --corrections, also include the live source diff")
     stage_p.add_argument("--version", help="proposed version (default: next counter)")
+    stage_p.add_argument("--requires", action="append", default=[], metavar="REVISION_ID",
+                         help="a revision that must be activated before this one (repeatable or comma-separated)")
     sub.add_parser("status", help="active version, revisions and archives")
 
     review_p = sub.add_parser("review", help="print a revision's diff")
@@ -172,8 +174,10 @@ def main(argv: list[str] | None = None) -> int:
         if not any(o.get("usable") for o in observations) and not corrections:
             print("No usable observation and no corrections: nothing to stage.", file=sys.stderr)
             return 2
+        required = [part.strip() for entry in args.requires for part in entry.split(",") if part.strip()]
         revision = revisions.stage(cdir, active, observations, snapshots, note=args.note,
-                                   version=args.version, corrections=corrections)
+                                   version=args.version, corrections=corrections,
+                                   requires=required)
         if args.json:
             print(json.dumps(revisions.review(revision), indent=2, default=str))
         else:
@@ -194,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print(f"{payload['revision_id']} · {payload['status']} · "
               f"{payload['base_version']} → {payload['proposed_version']}")
+        if payload.get("requires"):
+            print("requires: " + ", ".join(payload["requires"]) + " (activated first)")
         print(f"{len(payload['changes'])} change(s): " +
               ", ".join(f"{k}={v}" for k, v in (payload.get('counts') or {}).items()))
         for change in payload["changes"]:
@@ -207,7 +213,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "validate":
         revision = revisions.load_revision(cdir, args.revision_id)
-        problems = revisions.validate(revision, active)
+        problems = revisions.validate(revision, active, catalogue_dir=cdir)
+        if revision.get("status") != "reconciled":
+            evidence = revisions.ancestry_evidence(cdir)
+            if evidence["state"] != "approved":
+                problems.append(
+                    f"ancestry: {evidence['catalogue_version'] or 'unknown'} "
+                    f"SHA-256 {evidence['catalogue_sha256'][:12]}… is {evidence['state']}; "
+                    "its reconciled/activated record needs explicit hash-bound owner approval first")
         if not problems and revision.get("status") == "reconciled":
             try:
                 publication = revisions.publishable_revision(cdir)
