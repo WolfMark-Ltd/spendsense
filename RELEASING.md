@@ -105,7 +105,9 @@ without installation evidence. Check the actual Hermes build and installed bytes
 - A rollback restores the backend tree, the Desktop half and **only** the
   `spend-sense` entry of `.install-metadata.json`. `plugin-data` is replaced only
   when the older build cannot read it, and the outgoing copy is moved aside,
-  never deleted.
+  never deleted. Installer clones are shallow: fetch the older pin into the
+  installed tree (`git fetch origin <40-character SHA>`) before checking it
+  out, or the checkout fails with `unable to read tree`.
 - When the halves disagree, SpendSense shows a recovery block naming the backend
   revision, the contract found and required, the digest to compare and the two
   ways out. Membership, budget and usage data are untouched by a mismatch.
