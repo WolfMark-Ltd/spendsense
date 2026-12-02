@@ -121,6 +121,7 @@ const controller = () => {
   }
 }
 const transportCtl = controller()
+const os = {}
 plugin.register({
   rest: transportCtl.transport,
   storage: { get: (_k, d) => d, set() {}, delete() {} },
@@ -128,7 +129,7 @@ plugin.register({
   setTimeout: (fn) => { const t = setTimeout(fn, 0); return () => clearTimeout(t) },
   setInterval: () => () => {},
   addEventListener: () => () => {},
-  os: {}, pet: null, i18n: { register() {}, t: key => key },
+  os, pet: null, i18n: { register() {}, t: key => key },
 })
 
 const roots = []
@@ -421,9 +422,7 @@ test('generate refetches the current digest', async () => {
 
 test('copy writes the markdown and notifies success', async () => {
   const copied = []
-  Object.defineProperty(window.navigator, 'clipboard', {
-    value: { writeText: async text => { copied.push(text) } }, configurable: true,
-  })
+  os.writeClipboard = async text => { copied.push(text); return true }
   const notices = []
   const originalNotify = host.notify
   host.notify = notice => notices.push(notice)
@@ -439,7 +438,7 @@ test('copy writes the markdown and notifies success', async () => {
       'Markdown report copied to the clipboard.')
   } finally {
     host.notify = originalNotify
-    delete window.navigator.clipboard
+    delete os.writeClipboard
   }
 })
 
@@ -460,17 +459,14 @@ test('copy without a clipboard notifies failure', async () => {
 })
 
 test('late report action feedback is ignored after its period or connection changes', async () => {
-  const originalClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
   const originalNotify = host.notify
   const notices = []
   host.notify = notice => notices.push(notice)
   let resolveWrite
-  Object.defineProperty(window.navigator, 'clipboard', {
-    value: { writeText: () => new Promise(resolve => { resolveWrite = resolve }) }, configurable: true,
-  })
+  os.writeClipboard = () => new Promise(resolve => { resolveWrite = resolve })
   const resolvePendingWrite = async () => {
     assert.equal(typeof resolveWrite, 'function')
-    await React.act(async () => { resolveWrite() })
+    await React.act(async () => { resolveWrite(true) })
     await flush(4)
   }
   try {
@@ -492,8 +488,7 @@ test('late report action feedback is ignored after its period or connection chan
     assert.deepEqual(notices, [], 'a completion for the old connection is not announced')
   } finally {
     host.notify = originalNotify
-    if (originalClipboard) Object.defineProperty(window.navigator, 'clipboard', originalClipboard)
-    else delete window.navigator.clipboard
+    delete os.writeClipboard
   }
 })
 
@@ -524,9 +519,7 @@ test('download starts the markdown file and reports the filename', async () => {
 
 test('download falls back to the clipboard when downloads fail', async () => {
   const copied = []
-  Object.defineProperty(window.navigator, 'clipboard', {
-    value: { writeText: async text => { copied.push(text) } }, configurable: true,
-  })
+  os.writeClipboard = async text => { copied.push(text); return true }
   const originalCreate = URL.createObjectURL
   URL.createObjectURL = () => { throw new Error('no downloads') }
   const notices = []
@@ -543,7 +536,7 @@ test('download falls back to the clipboard when downloads fail', async () => {
   } finally {
     host.notify = originalNotify
     URL.createObjectURL = originalCreate
-    delete window.navigator.clipboard
+    delete os.writeClipboard
   }
 })
 

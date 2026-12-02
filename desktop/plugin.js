@@ -2552,28 +2552,10 @@ function enqueueUsage(sessionId, usage) {
 
 async function writeClipboard(text) {
   try {
-    if (osApi && typeof osApi.writeClipboard === 'function' && (await osApi.writeClipboard(text))) return true
+    return (await osApi?.writeClipboard?.(text)) === true
   } catch {
-    /* fall through */
+    return false
   }
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    /* fall through to the desktop bridge */
-  }
-  try {
-    const bridge = typeof window !== 'undefined' && window.hermesDesktop
-    if (bridge && typeof bridge.writeClipboard === 'function') {
-      await bridge.writeClipboard(text)
-      return true
-    }
-  } catch {
-    /* no clipboard */
-  }
-  return false
 }
 
 async function exportLedger(kind, t) {
@@ -8579,57 +8561,21 @@ function goAboutCacheFaq() {
   goLedgerTab('about')
 }
 
-/**
- * Open an external URL through the host's audited channel.
- *
- * Hermes Desktop denies every window.open / target=_blank popup request, so
- * a plain anchor never visibly opens in the real host. The supported door is
- * the curated OS bridge — ctx.os.openExternal, captured as osApi — with the
- * desktop preload bridge as fallback and a plain window.open only for
- * contexts without a host (preview, plain browser). Resolves true when a
- * door accepted the URL.
- */
-async function openExternalUrl(url) {
-  try {
-    if (osApi && typeof osApi.openExternal === 'function' && (await osApi.openExternal(url))) return true
-  } catch {
-    /* fall through */
-  }
-  try {
-    const bridge = typeof window !== 'undefined' ? window.hermesDesktop : null
-    if (bridge && typeof bridge.openExternal === 'function' && (await bridge.openExternal(url))) return true
-  } catch {
-    /* fall through to a plain browser open */
-  }
-  try {
-    if (typeof window !== 'undefined' && typeof window.open === 'function') {
-      const opened = window.open(url, '_blank', 'noopener')
-      if (opened) return true
-    }
-  } catch {
-    /* no opener */
-  }
-  return false
-}
-
-/**
- * Props for an external anchor. The href/target/rel triple stays on the
- * element (copy-link, plain-browser navigation, assertions), while a click
- * with a host door present is intercepted and routed through
- * openExternalUrl. Without a host door the native navigation proceeds.
- */
+/** Keep semantic links in browsers and use the SDK opener in Desktop,
+ * where the host blocks popups. */
 function externalLinkProps(url) {
   return {
     href: url,
     target: '_blank',
     rel: 'noreferrer',
-    onClick: event => {
-      const hostDoor = (osApi && typeof osApi.openExternal === 'function') ||
-        (typeof window !== 'undefined' && window.hermesDesktop &&
-          typeof window.hermesDesktop.openExternal === 'function')
-      if (!hostDoor || !event || typeof event.preventDefault !== 'function') return
+    onClick: async event => {
+      if (typeof osApi?.openExternal !== 'function') return
       event.preventDefault()
-      void openExternalUrl(url)
+      try {
+        await osApi.openExternal(url)
+      } catch {
+        // The SDK normally reports an unavailable OS handler as false.
+      }
     }
   }
 }

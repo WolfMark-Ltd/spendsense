@@ -53,7 +53,7 @@ test('settings fits narrow/wide light/dark containers, ordered with working disc
       writeFileSync(entry, `
 import React from 'react'
 import {createRoot} from 'react-dom/client'
-import {__test as T} from '${root}/desktop/plugin.js'
+import plugin, {__test as T} from '${root}/desktop/plugin.js'
 import {calls} from '@hermes/plugin-sdk'
 globalThis.__settingsT = (key, ...args) => typeof T.I18N.${locale}[key] === 'function' ? T.I18N.${locale}[key](...args) : T.I18N.${locale}[key] || key
 globalThis.__settingsCanned = {
@@ -70,6 +70,11 @@ globalThis.__settingsCanned = {
       effective_from: '2026-11-29T23:30:00-08:00' },
   ] },
 }
+const os = {}
+plugin.register({
+  storage: { get: (_key, fallback) => fallback, set() {}, delete() {} },
+  register() {}, onDispose() {}, onEvent() {}, setInterval() {}, i18n: { register() {} }, os,
+})
 const cases = ['narrow-dark','wide-dark','narrow-light','wide-light']
 for(const id of cases) {
   const el = document.getElementById(id)
@@ -131,10 +136,8 @@ const measure = () => {
     const jump = document.querySelector('#wide-light nav[aria-label] button')
     jump?.focus()
     out.focusedJump = document.activeElement === jump
-    // Deterministic clipboard: the host clipboard call never settles under
-    // --dump-dom, so shadow it and drive every outcome via the desktop bridge.
-    try { Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }) } catch {}
-    window.hermesDesktop = { writeClipboard: async text => { (window.__copiedValues = window.__copiedValues || []).push(text) } }
+    const copiedValues = []
+    os.writeClipboard = async text => { copiedValues.push(text); return true }
     const copyBtns = [...document.querySelectorAll('#wide-light #settings-diagnostics .wm-diagnostic-row button')]
     const copyText = index => document.querySelectorAll('#wide-light #settings-diagnostics .wm-diagnostic-row')[index]?.querySelector('.wm-diagnostic-copy')?.textContent || ''
     copyBtns[0]?.click()
@@ -147,8 +150,8 @@ const measure = () => {
       const readSecond = () => {
         out.copySecond = copyText(1)
         if (!out.copySecond && ++copyChecks <= 10) return setTimeout(readSecond, 50)
-        out.copiedValues = window.__copiedValues || []
-        delete window.hermesDesktop
+        out.copiedValues = copiedValues
+        os.writeClipboard = async () => false
         copyBtns[1]?.click()
         copyChecks = 0
         const readFail = () => {

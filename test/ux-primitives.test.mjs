@@ -49,6 +49,7 @@ const enT = (key, ...args) => {
   return typeof entry === 'function' ? entry(...args) : entry ?? key
 }
 i18nBackend.t = enT
+const os = {}
 // Register with a benign transport so LedgerPage can mount its real pages.
 lib.plugin.register({
   rest: async path => {
@@ -66,7 +67,7 @@ lib.plugin.register({
   setTimeout: fn => { const t = setTimeout(fn, 0); return () => clearTimeout(t) },
   setInterval: () => () => {},
   addEventListener: () => () => {},
-  os: {}, pet: null, i18n: { register() {}, t: key => key },
+  os, pet: null, i18n: { register() {}, t: key => key },
 })
 const roots = []
 after(async () => { for (const r of roots) await React.act(async () => r.unmount()) })
@@ -568,10 +569,6 @@ test('hash navigation honours the legacy settings-about link and ignores unknown
 
 test('CopyableDiagnostic reports copies, resets on value change and ignores stale results', async () => {
   await resetDom()
-  // Deterministic clipboard: the desktop bridge is the only route, so every
-  // outcome below is driven, never host-dependent.
-  const previousClipboard = Object.getOwnPropertyDescriptor(dom.window.navigator, 'clipboard')
-  Object.defineProperty(dom.window.navigator, 'clipboard', { value: undefined, configurable: true })
   try {
     const container = document.createElement('div'); document.body.appendChild(container)
     const root = ReactDOMClient.createRoot(container); roots.push(root)
@@ -589,15 +586,13 @@ test('CopyableDiagnostic reports copies, resets on value change and ignores stal
     assert.equal(container.querySelector('.wm-diagnostic-copy'), null, 'a new value clears the old feedback')
 
     let release
-    window.hermesDesktop = { writeClipboard: () => new Promise(res => { release = res }) }
+    os.writeClipboard = () => new Promise(res => { release = res })
     await React.act(async () => { container.querySelector('button').click() })
     await show('rev-three'); await flush(2)
-    await React.act(async () => { release() }); await flush(2)
+    await React.act(async () => { release(true) }); await flush(2)
     assert.equal(container.querySelector('.wm-diagnostic-copy'), null, 'a stale success never lands')
-    delete window.hermesDesktop
   } finally {
-    if (previousClipboard) Object.defineProperty(dom.window.navigator, 'clipboard', previousClipboard)
-    else delete dom.window.navigator.clipboard
+    delete os.writeClipboard
   }
 })
 

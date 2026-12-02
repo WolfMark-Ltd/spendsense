@@ -273,52 +273,35 @@ test('action and Ko-fi clicks call the host external opener with the exact URLs'
   })
 })
 
-test('clicks fall back to the desktop preload bridge when ctx.os lacks the door', async () => {
+test('clicks ignore the raw Desktop bridge when the SDK opener is absent', async () => {
   const seen = []
   window.hermesDesktop = { openExternal: async url => { seen.push(url); return true } }
   try {
     const container = await boot()
-    await React.act(async () => { container.querySelector('.wm-about-action').click() })
-    await flush()
-    assert.deepEqual(seen, [ACTION_URLS[0]])
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+    await React.act(async () => { container.querySelector('.wm-about-action').dispatchEvent(event) })
+    assert.equal(event.defaultPrevented, false)
+    assert.deepEqual(seen, [])
   } finally {
     delete window.hermesDesktop
   }
 })
 
-test('a false OS result falls through to the preload bridge', async () => {
-  const osSeen = []
-  const bridgeSeen = []
-  window.hermesDesktop = { openExternal: async url => { bridgeSeen.push(url); return true } }
-  try {
-    await withOsApi({ openExternal: async url => { osSeen.push(url); return false } }, async () => {
+for (const [outcome, fail] of [
+  ['returns false', async () => false],
+  ['rejects', async () => { throw new Error('unavailable') }]
+]) {
+  test(`external links handle an SDK opener that ${outcome}`, async () => {
+    const seen = []
+    await withOsApi({ openExternal: async url => { seen.push(url); return fail() } }, async () => {
       const container = await boot()
-      await React.act(async () => { container.querySelector('.wm-about-action').click() })
-      await flush()
-      assert.deepEqual(osSeen, [ACTION_URLS[0]])
-      assert.deepEqual(bridgeSeen, [ACTION_URLS[0]])
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+      await React.act(async () => { container.querySelector('.wm-about-action').dispatchEvent(event) })
+      assert.equal(event.defaultPrevented, true)
+      assert.deepEqual(seen, [ACTION_URLS[0]])
     })
-  } finally {
-    delete window.hermesDesktop
-  }
-})
-
-test('a throwing OS opener falls through to the preload bridge', async () => {
-  const osSeen = []
-  const bridgeSeen = []
-  window.hermesDesktop = { openExternal: async url => { bridgeSeen.push(url); return true } }
-  try {
-    await withOsApi({ openExternal: async url => { osSeen.push(url); throw new Error('door slammed') } }, async () => {
-      const container = await boot()
-      await React.act(async () => { container.querySelector('.wm-about-action').click() })
-      await flush()
-      assert.deepEqual(osSeen, [ACTION_URLS[0]])
-      assert.deepEqual(bridgeSeen, [ACTION_URLS[0]])
-    })
-  } finally {
-    delete window.hermesDesktop
-  }
-})
+  })
+}
 
 test('clicks keep native navigation when no host door exists', async () => {
   const container = await boot()
