@@ -3317,7 +3317,7 @@ function infoTipPlacement(anchor, pop, scope, { dir = 'down', wide = false } = {
  * a container or viewport edge never overflow or grow scrollbars; the
  * author's dir/wide props stay the preference.
  */
-function InfoTip({ dir = 'down', id, label, text, wide = false }) {
+function InfoTip({ dir = 'down', id, label, text, wide = false, floating = false, preserveWhitespace = false }) {
   const open = useValue($infoOpen)
   const isOpen = open === id
   const show = () => $infoOpen.set(id)
@@ -3332,37 +3332,59 @@ function InfoTip({ dir = 'down', id, label, text, wide = false }) {
   }, [id])
   useEffect(() => {
     if (!isOpen) { setPlaced(null); return }
-    const btn = btnRef.current
-    const pop = popRef.current
-    if (!btn || !pop || typeof btn.getBoundingClientRect !== 'function') return
-    const host = btn.closest('.wm-analytics,.wm-pane')
-    // Client box, not border box: classic (non-overlay) scrollbars occupy
-    // layout inside the border box, and scrollable overflow is measured
-    // against the client box — a popover parked in the gutter still grows
-    // scrollWidth/scrollHeight there. Neither scope surface has a border,
-    // and layout is ltr-only, so the client box starts at the border origin.
-    let scope
-    if (host) {
-      const box = host.getBoundingClientRect()
-      scope = { left: box.left, top: box.top, right: box.left + host.clientWidth,
-        bottom: box.top + host.clientHeight, width: host.clientWidth, height: host.clientHeight }
-    } else {
-      const width = document.documentElement.clientWidth || window.innerWidth
-      const height = document.documentElement.clientHeight || window.innerHeight
-      scope = { left: 0, top: 0, right: width, bottom: height, width, height }
+    const place = () => {
+      const btn = btnRef.current
+      const pop = popRef.current
+      if (!btn || !pop || typeof btn.getBoundingClientRect !== 'function') return
+      const btnBox = btn.getBoundingClientRect()
+      const popBox = pop.getBoundingClientRect()
+      const host = btn.closest('.wm-analytics,.wm-pane')
+      let scope
+      if (floating) {
+        const width = document.documentElement.clientWidth || window.innerWidth
+        const height = document.documentElement.clientHeight || window.innerHeight
+        const box = host?.getBoundingClientRect()
+        const left = Math.max(0, box?.left ?? 0), top = Math.max(0, box?.top ?? 0)
+        const right = Math.min(width, box ? box.left + host.clientWidth : width)
+        const bottom = Math.min(height, box ? box.top + host.clientHeight : height)
+        scope = right > left && bottom > top
+          ? { left, top, right, bottom, width: right - left, height: bottom - top }
+          : { left: 0, top: 0, right: width, bottom: height, width, height }
+      } else if (host) {
+        const box = host.getBoundingClientRect()
+        scope = { left: box.left, top: box.top, right: box.left + host.clientWidth,
+          bottom: box.top + host.clientHeight, width: host.clientWidth, height: host.clientHeight }
+      } else {
+        const width = document.documentElement.clientWidth || window.innerWidth
+        const height = document.documentElement.clientHeight || window.innerHeight
+        scope = { left: 0, top: 0, right: width, bottom: height, width, height }
+      }
+      const parent = pop.offsetParent
+      const anchor = floating ? btnBox : parent && parent !== document.body && parent !== document.documentElement
+        && typeof parent.getBoundingClientRect === 'function' ? parent.getBoundingClientRect() : btnBox
+      const next = infoTipPlacement(anchor, popBox, scope, { dir, wide })
+      if (floating) {
+        next.fixedLeft = anchor.left + (next.left ?? (next.x === 'right' ? anchor.width - popBox.width : 0))
+        next.fixedTop = anchor.top + (next.top ?? (next.y === 'up' ? -6 - popBox.height : anchor.height + 6))
+      }
+      setPlaced(next)
     }
-    const parent = pop.offsetParent
-    const anchor = parent && parent !== document.body && parent !== document.documentElement
-      && typeof parent.getBoundingClientRect === 'function'
-      ? parent.getBoundingClientRect() : btn.getBoundingClientRect()
-    setPlaced(infoTipPlacement(anchor, pop.getBoundingClientRect(), scope, { dir, wide }))
-  }, [isOpen, id, dir, wide, text])
+    place()
+    if (floating) {
+      window.addEventListener('scroll', place, true)
+      window.addEventListener('resize', place)
+      return () => { window.removeEventListener('scroll', place, true); window.removeEventListener('resize', place) }
+    }
+  }, [isOpen, id, dir, wide, text, floating])
   const alignRight = placed ? placed.x === 'right' : wide
   const openUp = placed ? placed.y === 'up' : dir === 'up'
   // Clamp fallback: only when neither pure alignment fits (mid-container
   // triggers in narrow scopes). Inline offsets beat the classes; the
   // opposing edge resets so left/right and top/bottom never fight.
-  const popStyle = placed && (placed.left != null || placed.top != null) ? {
+  const popStyle = floating ? {
+    position: 'fixed', left: placed?.fixedLeft ?? 0, top: placed?.fixedTop ?? 0,
+    right: 'auto', bottom: 'auto', visibility: placed ? 'visible' : 'hidden',
+  } : placed && (placed.left != null || placed.top != null) ? {
     ...(placed.left != null ? { left: `${placed.left}px`, right: 'auto' } : null),
     ...(placed.top != null ? { top: `${placed.top}px`, bottom: 'auto' } : null),
   } : undefined
@@ -3393,7 +3415,8 @@ function InfoTip({ dir = 'down', id, label, text, wide = false }) {
         children: jsx('span', { className: 'wm-info-glyph', 'aria-hidden': true, children: 'i' })
       }),
       isOpen
-        ? jsx('span', { id: `wm-info-${id}`, role: 'tooltip', ref: popRef, style: popStyle,
+        ? jsx('span', { id: `wm-info-${id}`, role: 'tooltip', ref: popRef,
+            style: preserveWhitespace ? { ...popStyle, whiteSpace: 'pre-wrap' } : popStyle,
             className: cn('wm-info-pop', openUp && 'wm-info-up',
               wide && 'wm-info-pop-wide',
               !wide && alignRight && 'wm-info-flip-x',
@@ -12352,6 +12375,7 @@ const REPORTS_CSS = `
   border-radius:5px;background:var(--ui-fill-secondary);font-size:12px;overflow-wrap:anywhere}
 .wm-report-feedback[role="alert"]{border-inline-start-color:var(--ui-error)}
 .wm-digest{display:grid;gap:10px;padding:12px 0}
+.wm-digest .wm-project-name{display:inline-flex;align-items:center;gap:5px;min-width:0}
 .wm-digest-overview{display:grid;gap:10px;padding:14px;border:1px solid var(--ui-stroke-secondary);
   border-radius:9px;background:var(--ui-fill-secondary);min-width:0}
 .wm-digest-overview h3{font-size:13px;font-weight:650;margin:0}
@@ -12470,7 +12494,24 @@ function digestStatusCell(section, rowIndex, cell, t) {
 function digestDisplayValue(value) {
   return typeof value === 'string' ? value.replace(/^[≥≈]\s*(?=[£$€¥\d−-])/, '') : value
 }
+// Project report rows retain their full export text; only the preview is shortened.
+function projectFromReportCell(cell, t) {
+  const value = String(cell ?? '')
+  for (const [kind, label] of [['repository', t('projectRepository')], ['directory', t('projectDirectory')]]) {
+    const suffix = ` (${label})`
+    if (value.endsWith(suffix)) {
+      const path = value.slice(0, -suffix.length)
+      return { id: `${kind}\0${path}`, path, kind }
+    }
+  }
+  if (value === t('projectUnattributed')) return { id: 'unattributed', path: '', kind: 'unattributed' }
+  return { id: `unknown\0${value}`, path: value, kind: 'unknown' }
+}
 function digestTable(section, t) {
+  const isProject = section.id === 'projects' || section.id === 'months'
+  const projectRows = isProject ? (section.rows || []).map((row, index) =>
+    section.row_meta?.[index]?.project || projectFromReportCell(row[0], t)) : []
+  const labels = projectLabels(projectRows, t)
   return jsx('div', { className: 'wm-digest-table-wrap', role: 'region',
     'aria-label': section.heading, tabIndex: 0, children: jsxs('table', { children: [
     jsx('thead', { children: jsx('tr', { children: (section.columns || [])
@@ -12478,6 +12519,9 @@ function digestTable(section, t) {
     jsx('tbody', { children: (section.rows || [])
       .map((row, index) => jsx('tr', { children: row
         .map((cell, cellIndex) => {
+          if (isProject && cellIndex === 0) return jsx('td', { children: jsx(ProjectDisplayName, {
+            row: projectRows[index], label: section.row_meta?.[index]?.label || labels.get(projectRows[index].id),
+            tipId: `digest-${section.id}-${index}`, t }) }, `c${cellIndex}`)
           const named = cellIndex === 0 ? digestNameCell(section.id, cell, t) : null
           if (named) return jsx('td', { title: named.title, children: named.text }, `c${cellIndex}`)
           if (section.id === 'allowances' && cellIndex === row.length - 1) {
@@ -12588,19 +12632,69 @@ function projectName(row, t) {
   const parts = String(row.path || '').replace(/\\/g, '/').split('/').filter(Boolean)
   return `${parts[parts.length - 1] || row.path} · ${row.path} (${t(row.kind === 'repository' ? 'projectRepository' : 'projectDirectory')})`
 }
+function projectFriendlyName(row, t) {
+  if (row.kind === 'unattributed') return t('projectUnattributed')
+  const parts = String(row.path || '').replace(/\\/g, '/').split('/').filter(Boolean)
+  const name = (parts[parts.length - 1] || row.path || '').replace(/\s+/g, ' ').trim()
+  return name || row.path
+}
+
+// Stable suffixes distinguish equal names without exposing paths by default.
+function projectLabels(rows, t) {
+  const groups = new Map(), labels = new Map()
+  for (const row of rows) {
+    if (!row || labels.has(row.id)) continue
+    const name = projectFriendlyName(row, t)
+    labels.set(row.id, name)
+    const group = groups.get(name) || []
+    group.push(row); groups.set(name, group)
+  }
+  for (const [name, group] of groups) {
+    if (group.length < 2) continue
+    group.sort((a, b) => {
+      const left = `${a.path || ''}\0${a.kind || ''}\0${a.id}`
+      const right = `${b.path || ''}\0${b.kind || ''}\0${b.id}`
+      return left < right ? -1 : left > right ? 1 : 0
+    })
+    group.forEach((row, index) => labels.set(row.id, `${name} · ${index + 1}`))
+  }
+  return labels
+}
+function projectKindLabel(row, t) {
+  return t(row.kind === 'repository' ? 'projectRepository'
+    : row.kind === 'directory' ? 'projectDirectory' : 'projectUnknownKind')
+}
+function ProjectDisplayName({ row, label, tipId, t }) {
+  if (!row) return null
+  const display = label || projectFriendlyName(row, t)
+  if (row.kind === 'unattributed' || !row.path) return jsx('span', { children: display })
+  const kind = projectKindLabel(row, t)
+  return jsxs('span', { className: 'wm-project-name', children: [
+    jsx('span', { children: display }),
+    jsx(InfoTip, { id: tipId, label: t('projectDetailsLabel', display),
+      text: t('projectDetailsText', row.path, kind), wide: true, floating: true, preserveWhitespace: true })
+  ] })
+}
 function ProjectPicker({ rows, selected, onChange, t }) {
+  const labels = projectLabels(rows, t)
   return jsxs('fieldset', { className: 'wm-project-picker', children: [
     jsx('legend', { children: t('projectSelect') }),
     jsx('button', { type: 'button', className: 'wm-button', onClick: () => onChange([]), children: t('projectAll') }),
-    ...rows.map(row => jsxs('label', { title: row.path || undefined, children: [
-      jsx('input', { type: 'checkbox', checked: selected.includes(row.id), onChange: e => onChange(e.target.checked
-        ? [...selected, row.id] : selected.filter(id => id !== row.id)) }),
-      jsx('span', { children: projectName(row, t) })
+    ...rows.map(row => jsxs('span', { className: 'wm-project-option', children: [
+      jsxs('label', { children: [
+        jsx('input', { type: 'checkbox', checked: selected.includes(row.id), onChange: e => onChange(e.target.checked
+          ? [...selected, row.id] : selected.filter(id => id !== row.id)) }),
+        jsx('span', { children: labels.get(row.id) })
+      ] }),
+      row.kind !== 'unattributed' && row.path ? jsx(InfoTip, { id: `project-picker-${row.id}`,
+        label: t('projectDetailsLabel', labels.get(row.id)),
+        text: t('projectDetailsText', row.path, projectKindLabel(row, t)), wide: true, preserveWhitespace: true }) : null
     ] }, row.id))
   ] })
 }
 const PROJECTS_CSS = `
 .wm-product .wm-project-picker{display:flex;gap:10px;flex-wrap:wrap;align-items:center;border:0;padding:0;margin:0;min-width:0}
+.wm-product .wm-project-option,.wm-product .wm-project-name{display:inline-flex;align-items:center;gap:5px;min-width:0}
 .wm-product .wm-project-picker legend{font-weight:600;margin-bottom:8px}.wm-product .wm-project-picker label{display:flex;align-items:center;gap:5px;max-width:100%;overflow-wrap:anywhere}
 .wm-product .wm-project-table{width:100%;border-collapse:collapse;font-size:12px}.wm-product .wm-project-table th,.wm-product .wm-project-table td{padding:9px;text-align:left;border-bottom:1px solid var(--wm-border)}
 .wm-product .wm-project-table th{color:var(--ui-text-secondary)}.wm-product .wm-project-scroll{overflow-x:auto}.wm-product .wm-project-grid{display:grid;gap:16px}
@@ -12640,6 +12734,7 @@ function ProjectsPage() {
   const source = selected.length ? filtered : all
   const data = membershipDataVisible(source.data?.identity, identity) ? source.data : null
   const options = membershipDataVisible(all.data?.identity, identity) ? all.data.projects || [] : []
+  const labels = projectLabels(options.length ? options : (data?.projects || []), t)
   const [trend, setTrend] = useState({ trendMetric: 'tokens', trendIndex: null })
   const dispatch = action => {
     if (action.type === 'set') setTrend(v => ({ ...v, [action.key]: action.value }))
@@ -12660,7 +12755,7 @@ function ProjectsPage() {
       jsx(AnalyticsKpiCard, { kpi: 'usage-calls', icon: 'calls', label: t('projectCalls'), figure: exactTokens(totals.calls) })
     ] }) : null,
     data ? jsx(AnalyticsPanel, { number: '01', title: t('projectComparison'), children: projectTable(data.projects || [], [
-      [t('projectTitle'), r => projectName(r,t)], [t('projectApi'), r => analyticsListDisplay(r,true)],
+      [t('projectTitle'), r => jsx(ProjectDisplayName, { row:r, label:labels.get(r.id), tipId:`project-table-${r.id}`, t })], [t('projectApi'), r => analyticsListDisplay(r,true)],
       [t('projectSpend'), r => projectExpenditure(r)], [t('projectCalls'), r => exactTokens(r.calls)],
       [t('projectTokens'), r => fmtTokens(r.tokens)], [t('projectCache'), r => projectCache(r)]
     ], t) }) : null,
@@ -12671,7 +12766,9 @@ function ProjectsPage() {
     ], t) }) : null
   ].filter(Boolean) }) })
 }
-function projectReport(data, days, t) {
+function projectReport(data, days, t, allProjects = data.projects || []) {
+  const labels = projectLabels(allProjects, t)
+  const projectsById = new Map((data.projects || []).map(row => [row.id, row]))
   const names = new Map((data.projects || []).map(row => [row.id, projectName(row,t)]))
   const columns = [t('projectTitle'), t('projectCalls'), t('projectTokens'), t('projectApi'), t('projectSpend'), t('projectCoverage')]
   const rows = (data.projects || []).map(row => [names.get(row.id), exactTokens(row.calls), fmtTokens(row.tokens), analyticsListDisplay(row,true), projectExpenditure(row), `${row.expenditure_calls ?? 0}/${row.calls ?? 0}`])
@@ -12682,8 +12779,10 @@ function projectReport(data, days, t) {
   const table = (cols, values) => [cols.join(' | '), cols.map(() => '---').join(' | '), ...values.map(row => row.map(cell => String(cell ?? '').replace(/\|/g,'\\|').replace(/\n/g,' ')).join(' | '))].join('\n')
   const markdown = `# ${t('projectReport')}\n\n${days}d\n\n## ${t('projectComparison')}\n\n${table(columns,rows)}\n\n## ${t('projectMonthly')}\n\n${table(monthColumns,monthRows)}\n\n## ${t('projectModels')}\n\n${table(modelColumns,modelRows)}\n\n## ${t('usageMethodologyTitle')}\n\n${t('projectMethod')}\n`
   return { markdown, filename: `spend-sense-projects-${days}d.md`, generated_at: new Date().toISOString(), period: { label: `${days}d` }, sections: [
-    { id:'projects', heading:t('projectComparison'), kind:'table', columns, rows },
-    { id:'months', heading:t('projectMonthly'), kind:'table', columns:monthColumns, rows:monthRows },
+    { id:'projects', heading:t('projectComparison'), kind:'table', columns, rows,
+      row_meta:(data.projects || []).map(project => ({project, label:labels.get(project.id)})) },
+    { id:'months', heading:t('projectMonthly'), kind:'table', columns:monthColumns, rows:monthRows,
+      row_meta:(data.project_months || []).map(row => ({project:projectsById.get(row.id), label:labels.get(row.id)})) },
     { id:'project-models', heading:t('projectModels'), kind:'table', columns:modelColumns, rows:modelRows },
     { id:'methodology', heading:t('usageMethodologyTitle'), kind:'notes', notes:[t('projectMethod')] }
   ] }
@@ -12700,7 +12799,7 @@ function ProjectReportsPage({ onBack }) {
   const generate = async () => {
     setGenerated(null); setFeedback(null)
     const result = await query.refetch()
-    if (!result.error && !result.isError && result.data && membershipIdentityCurrent(identity)) setGenerated({ identity, language, days, selection:[...selected].sort().join(','), report:projectReport(result.data, days, t) })
+    if (!result.error && !result.isError && result.data && membershipIdentityCurrent(identity)) setGenerated({ identity, language, days, selection:[...selected].sort().join(','), report:projectReport(result.data, days, t, options) })
     else setFeedback({kind:'error', message:t('projectError')})
   }
   return jsx(ProductShell, { pageStyles:[REPORTS_CSS, PROJECTS_CSS], children: jsxs('main', { className:'wm-shell wm-reports wm-project-grid', children:[
@@ -17758,7 +17857,8 @@ const I18N = {
     ledgerHistoryUnavailable: 'Desktop ledger history is unavailable while recording is paused.',
     // Ledger tabs.
     tabProjects: 'Projects', projectTitle: 'Projects', projectSelect: 'Select projects', projectAll: 'All projects', projectPeriod: 'Date range', projectCoverage: 'Expenditure coverage (calls)',
-    projectUnattributed: 'Unattributed', projectRepository: 'Repository', projectDirectory: 'Directory', projectApi: 'API Equivalent', projectSpend: 'API Expenditure', projectTokens: 'Tokens', projectCalls: 'Requests', projectCache: 'Cache tokens', projectProvider: 'Provider', projectModels: 'Models and providers', projectComparison: 'Project comparison', projectMonthly: 'Monthly expenditure', projectMonth: 'Month', projectReport: 'Project report', projectCsv: 'Download CSV', projectDigest: 'Usage report', projectError: 'Projects could not be loaded.',
+    projectDetailsLabel: name => `Project details: ${name}`, projectDetailsText: (path, kind) => `${kind}: ${path}`,
+    projectUnknownKind: 'Location', projectUnattributed: 'Unattributed', projectRepository: 'Repository', projectDirectory: 'Directory', projectApi: 'API Equivalent', projectSpend: 'API Expenditure', projectTokens: 'Tokens', projectCalls: 'Requests', projectCache: 'Cache tokens', projectProvider: 'Provider', projectModels: 'Models and providers', projectComparison: 'Project comparison', projectMonthly: 'Monthly expenditure', projectMonth: 'Month', projectReport: 'Project report', projectCsv: 'Download CSV', projectDigest: 'Usage report', projectError: 'Projects could not be loaded.',
     projectMethod: 'Projects use session workspaces. Missing associations stay unattributed; membership fees are not allocated. See Help & FAQ for details.',
     tabOverview: 'Overview',
     tabUsage: 'Usage',
@@ -19634,7 +19734,8 @@ const I18N = {
     src_fallback: slug => `按 ${slug} 单价估算——该线路无精确单价`,
     // 标签页。
     tabProjects: '项目', projectTitle: '项目', projectSelect: '选择项目', projectAll: '所有项目', projectPeriod: '日期范围', projectCoverage: '支出覆盖（调用）',
-    projectUnattributed: '未归属', projectRepository: '代码库', projectDirectory: '目录', projectApi: 'API 等价值', projectSpend: 'API 支出', projectTokens: '令牌', projectCalls: '请求', projectCache: '缓存令牌', projectProvider: '供应商', projectModels: '模型和供应商', projectComparison: '项目比较', projectMonthly: '每月支出', projectMonth: '月份', projectReport: '项目报告', projectCsv: '下载 CSV', projectDigest: '用量报告', projectError: '无法加载项目。',
+    projectDetailsLabel: name => `项目详情：${name}`, projectDetailsText: (path, kind) => `${kind}：${path}`,
+    projectUnknownKind: '位置', projectUnattributed: '未归属', projectRepository: '代码库', projectDirectory: '目录', projectApi: 'API 等价值', projectSpend: 'API 支出', projectTokens: '令牌', projectCalls: '请求', projectCache: '缓存令牌', projectProvider: '供应商', projectModels: '模型和供应商', projectComparison: '项目比较', projectMonthly: '每月支出', projectMonth: '月份', projectReport: '项目报告', projectCsv: '下载 CSV', projectDigest: '用量报告', projectError: '无法加载项目。',
     projectMethod: '项目按会话工作区关联；缺少关联的调用保持未归属，会员费用不分摊。详情请见帮助与常见问题。',
     tabOverview: '总览',
     tabUsage: '用量',

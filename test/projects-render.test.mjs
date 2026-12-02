@@ -11,11 +11,12 @@ const totals = {calls: 2, tokens: 3000, list_usd: .02, api_expenditure_usd: .01,
 const sample = {ok:true, totals, projects:[{...totals,id:'a'.repeat(64),kind:'repository',path:'/synthetic/project'}],
   project_months:[{...totals,id:'a'.repeat(64),month:'2026-12'}], by_model:[], trend:{granularity:'day',buckets:[]}, window:{timezone:'UTC'}}
 let projectFailure = false
+let projectData = sample
 const fallback = usageTransport({requiredContract:T.REQUIRED_BACKEND_CONTRACT})
-plugin.register({rest:async path=>{if(String(path).startsWith('/projects?')) { if(projectFailure) throw new Error('offline'); return sample } return fallback(path)}, storage:{get:(_k,f)=>f,set(){},delete(){}}, register(){},registerMany(){},onDispose(){},onEvent:()=>()=>{},setTimeout:fn=>{const id=setTimeout(fn,0);return()=>clearTimeout(id)},setInterval:()=>()=>{},addEventListener:()=>()=>{},os:{},i18n:{register(){},t:k=>k}})
+plugin.register({rest:async path=>{if(String(path).startsWith('/projects?')) { if(projectFailure) throw new Error('offline'); return projectData } return fallback(path)}, storage:{get:(_k,f)=>f,set(){},delete(){}}, register(){},registerMany(){},onDispose(){},onEvent:()=>()=>{},setTimeout:fn=>{const id=setTimeout(fn,0);return()=>clearTimeout(id)},setInterval:()=>()=>{},addEventListener:()=>()=>{},os:{},i18n:{register(){},t:k=>k}})
 let root
-async function boot(locale='en', component=T.ProjectsPage) {
-  projectFailure = false; queryClient.clear(); $testConnectionId.set('gateway-a'); $testProfile.set('default')
+async function boot(locale='en', component=T.ProjectsPage, payload=sample) {
+  projectFailure = false; projectData = payload; queryClient.clear(); $testConnectionId.set('gateway-a'); $testProfile.set('default')
   i18nBackend.t = translatorFor(T.I18N, locale); T.$projectSelection.set([]); T.$projectDays.set(30)
   const container=document.createElement('div');document.body.appendChild(container);root=ReactDOMClient.createRoot(container)
   await React.act(async()=>root.render(React.createElement(QueryClientProvider,{client:queryClient},React.createElement(component))))
@@ -86,4 +87,101 @@ test('Projects exposes a refresh control',async()=>{
   assert.ok(refresh)
   await React.act(async()=>refresh.click());await flush(4)
   assert.ok(el.querySelector('input[type=checkbox]'))
+})
+
+test('duplicate names stay distinct in the picker and comparison, with details on focus',async()=>{
+  const a={...totals,id:'a'.repeat(64),kind:'repository',path:'/synthetic/alpha/project'}
+  const b={...totals,id:'b'.repeat(64),kind:'directory',path:'/synthetic/beta/project'}
+  const el=await boot('en',T.ProjectsPage,{...sample,projects:[b,a]})
+  const labels=[...el.querySelectorAll('.wm-project-option label')]
+  assert.deepEqual(labels.map(label=>label.textContent),['project · 2','project · 1'])
+  assert.doesNotMatch(el.querySelector('main').textContent,/\/synthetic\//)
+  const tips=[...el.querySelectorAll('.wm-project-option .wm-info-btn')]
+  assert.equal(tips[0].getAttribute('aria-label'),'Project details: project · 2')
+  await React.act(async()=>tips[0].focus());await flush()
+  assert.match(el.querySelector('[role=tooltip]').textContent,/Directory: \/synthetic\/beta\/project/)
+  assert.equal(el.querySelector('[role=tooltip]').style.whiteSpace,'pre-wrap')
+  await React.act(async()=>tips[0].dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true})));await flush()
+  assert.equal(el.querySelector('[role=tooltip]'),null)
+  const checkbox=labels[0].querySelector('input')
+  await React.act(async()=>checkbox.click());await flush(3)
+  assert.equal(checkbox.checked,true)
+  assert.deepEqual(T.$projectSelection.get(),[b.id])
+  assert.match(el.querySelector('.wm-project-table').textContent,/project · 1/)
+})
+
+test('project report preview shows friendly names while Markdown keeps full paths',async()=>{
+  const a={...totals,id:'a'.repeat(64),kind:'repository',path:'/synthetic/alpha/project'}
+  const b={...totals,id:'b'.repeat(64),kind:'directory',path:'/synthetic/beta/project'}
+  const data={...sample,projects:[a,b],project_months:[{...totals,id:a.id,month:'2026-12'},{...totals,id:b.id,month:'2026-12'}]}
+  const t=translatorFor(T.I18N,'en'), report=T.projectReport(data,30,t)
+  assert.ok(report.markdown.includes('/synthetic/alpha/project (Repository)'))
+  assert.ok(report.markdown.includes('/synthetic/beta/project (Directory)'))
+  i18nBackend.t=t
+  const el=document.createElement('div');document.body.appendChild(el);root=ReactDOMClient.createRoot(el)
+  await React.act(async()=>root.render(React.createElement(QueryClientProvider,{client:queryClient},React.createElement(T.DigestPreview,{report}))))
+  assert.doesNotMatch(el.textContent,/\/synthetic\//)
+  assert.match(el.querySelector('[data-section=projects]').textContent,/project · 1/)
+  assert.match(el.querySelector('[data-section=months]').textContent,/project · 2/)
+  const tip=el.querySelector('[data-section=projects] .wm-info-btn')
+  await React.act(async()=>tip.focus());await flush()
+  assert.match(el.querySelector('[role=tooltip]').textContent,/\/synthetic\/alpha\/project/)
+})
+
+test('existing digest project rows render friendly names and retain source paths',async()=>{
+  const rows=[['/synthetic/alpha/project (Repository)','1','10','$1'],['/synthetic/beta/project (Directory)','1','20','$2'],['Unattributed','1','30','$3']]
+  const report={period:{label:'30d'},sections:[{id:'projects',heading:'Projects',kind:'table',columns:['Project','Calls','Tokens','Value'],rows}],markdown:rows.map(row=>row[0]).join('\n')}
+  i18nBackend.t=translatorFor(T.I18N,'en')
+  const el=document.createElement('div');document.body.appendChild(el);root=ReactDOMClient.createRoot(el)
+  await React.act(async()=>root.render(React.createElement(QueryClientProvider,{client:queryClient},React.createElement(T.DigestPreview,{report}))))
+  assert.doesNotMatch(el.textContent,/\/synthetic\//)
+  assert.match(el.textContent,/project · 1/);assert.match(el.textContent,/project · 2/);assert.match(el.textContent,/Unattributed/)
+  assert.ok(report.markdown.includes('/synthetic/alpha/project (Repository)'))
+  assert.equal(el.querySelectorAll('.wm-info-btn').length,2)
+})
+
+test('visually identical names caused by whitespace remain distinguishable',async()=>{
+  const a={...totals,id:'a'.repeat(64),kind:'repository',path:'/synthetic/project'}
+  const b={...totals,id:'b'.repeat(64),kind:'repository',path:'/synthetic/project '}
+  const el=await boot('en',T.ProjectsPage,{...sample,projects:[b,a]})
+  assert.deepEqual([...el.querySelectorAll('.wm-project-option label')].map(label=>label.textContent),['project · 2','project · 1'])
+})
+
+test('project CSV preserves full names and paths',async()=>{
+  const el=await boot('en')
+  const originalCreate=URL.createObjectURL, originalClick=dom.window.HTMLAnchorElement.prototype.click
+  let blob
+  try {
+    URL.createObjectURL=value=>{blob=value;return 'blob:fixture'}
+    dom.window.HTMLAnchorElement.prototype.click=()=>{}
+    const download=[...el.querySelectorAll('button')].find(node=>node.textContent==='Download CSV')
+    await React.act(async()=>download.click())
+    const csv=await blob.text()
+    assert.match(csv,/project · \/synthetic\/project \(Repository\)/)
+  } finally { URL.createObjectURL=originalCreate;dom.window.HTMLAnchorElement.prototype.click=originalClick }
+})
+
+test('report labels match the selector when only some duplicate names are selected',async()=>{
+  const all=['alpha','beta','gamma'].map((part,index)=>({...totals,id:String(index).repeat(64),kind:'repository',path:`/synthetic/${part}/project`}))
+  const t=translatorFor(T.I18N,'en'),data={...sample,projects:[all[0],all[2]],project_months:[]}
+  const report=T.projectReport(data,30,t,all)
+  i18nBackend.t=t
+  const el=document.createElement('div');document.body.appendChild(el);root=ReactDOMClient.createRoot(el)
+  await React.act(async()=>root.render(React.createElement(QueryClientProvider,{client:queryClient},React.createElement(T.DigestPreview,{report}))))
+  assert.match(el.textContent,/project · 1/);assert.match(el.textContent,/project · 3/)
+  assert.doesNotMatch(el.textContent,/project · 2/)
+  assert.ok(report.markdown.includes('/synthetic/gamma/project (Repository)'))
+})
+
+test('Chinese digest project details preserve the full path behind the info control',async()=>{
+  const rows=[['/synthetic/项目 (代码库)','1','10','$1'],['未归属','1','20','$2']]
+  const report={period:{label:'30d'},sections:[{id:'projects',heading:'项目',kind:'table',columns:['项目','调用','令牌','价值'],rows}],markdown:rows.map(row=>row[0]).join('\n')}
+  i18nBackend.t=translatorFor(T.I18N,'zh')
+  const el=document.createElement('div');document.body.appendChild(el);root=ReactDOMClient.createRoot(el)
+  await React.act(async()=>root.render(React.createElement(QueryClientProvider,{client:queryClient},React.createElement(T.DigestPreview,{report}))))
+  assert.doesNotMatch(el.textContent,/\/synthetic\//)
+  assert.match(el.textContent,/项目/);assert.match(el.textContent,/未归属/)
+  await React.act(async()=>el.querySelector('.wm-info-btn').focus());await flush()
+  assert.match(el.querySelector('[role=tooltip]').textContent,/代码库：\/synthetic\/项目/)
+  assert.ok(report.markdown.includes('/synthetic/项目 (代码库)'))
 })
