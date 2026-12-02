@@ -54,7 +54,7 @@
       "why": "The Provider API is a prepaid credit wallet with no monthly fee, so it needs its own row rather than reviving the retired $15 subscription."
     }
   ],
-  "created_at": "2026-12-02T04:23:09+00:00",
+  "created_at": "2026-12-02T05:16:23+00:00",
   "decisions": {},
   "diff": {
     "blocking": [
@@ -130,10 +130,13 @@
     "requires_owner": true
   },
   "history": [],
-  "note": "CommandCode Provider API as a prepaid wallet, restaged 2 Dec 2026 on #139 head 4413290. Separate revision; depends on the retirement in 2026-12-02.1. No monthly fee, no invented credit rate, disputed Go values unchanged.",
+  "note": "CommandCode Provider API as a prepaid wallet, restaged 2 Dec 2026 on 0.6.58 main. Separate revision; requires the retirement in rev-20261202T051620Z-c0f89377c02f and cannot be activated before it (enforced at activation). No monthly fee, no invented credit rate, disputed Go values unchanged.",
   "observations": [],
   "proposed_version": "2026-12-02.2",
-  "revision_id": "rev-20261202T042309Z-4099b99c5020",
+  "requires": [
+    "rev-20261202T051620Z-c0f89377c02f"
+  ],
+  "revision_id": "rev-20261202T051623Z-4099b99c5020",
   "sources": [],
   "status": "staged"
 }
