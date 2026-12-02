@@ -749,7 +749,7 @@ test('rendering selected filters does not mutate React Query option arrays', () 
  assert.deepEqual(options.providers,['p0'])
 })
 
-test('baseline query is lazy and separate, rapid actions preserve every exact filter', () => {
+test('baseline query is lazy and separate, rapid actions preserve every exact filter', async () => {
  T.$analytics.set({})
  globalThis.analyticsQueries=[]
  let tree=page()
@@ -768,6 +768,11 @@ test('baseline query is lazy and separate, rapid actions preserve every exact fi
  assert.equal(globalThis.analyticsQueries.length,2)
  assert.ok(globalThis.analyticsQueries[1].queryKey.includes('historical-baseline'))
  assert.equal(globalThis.analyticsQueries[1].queryKey.includes('telegram'),false)
+ const baseline = globalThis.analyticsQueries[1]
+ await baseline.queryFn().catch(() => {})
+ assert.equal(T.readCaptureIdentity(baseline.queryKey), T.membershipIdentityNow())
+ const ledgerKey = ['spend-sense', 'ledger', T.membershipDataIdentity(T.membershipIdentityNow()), baseline.queryKey[4], 'hybrid']
+ assert.equal(T.readCaptureIdentity(ledgerKey), '')
  assert.ok(text(tree).includes('NOT included in period'))
 })
 

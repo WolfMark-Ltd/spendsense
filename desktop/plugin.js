@@ -1896,8 +1896,13 @@ function backendHealthQuery(identity) {
         throw new Error(result?.error || 'Health check failed.')
       }
       // A new store behind the same connection is not the read we were showing.
+      // A missing store id does not confirm the previous one and does not drop it.
       const dataIdentity = membershipDataIdentity(identity)
-      if (!noteVerifiedStore(dataIdentity, result.store_id)) dropReadsForStoreChange(dataIdentity)
+      const verdict = noteVerifiedStore(dataIdentity, result.store_id)
+      if (verdict === 'changed') {
+        dropReadsForStoreChange(dataIdentity)
+        settleRetainedStore(identity)
+      }
       return result
     },
     retry: false,
@@ -3053,8 +3058,9 @@ function Chip() {
   const todayFilters = analyticsStates[todayScope]?.filters || analyticsInitialState().filters
   const todayFiltered = Object.values(todayFilters).some(Boolean)
   const todayRead = useQuery(analyticsQuery(1, todayFilters, todayScope))
-  const today = todayRead.error ? null : todayRead.data
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
+  const today = todayRead.error || retainedFromEarlierActivation(identity) ? null : todayRead.data
   const budgetRead = useQuery(budgetQuery(identity))
   const budgetData = membershipDataVisible(budgetRead.data?.identity, identity) ? budgetRead.data : null
   const latestGuard = sessionBudgetStatus(live, budgetData?.budgets)
@@ -4933,14 +4939,18 @@ function AnalyticsFilters({data,state,dispatch}) {
 function AnalyticsBaseline({days,scope}) {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
-  const {data,error,isLoading}=useQuery({...backendQuery(days,'hybrid',identity),queryKey:[ID,'historical-baseline',membershipDataIdentity(identity),scope,days],refetchInterval:false})
-  if(error)return jsx('p',{className:'wm-warn',children:t('usageBaselineUnavailable', String(error.message || error))})
-  if(isLoading&&!data)return jsx('p',{className:'wm-subtle',children:t('usageBaselineLoading')})
-  const baseline=data?.baseline
+  const {data,error}=useQuery(historicalBaselineQuery(days, scope, identity))
+  const visible = !data ? null
+    : (data.identity == null || data.identity === '')
+      ? (retainedFromEarlierActivation(identity) ? null : data)
+      : (membershipDataVisible(data.identity, identity) ? data : null)
+  if(error && !visible)return jsx('p',{className:'wm-warn',children:t('usageBaselineUnavailable', String(error.message || error))})
+  if(!visible)return jsx('p',{className:'wm-subtle',children:t('usageBaselineLoading')})
+  const baseline=visible?.baseline
   return jsxs('div',{className:'wm-subtle',style:{paddingTop:12},children:[
     jsx('p',{children:t('usageBaselineEstimateNote')}),
     jsx('p',{children:baseline?.totals?t('usageBaselineTotals', fmtTokens(baseline.totals.tokens), analyticMoney(baseline.totals.list_usd), analyticMoney(baseline.totals.billed_usd)):t('usageBaselineEmpty')}),
-    baseline?.note?jsx('p',{children:baseline.note}):null,jsx('p',{children:reconciliationText(t,data?.reconciliation)})]})
+    baseline?.note?jsx('p',{children:baseline.note}):null,jsx('p',{children:reconciliationText(t,visible?.reconciliation)})]})
 }
 function AnalyticsDashboard({data,state,dispatch,query={},scope='',profile='',productPage=false}) {
   const t = usePluginI18n(ID)
@@ -4996,15 +5006,18 @@ function AnalyticsPage({productPage=false}={}) {
   const state=states[scope] || analyticsInitialState()
   // Dispatch reads the latest atom, so rapid actions never borrow a stale render's filters.
   const dispatch=action=>analyticsDispatch(scope,action)
+  const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const query=useQuery(analyticsQuery(state.days,state.filters,scope))
+  const shown = retainedFromEarlierActivation(identity) ? undefined : query.data
   const focusRequest=useValue($analyticsFocus)
   useEffect(()=>{
     if(!productPage||!focusRequest)return
     if(focusRequest.scope!==scope){$analyticsFocus.set(null);return}
-    if(focusRequest.target!=='pricing-coverage'||query.isFetching||query.isLoading&&!query.data&&!query.error)return
-    const targetId=query.error?'wm-usage-load-error'
-      :query.data?.totals&&num(query.data.totals.calls)?'wm-usage-pricing-coverage'
-        :query.data?.totals?'wm-usage-pricing-summary':'wm-usage-no-data'
+    if(focusRequest.target!=='pricing-coverage'||query.isFetching||!shown&&!query.error)return
+    const targetId=query.error && shown === query.data ?'wm-usage-load-error'
+      :shown?.totals&&num(shown.totals.calls)?'wm-usage-pricing-coverage'
+        :shown?.totals?'wm-usage-pricing-summary':'wm-usage-no-data'
     const target=document.getElementById(targetId)
     if(!target)return
     const disclosure=target.closest('details.wm-nerd-mode')
@@ -5016,8 +5029,9 @@ function AnalyticsPage({productPage=false}={}) {
     const reduce=typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches
     target.scrollIntoView?.({behavior:reduce?'auto':'smooth',block:'start'})
     $analyticsFocus.set(null)
-  },[productPage,focusRequest,scope,query.isFetching,query.isLoading,query.data,query.error])
-  return jsx(AnalyticsDashboard,{data:query.data,state,dispatch,query,scope,profile,productPage})
+  },[productPage,focusRequest,scope,query.isFetching,query.error,shown])
+  const shownQuery = shown === query.data ? query : { ...query, data: undefined, isLoading: true, isFetching: true, error: null }
+  return jsx(AnalyticsDashboard,{data:shown,state,dispatch,query:shownQuery,scope,profile,productPage})
 }
 
 
@@ -8247,7 +8261,7 @@ function SettingsPage() {
       if (!membershipIdentityCurrent(captured)) return
       if (!result?.ok) throw new Error(result?.detail || result?.error || 'User-entered data was not reset.')
       $settingsConfirmation.set(null)
-      $membershipSnapshot.set({ identity: membershipDataIdentity(captured), accounts: [], store: { loaded: true, error: '' }, notes: [] })
+      $membershipSnapshot.set({ identity: membershipDataIdentity(captured), readActivation: captured, accounts: [], store: { loaded: true, error: '' }, notes: [] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'membership-accounts', membershipDataIdentity(captured)] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'billing-profiles', membershipDataIdentity(captured)] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', membershipDataIdentity(captured)] })
@@ -8810,6 +8824,31 @@ function backendQuery(days, basis, identity = membershipIdentityNow()) {
   }
 }
 
+/**
+ * Same ledger read as the usage report, under its own key. Spreading
+ * backendQuery and then replacing queryKey would record the capture against
+ * the ledger key, so a refresh or a store reset would miss this read.
+ */
+function historicalBaselineQuery(days, scope, identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'historical-baseline', membershipDataIdentity(identity), scope, days]
+  return {
+    queryKey,
+    queryFn: async () => {
+      noteReadCapture(queryKey, identity)
+      if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
+      if (typeof rest !== 'function') {
+        throw new Error('This desktop build has no plugin backend bridge (ctx.rest).')
+      }
+      const result = await rest(`/ledger?days=${days}&basis=${encodeURIComponent('hybrid')}`)
+      if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
+      return { ...result, identity }
+    },
+    retry: false,
+    staleTime: 30_000,
+    refetchInterval: false
+  }
+}
+
 function ViewToggle({ t, view }) {
   return jsx(SegmentedControl, {
     onChange: v => $view.set(v),
@@ -8940,14 +8979,16 @@ function LegacyAllHermesPage({ range }) {
   const group = useValue($group)
   const basis = useValue($basis)
   const days = RANGE_DAYS[range] || 30
-  const { data, error, isLoading, isFetching, refetch } = useQuery({
-    ...backendQuery(days, basis),
+  const identity = useValue($membershipIdentity)
+  const { data, error, isFetching, refetch } = useQuery({
+    ...backendQuery(days, basis, identity),
     refetchInterval: 60_000
   })
+  const visible = membershipDataVisible(data?.identity, identity) ? data : null
 
-  const totals = data && data.totals ? data.totals : null
-  const rows = data && Array.isArray(data[`by_${group}`]) ? data[`by_${group}`] : []
-  const rateCard = data && data.rate_card ? data.rate_card : null
+  const totals = visible && visible.totals ? visible.totals : null
+  const rows = visible && Array.isArray(visible[`by_${group}`]) ? visible[`by_${group}`] : []
+  const rateCard = visible && visible.rate_card ? visible.rate_card : null
 
   const header = jsxs('div', {
     className: 'flex flex-wrap items-center justify-between gap-3',
@@ -8983,7 +9024,7 @@ function LegacyAllHermesPage({ range }) {
     })
   }
 
-  if (isLoading && !data) {
+  if (!visible) {
     return jsxs('div', {
       className: 'mx-auto flex w-full max-w-3xl flex-col gap-4 p-6',
       children: [header, jsx('div', { className: 'text-xs text-(--ui-text-quaternary)', children: t('backendLoading') })]
@@ -8996,11 +9037,11 @@ function LegacyAllHermesPage({ range }) {
         .map(([kind, n]) => `${t(`class_${kind}`)} ${fmtTokens(n)}`)
         .join(' · ')
     : ''
-  const rec = data && data.recording ? data.recording : null
-  const recon = data && data.reconciliation ? data.reconciliation : null
-  const baseline = data && data.baseline ? data.baseline : null
+  const rec = visible && visible.recording ? visible.recording : null
+  const recon = visible && visible.reconciliation ? visible.reconciliation : null
+  const baseline = visible && visible.baseline ? visible.baseline : null
   const baselineTotals = baseline && baseline.totals ? baseline.totals : null
-  const eventInfo = data && data.events ? data.events : null
+  const eventInfo = visible && visible.events ? visible.events : null
   const coverage = totals ? Math.round((totals.coverage || 0) * 1000) / 10 : 0
 
   return jsxs('div', {
@@ -9216,6 +9257,30 @@ function membershipGroupToggled(accountId, group, open) {
  * and stops a click racing an empty list.
  */
 const $membershipSnapshot = atom(null)
+// Bumped when a reconnect starts waiting on /health and when that check settles,
+// so a pane that is not subscribed to the health query renders the new verdict.
+const $retainedStore = atom(0)
+let storeGate = 'open'
+let verifiedActivation = ''
+
+function retainedFromEarlierActivation(viewIdentity = membershipIdentityNow()) {
+  return storeGate === 'held' && verifiedActivation !== String(viewIdentity)
+}
+
+function holdRetainedStore() {
+  if (storeGate === 'held' && verifiedActivation === '') return
+  storeGate = 'held'
+  verifiedActivation = ''
+  $retainedStore.set($retainedStore.get() + 1)
+}
+
+function settleRetainedStore(activation) {
+  const next = String(activation || '')
+  if (storeGate === 'open' && verifiedActivation === next) return
+  storeGate = 'open'
+  verifiedActivation = next
+  $retainedStore.set($retainedStore.get() + 1)
+}
 
 // A membership read belongs to one gateway, one profile *and* one activation of
 // that gateway. These are the identity of the read: the SDK routes every
@@ -9236,22 +9301,27 @@ const $membershipActivation = atom(gatewayActivationEpoch())
 let observedActivation = gatewayActivationEpoch()
 let observedDataIdentity = ''
 /**
- * A new activation of the same connection and profile refreshes active reads
- * in the background. It does not remove them: the previous successful payload
- * stays visible until the new one is accepted. A real connection or profile
- * change uses a different data identity, so this refresh does not cross it.
+ * A new activation of the same connection and profile keeps the cached read
+ * and refreshes it in the background, but the cache stays hidden until this
+ * activation's health check confirms the same store. A real connection or
+ * profile change uses a different data identity, so this refresh does not
+ * cross it.
  */
 function syncMembershipActivation() {
   const epoch = gatewayActivationEpoch()
   let dataIdentity = ''
   try { dataIdentity = membershipDataIdentityNow() } catch { dataIdentity = '' }
   // The first observation has nothing to compare with. A later activation of
-  // that same connection and profile is the reconnect that must refresh
-  // without discarding the cached read.
+  // that same connection and profile is the reconnect. The cached read stays
+  // in place and is not shown again until the store is verified.
   const sameData = Boolean(dataIdentity) &&
     (!observedDataIdentity || observedDataIdentity === dataIdentity)
   const epochChanged = epoch !== observedActivation
   const dataChanged = Boolean(observedDataIdentity) && observedDataIdentity !== dataIdentity
+  // An epoch change is a reconnect even when this is the first time the
+  // listener runs: the module already recorded the epoch it loaded with.
+  const reconnect = epochChanged && sameData
+  if (reconnect) holdRetainedStore()
   observedActivation = epoch
   observedDataIdentity = dataIdentity
   $membershipActivation.set(epoch)
@@ -9312,6 +9382,10 @@ const readCapture = new Map()
 function noteReadCapture(queryKey, identity) {
   readCapture.set(JSON.stringify(queryKey), identity)
   while (readCapture.size > 256) readCapture.delete(readCapture.keys().next().value)
+}
+
+function readCaptureIdentity(queryKey) {
+  return readCapture.get(JSON.stringify(queryKey)) || ''
 }
 
 function refetchStaleUnsettled(dataIdentity) {
@@ -9379,20 +9453,38 @@ const membershipDataIdentityNow = () => membershipDataIdentity(membershipIdentit
  * A stored read may be shown when its connection and profile are the ones on
  * screen now. The activation that fetched it does not have to be current.
  */
-function membershipDataVisible(payloadIdentity, viewIdentity = membershipIdentityNow()) {
-  if (payloadIdentity == null || payloadIdentity === '') return false
+function membershipDataVisible(payloadIdentity, viewIdentity = membershipIdentityNow(), readActivation = '') {
   const shown = membershipDataIdentity(viewIdentity)
-  return membershipDataIdentity(payloadIdentity) === shown && shown === membershipDataIdentityNow()
+  const payloadData = payloadIdentity == null || payloadIdentity === ''
+    ? ''
+    : membershipDataIdentity(payloadIdentity)
+  if (!shown || payloadData !== shown || shown !== membershipDataIdentityNow()) return false
+  // A read this activation accepted, or a snapshot it wrote, belongs on screen.
+  if (readActivation && readActivation === String(viewIdentity)) return true
+  if (String(payloadIdentity) === String(viewIdentity)) return true
+  // A previous activation's read stays cached. It is shown only after this
+  // activation's health check has confirmed the same store.
+  if (retainedFromEarlierActivation(viewIdentity)) return false
+  return true
 }
 
 /** Last store fingerprint accepted for a data identity. A change drops reads. */
 const verifiedStoreByData = new Map()
 
+/**
+ * @returns {'same' | 'changed' | 'missing'}
+ * Missing is not a confirmation and does not replace the recorded store.
+ */
 function noteVerifiedStore(dataIdentity, storeId) {
-  if (!dataIdentity || typeof storeId !== 'string' || !storeId) return true
+  if (!dataIdentity || typeof storeId !== 'string' || !storeId) return 'missing'
   const previous = verifiedStoreByData.get(dataIdentity)
   verifiedStoreByData.set(dataIdentity, storeId)
-  return !previous || previous === storeId
+  if (previous && previous !== storeId) {
+    verifiedActivation = ''
+    return 'changed'
+  }
+  settleRetainedStore(membershipIdentityNow())
+  return 'same'
 }
 
 function dropReadsForStoreChange(dataIdentity) {
@@ -11464,7 +11556,7 @@ function MembershipsPage() {
   const draft = rawDraft && rawDraft.origin === identity ? rawDraft : null
   const notice = rawNotice && rawNotice.origin === identity ? rawNotice : null
   const busy = membershipBusyKey(rawBusy, identity)
-  const current = snapshot && membershipDataVisible(snapshot.identity, identity) ? snapshot : null
+  const current = snapshot && membershipDataVisible(snapshot.identity, identity, snapshot.readActivation) ? snapshot : null
 
   // A different connection or profile drops the list. A re-activation of the
   // same mounted page does not: drafts and in-flight actions stay tied to the
@@ -11507,7 +11599,7 @@ function MembershipsPage() {
       latestMembershipRead.get(accounts.data.identity) || 0)
     if (accounts.data.read !== watermark) return
     $membershipSnapshot.set({
-      identity: dataId, accounts: accounts.data.accounts, at: accounts.data.at,
+      identity: dataId, readActivation: identity, accounts: accounts.data.accounts, at: accounts.data.at,
       store: accounts.data.store, notes: accounts.data.notes
     })
   }, [accounts.data, identity])
@@ -11612,7 +11704,7 @@ function MembershipsPage() {
         if (membershipOperationCurrent(captured, operation)) {
           const dataId = membershipDataIdentity(captured)
           if (payload.read === (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) {
-            $membershipSnapshot.set({ identity: dataId, accounts: payload.accounts,
+            $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
                                       at: payload.at, store: payload.store, notes: payload.notes })
           }
           setMembershipNotice(captured, 'good', t('memSaved'), operation, key)
@@ -11761,7 +11853,7 @@ function MembershipsPage() {
       const result = await membershipWrite('POST', '/membership/discover?native=true')
       if (!membershipOperationCurrent(captured, operation)) return
       if (Array.isArray(result?.accounts)) {
-        $membershipSnapshot.set({ identity: membershipDataIdentity(captured), accounts: result.accounts, at: Date.now(),
+        $membershipSnapshot.set({ identity: membershipDataIdentity(captured), readActivation: captured, accounts: result.accounts, at: Date.now(),
                                   store: result.store || null, notes: result.notes || [] })
       }
       const summary = t('memDiscovered', result.discovered ?? 0, result.added?.length ?? 0, result.updated?.length ?? 0)
@@ -11771,7 +11863,7 @@ function MembershipsPage() {
         const dataId = membershipDataIdentity(captured)
         if (!membershipOperationCurrent(captured, operation) ||
             payload.read !== (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) return
-        $membershipSnapshot.set({ identity: dataId, accounts: payload.accounts,
+        $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
                                   at: payload.at, store: payload.store, notes: payload.notes })
         setMembershipNotice(captured, 'good', summary, operation)
       } catch (readError) {
@@ -11806,7 +11898,7 @@ function MembershipsPage() {
       if (!membershipOperationCurrent(captured, operation) ||
           payload.read !== (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) return
       $membershipNative.set(true)
-      $membershipSnapshot.set({ identity: dataId, accounts: payload.accounts,
+      $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
                                 at: payload.at, store: payload.store, notes: payload.notes })
       await invalidateWeatherFor(captured)
       // A refresh that could not read every account is not a clean sweep.
@@ -15913,6 +16005,7 @@ function LedgerPage() {
   const view = useValue($view)
   const tab = useValue($ledgerTab)
   useValue($membershipIdentity)
+  useValue($retainedStore)
   const storageError = useValue($storageError)
   const ledgerReadError = useValue($ledgerReadError)
   const { rows, totals } = useSummary(range)
@@ -19961,6 +20054,7 @@ export const __test = {
   // so the real-React harness can drive them without a live Desktop.
   membershipScopeOf, membershipScopeNow, membershipScopeCurrent,
   membershipIdentityNow, membershipIdentityCurrent, membershipDataIdentity, membershipDataVisible,
+  readCaptureIdentity,
   membershipErrorKind, membershipErrorText, membershipErrorMessage, membershipAccounts,
   membershipWrite, membershipDiagnostics,
   $membershipScope, $membershipSnapshot, $membershipNotice,

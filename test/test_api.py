@@ -352,6 +352,56 @@ class ApiTests(unittest.TestCase):
         self.assertNotEqual(moved["store_id"], first)
         self.assertIn("ok", moved)
 
+    def test_health_store_id_follows_the_store_not_just_its_path(self):
+        import sqlite3
+
+        from wolfmark_ledger.store import _SCHEMA
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            usage = root / "usage.db"
+            state = root / "state.db"
+            members = root / "members.json"
+            state.write_bytes(b"state")
+            members.write_text("{}", encoding="utf-8")
+            with closing(sqlite3.connect(usage)) as conn, conn:
+                conn.executescript(_SCHEMA)
+                conn.execute(
+                    "INSERT INTO baseline (id, captured_at, total_tokens, main_tokens, aux_tokens) "
+                    "VALUES (1, 1.5, 10, 8, 2)"
+                )
+
+            def paths():
+                return patch.object(plugin_api, "default_db_path", return_value=state), \
+                    patch.object(plugin_api.store, "event_db_path", return_value=usage), \
+                    patch("wolfmark_ledger.membership_store.store_path", return_value=members)
+
+            def current():
+                state_patch, usage_patch, members_patch = paths()
+                with state_patch, usage_patch, members_patch:
+                    return self.client.get("/api/plugins/spend-sense/health").json()["store_id"]
+
+            first = current()
+            self.assertRegex(first, r"^[0-9a-f]{64}$")
+            with closing(sqlite3.connect(usage)) as conn, conn:
+                conn.execute(
+                    "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES ('e1', 1, 'ok', 1)"
+                )
+            self.assertEqual(current(), first, "an ordinary insert keeps the store id")
+            with patch.object(plugin_api, "_host_identity", return_value="other-backend"):
+                other_host = current()
+            self.assertRegex(other_host, r"^[0-9a-f]{64}$")
+            self.assertNotEqual(other_host, first, "the same paths on another host are another store")
+            plugin_api.store._write_generation(usage, plugin_api.store._read_generation(usage) + 1)
+            self.assertNotEqual(current(), first, "erasing the store changes the id")
+            with closing(sqlite3.connect(usage)) as conn, conn:
+                conn.execute("UPDATE baseline SET captured_at = 9.0 WHERE id = 1")
+            replaced = current()
+            self.assertNotEqual(replaced, first, "replacing the baseline at the same path changes the id")
+            usage.unlink()
+            usage.write_bytes(b"not a database")
+            self.assertIsNone(current(), "an unreadable replacement is not reported as the old store")
+
     def test_real_report_endpoint_uses_a_synthetic_state_database(self):
         from wolfmark_ledger import build_ledger_report as real_report
 

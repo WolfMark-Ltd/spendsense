@@ -35,7 +35,9 @@ plugin.register({
       return Promise.reject(new Error(TRANSPORT_BOOM))
     }
     const reply = Promise.resolve().then(() => respond(path))
-    if (hold && path.split('?')[0] === hold.path) return hold.promise.then(() => reply)
+    const key = path.split('?')[0]
+    const pending = holds.get(key) || (hold && key === hold.path ? hold.promise : null)
+    if (pending) return pending.then(() => reply)
     return reply
   },
   storage: { get: (_k, d) => d, set() {}, delete() {} },
@@ -56,8 +58,11 @@ const account = (id, extra = {}) => ({
 
 let econUsage = 12.34
 let hold = null
+const holds = new Map()
+const STORE_A = 'a'.repeat(64)
+const STORE_B = 'b'.repeat(64)
 function respond(path) {
-  if (path === '/health') return { ok: true, contract: 4, version: 'test', db_present: true }
+  if (path === '/health') return { ok: true, contract: 4, version: 'test', db_present: true, store_id: STORE_A }
   if (path === '/budgets/status') return { ok: true, budgets: [], statuses: [] }
   if (path === '/analytics?days=30') return { ok: true, totals: { calls: 50 }, billing: {} }
   if (path === '/billing/summary') return { ok: true,
@@ -92,6 +97,7 @@ const boot = async (tab = 'costs', { fail = [], pending = null } = {}) => {
   queryClient.clear()
   calls.length = 0
   failing.clear()
+  holds.clear()
   hold = pending
   for (const path of fail) failing.add(path)
   econUsage = 12.34
@@ -217,19 +223,25 @@ test('failed billing refresh retains cached figures with a stale alert', async (
 })
 
 // --- identity change: keep the last read, refresh once --------------------
-test('same backend reconnect keeps figures during refresh and refires once', async () => {
+test('same backend reconnect shows the cache once the store is verified', async () => {
   setLocale('en')
   await boot('costs')
   assert.ok(text().includes('48.50'), 'billing figures loaded')
   calls.length = 0
-  let release
-  hold = { path: '/billing/summary', promise: new Promise(resolve => { release = resolve }) }
+  let releaseHealth
+  let releaseBilling
+  holds.set('/health', new Promise(resolve => { releaseHealth = resolve }))
+  holds.set('/billing/summary', new Promise(resolve => { releaseBilling = resolve }))
   __bumpActivation()
-  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
-  assert.ok(text().includes('48.50'), 'loaded figures stay visible while the refresh is in flight')
+  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  assert.ok(!text().includes('48.50'), 'figures stay hidden while this activation is unverified')
+  assert.equal($testConnectionId.get(), 'gateway-a', 'the connection id was reused')
+  releaseHealth()
+  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  assert.ok(text().includes('48.50'), 'the same store shows the cached figures without waiting for billing')
   assert.ok(!text().includes('Connection changed'), 'a same-backend refresh is not shown as a failed read')
-  release()
-  hold = null
+  releaseBilling()
+  holds.clear()
   await flush()
   assert.ok(text().includes('48.50'), 'figures remain after the refresh settles')
   const costsPaths = ['/health', '/membership/fx', '/budgets/status', '/billing/summary',
@@ -237,6 +249,60 @@ test('same backend reconnect keeps figures during refresh and refires once', asy
   for (const path of costsPaths) {
     const count = calls.filter(call => call === path).length
     assert.equal(count, 1, `${path} refires exactly once (got ${count})`)
+  }
+})
+
+test('a reused connection id does not show the previous store', async () => {
+  setLocale('en')
+  await boot('costs')
+  assert.ok(text().includes('48.50'), 'billing figures loaded')
+  const original = respond
+  let releaseBilling
+  holds.set('/billing/summary', new Promise(resolve => { releaseBilling = resolve }))
+  respond = path => path === '/health'
+    ? { ok: true, contract: 4, version: 'test', db_present: true, store_id: STORE_B }
+    : original(path)
+  const usageKey = ['spend-sense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
+  queryClient.setQueryData(usageKey, { ok: true, totals: { calls: 4 } })
+  try {
+    assert.equal($testConnectionId.get(), 'gateway-a')
+    __bumpActivation()
+    await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    assert.equal($testConnectionId.get(), 'gateway-a', 'the connection id did not change')
+    assert.ok(!text().includes('48.50'), 'the other backend does not keep the previous figures')
+    assert.equal(queryClient.getQueryState(usageKey)?.data, undefined, 'the other backend drops the usage report')
+  } finally {
+    releaseBilling()
+    holds.clear()
+    respond = original
+  }
+})
+
+test('missing store id and a failed health check do not verify the previous store', async () => {
+  setLocale('en')
+  await boot('costs')
+  assert.ok(text().includes('48.50'), 'billing figures loaded')
+  const original = respond
+  let releaseBilling
+  holds.set('/billing/summary', new Promise(resolve => { releaseBilling = resolve }))
+  respond = path => path === '/health'
+    ? { ok: true, contract: 4, version: 'test', db_present: true }
+    : original(path)
+  try {
+    __bumpActivation()
+    await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+    assert.ok(!text().includes('48.50'), 'a health payload without store_id does not reveal the cache')
+    failing.add('/health')
+    await React.act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'health'] })
+    })
+    await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+    assert.ok(!text().includes('48.50'), 'a failed health check does not reveal the cache')
+  } finally {
+    releaseBilling()
+    holds.clear()
+    failing.delete('/health')
+    respond = original
   }
 })
 

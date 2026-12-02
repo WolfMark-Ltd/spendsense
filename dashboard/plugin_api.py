@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import re
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -198,22 +199,87 @@ def _exists_for_health(path: Path) -> bool:
         return False
 
 
-def _store_fingerprint() -> str | None:
-    """Stable id of the files behind this process, not of their contents.
+def _host_identity() -> str:
+    """Stable id of this machine, when the OS publishes one.
 
-    A redial of the same backend keeps the same paths, so Desktop can keep
-    showing the last read. Pointing the process at a different state database,
-    call store or membership store changes the id and the cached read is
-    dropped. Erasing a ledger does not move these paths; explicit invalidation
-    still covers that. Never raises.
+    Two backends can resolve the same path strings on different machines.
+    The id is empty where the OS has none; file identity still separates
+    two files on one machine. Never raises.
+    """
+    for candidate in (Path("/etc/machine-id"), Path("/var/lib/dbus/machine-id")):
+        try:
+            text = candidate.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if text and "\n" not in text and len(text) <= 128:
+            return text
+    return ""
+
+
+def _file_identity(path: Path) -> str:
+    """Device and inode. Ordinary writes keep both; replacing the file does not."""
+    try:
+        st = path.stat()
+    except OSError:
+        return "absent"
+    return f"{st.st_dev}:{st.st_ino}"
+
+
+def _baseline_anchor(path: Path) -> str:
+    """The usage baseline row, written once and left alone by later inserts.
+
+    ``absent`` and ``none`` are real answers. ``unread`` means the file was
+    there but could not be read, which the fingerprint treats as unknown
+    rather than as a different store.
+    """
+    if not path.is_file():
+        return "absent"
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0)
+        row = conn.execute(
+            "SELECT captured_at, total_tokens, main_tokens, aux_tokens "
+            "FROM baseline WHERE id = 1"
+        ).fetchone()
+    except sqlite3.Error:
+        return "unread"
+    finally:
+        if conn is not None:
+            conn.close()
+    if row is None:
+        return "none"
+    return "|".join("" if part is None else str(part) for part in row)
+
+
+def _store_fingerprint() -> str | None:
+    """Identity of this backend's store. Stable across ordinary writes.
+
+    Resolved paths are not enough: another backend can use the same path
+    strings, and replacing a file does not move its path. The id also
+    includes the host, each file's device and inode, the usage store's
+    erase generation, and the baseline row when it can be read. Membership
+    files are renamed on every save, so only their path is included.
+    An unreadable baseline yields no id, so a lock is not a new store.
+    Never raises.
     """
     try:
         from wolfmark_ledger import membership_store
 
+        state = Path(default_db_path())
+        usage = Path(store.event_db_path())
+        members = Path(membership_store.store_path())
+        anchor = _baseline_anchor(usage)
+        if anchor == "unread":
+            return None
         parts = (
-            str(Path(default_db_path()).resolve()),
-            str(Path(store.event_db_path()).resolve()),
-            str(Path(membership_store.store_path()).resolve()),
+            str(state.resolve()),
+            str(usage.resolve()),
+            str(members.resolve()),
+            f"host={_host_identity()}",
+            f"gen={store._read_generation(usage)}",
+            f"state={_file_identity(state)}",
+            f"usage={_file_identity(usage)}",
+            f"baseline={anchor}",
         )
         return hashlib.sha256("\n".join(parts).encode()).hexdigest()
     except Exception:
