@@ -152,6 +152,10 @@ const measure = () => {
         if (!out.copySecond && ++copyChecks <= 10) return setTimeout(readSecond, 50)
         out.copiedValues = copiedValues
         os.writeClipboard = async () => false
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: async () => { throw new Error('Clipboard permission denied') } },
+        })
         copyBtns[1]?.click()
         copyChecks = 0
         const readFail = () => {
