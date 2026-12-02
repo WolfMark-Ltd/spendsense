@@ -163,6 +163,41 @@ class AuthoredCorrectionTests(unittest.TestCase):
                 "why": "no evidence",
             }])
 
+    # -- verification refreshes --------------------------------------------
+    def test_a_date_only_refresh_is_cosmetic_and_still_applied(self):
+        report = R.correction_report(self.catalogue, [_correction(
+            plan_id="vendor.plan", field="verification_status", value="verified",
+            checked_at="2026-12-02")])
+        change = report["changes"][0]
+        self.assertEqual(change["action"], "verification_refreshed")
+        self.assertEqual(change["materiality"], "cosmetic")
+        self.assertEqual(report["blocking"], [])
+        _, loaded = self._apply([_correction(plan_id="vendor.plan", field="verification_status",
+                                             value="verified", checked_at="2026-12-02")])
+        self.assertEqual(loaded["plans"][0]["verification"]["checked_at"], "2026-12-02")
+        self.assertEqual(loaded["plans"][0]["verification"]["status"], "verified")
+
+    def test_only_material_changes_can_become_news(self):
+        # The publisher's news bridge queues a change only when materiality is
+        # exactly "material". A refresh must never reach that filter.
+        report = R.correction_report(self.catalogue, [
+            _correction(plan_id="vendor.plan", field="verification_status",
+                        value="verified", checked_at="2026-12-02"),
+            _correction(plan_id="vendor.plan", field="price",
+                        value={"amount": 25.0, "currency": "USD", "period": "month"}),
+        ])
+        by_action = {c["action"]: c for c in report["changes"]}
+        self.assertEqual(by_action["verification_refreshed"]["materiality"], "cosmetic")
+        self.assertEqual(by_action["price_changed"]["materiality"], "material")
+        self.assertEqual(report["blocking"], ["price_changed:vendor.plan"])
+
+    def test_a_status_change_is_still_material(self):
+        report = R.correction_report(self.catalogue, [_correction(
+            plan_id="vendor.plan", field="verification_status", value="retired",
+            checked_at="2026-12-02")])
+        self.assertEqual(report["changes"][0]["action"], "verification_changed")
+        self.assertEqual(report["blocking"], ["verification_changed:vendor.plan"])
+
     def test_an_unknown_field_is_still_refused(self):
         with self.assertRaises(ValueError):
             R.correction_report(self.catalogue, [_correction(plan_id="vendor.plan",

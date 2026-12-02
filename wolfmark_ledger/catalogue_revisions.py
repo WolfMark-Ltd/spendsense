@@ -299,6 +299,9 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
                     "effective_from": None, "effective_to": None, "model_restrictions": [],
                     "notes": "New plan observed by the catalogue check.",
                 }
+        elif action == "verification_refreshed" and pid in plans:
+            plans[pid]["verification"] = {**(plans[pid].get("verification") or {}),
+                                          **(change.get("after") or {})}
         elif action.endswith("_changed") and pid in plans and action not in ("price_changed", "currency_changed", "period_changed"):
             row = plans[pid]
             field = action[:-len("_changed")]
@@ -521,11 +524,19 @@ def correction_report(catalogue: Mapping[str, Any], corrections: list[dict[str, 
         if not evidence.get("source_id"):
             evidence["source_id"] = (plan.get("verification") or {}).get("source_id")
         action = CORRECTION_ACTIONS.get(field, f"{field}_changed")
+        materiality = CORRECTION_FIELDS[field]
+        if field == "verification_status" and isinstance(before, Mapping) \
+                and isinstance(after, Mapping) and before.get("status") == after.get("status"):
+            # The status did not move; only the date it was checked did. A
+            # re-read is not a subscription change: it must never block
+            # activation and must never become a news event.
+            action = "verification_refreshed"
+            materiality = "cosmetic"
         authored_change = _change(
             plan_id, str(plan.get("provider_family")), action,
             before=before, after=after, evidence=evidence,
             summary=f"{plan.get('name') or plan_id}: {field} {before!r} → {after!r} — {why}",
-            materiality=CORRECTION_FIELDS[field])
+            materiality=materiality)
         authored_change["authored"] = True
         changes.append(authored_change)
     changes.sort(key=lambda c: (c["family"], c["plan_id"], c["action"]))
