@@ -196,7 +196,7 @@ test('membership edits invalidate the cached weather verdicts', async () => {
   const identity = 'local|default#1'
   const other = 'elsewhere|default#9'
   queryClient.clear()
-  const keyFor = id => [plugin.id, 'allowance-weather', id]
+  const keyFor = id => [plugin.id, 'allowance-weather', T.membershipDataIdentity(id)]
   queryClient.setQueryData(keyFor(identity), { ...wxFixture(), identity })
   queryClient.setQueryData(keyFor(other), { ...wxFixture(), identity: other })
   assert.equal(queryClient.getQueryState(keyFor(identity))?.isInvalidated, false)
@@ -209,7 +209,7 @@ test('billing rule writes invalidate the economics and weather dependents', asyn
   const identity = 'local|default#1'
   const other = 'elsewhere|default#9'
   queryClient.clear()
-  const keys = [id => [plugin.id, 'economics-summary', id], id => [plugin.id, 'allowance-weather', id]]
+  const keys = [id => [plugin.id, 'economics-summary', T.membershipDataIdentity(id)], id => [plugin.id, 'allowance-weather', T.membershipDataIdentity(id)]]
   for (const keyFor of keys) {
     queryClient.setQueryData(keyFor(identity), { identity })
     queryClient.setQueryData(keyFor(other), { identity: other })

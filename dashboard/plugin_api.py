@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import re
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -43,6 +44,7 @@ from wolfmark_ledger import economics  # noqa: E402
 from wolfmark_ledger import budgets, forecast  # noqa: E402
 from wolfmark_ledger import user_data  # noqa: E402
 from wolfmark_ledger import membership_api as members  # noqa: E402
+from wolfmark_ledger import membership_live as plans_live  # noqa: E402
 from wolfmark_ledger.singleflight import REPORT_FLIGHT, analytics_key, budgets_key, economics_key, session_key  # noqa: E402
 from wolfmark_ledger import monitoring, news as news_mod  # noqa: E402
 from wolfmark_ledger.membership import CatalogueError  # noqa: E402
@@ -54,14 +56,14 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-VERSION = "0.6.54"
+VERSION = "0.6.55"
 
 #: Pairing level between the two halves of one release. A ``VERSION`` string
 #: alone does not establish build compatibility; this integer is what a Desktop
 #: bundle can act on. Bump it in the same commit as any backend change the UI
 #: relies on, and raise
 #: ``REQUIRED_BACKEND_CONTRACT`` in ``desktop/plugin.js`` to match.
-API_CONTRACT = 4
+API_CONTRACT = 5
 
 _REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -198,6 +200,93 @@ def _exists_for_health(path: Path) -> bool:
         return False
 
 
+def _host_identity() -> str:
+    """Stable id of this machine, when the OS publishes one.
+
+    Two backends can resolve the same path strings on different machines.
+    The id is empty where the OS has none; file identity still separates
+    two files on one machine. Never raises.
+    """
+    for candidate in (Path("/etc/machine-id"), Path("/var/lib/dbus/machine-id")):
+        try:
+            text = candidate.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if text and "\n" not in text and len(text) <= 128:
+            return text
+    return ""
+
+
+def _file_identity(path: Path) -> str:
+    """Device and inode. Ordinary writes keep both; replacing the file does not."""
+    try:
+        st = path.stat()
+    except OSError:
+        return "absent"
+    return f"{st.st_dev}:{st.st_ino}"
+
+
+def _baseline_anchor(path: Path) -> str:
+    """The usage baseline row, written once and left alone by later inserts.
+
+    ``absent`` and ``none`` are real answers. ``unread`` means the file was
+    there but could not be read, which the fingerprint treats as unknown
+    rather than as a different store.
+    """
+    if not path.is_file():
+        return "absent"
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0)
+        row = conn.execute(
+            "SELECT captured_at, total_tokens, main_tokens, aux_tokens "
+            "FROM baseline WHERE id = 1"
+        ).fetchone()
+    except sqlite3.Error:
+        return "unread"
+    finally:
+        if conn is not None:
+            conn.close()
+    if row is None:
+        return "none"
+    return "|".join("" if part is None else str(part) for part in row)
+
+
+def _store_fingerprint() -> str | None:
+    """Identity of this backend's store. Stable across ordinary writes.
+
+    Resolved paths are not enough: another backend can use the same path
+    strings, and replacing a file does not move its path. The id also
+    includes the host, each file's device and inode, the usage store's
+    erase generation, and the baseline row when it can be read. Membership
+    files are renamed on every save, so only their path is included.
+    An unreadable baseline yields no id, so a lock is not a new store.
+    Never raises.
+    """
+    try:
+        from wolfmark_ledger import membership_store
+
+        state = Path(default_db_path())
+        usage = Path(store.event_db_path())
+        members = Path(membership_store.store_path())
+        anchor = _baseline_anchor(usage)
+        if anchor == "unread":
+            return None
+        parts = (
+            str(state.resolve()),
+            str(usage.resolve()),
+            str(members.resolve()),
+            f"host={_host_identity()}",
+            f"gen={store._read_generation(usage)}",
+            f"state={_file_identity(state)}",
+            f"usage={_file_identity(usage)}",
+            f"baseline={anchor}",
+        )
+        return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+    except Exception:
+        return None
+
+
 @router.get("/health")
 def health() -> dict[str, Any]:
     """Cheap liveness/readiness probe. Never raises.
@@ -206,6 +295,8 @@ def health() -> dict[str, Any]:
     paired with a backend from the same release: the contract level, the
     revision this module was imported from, and the digest of the Desktop half
     that release shipped. All three are optional and never raise.
+    ``store_id`` is the store fingerprint contract 5 requires. Desktop uses it
+    to decide whether a retained read still belongs to this backend.
     """
     db = default_db_path()
     event_db = store.event_db_path()
@@ -220,6 +311,7 @@ def health() -> dict[str, Any]:
         "event_db_present": event_db_present,
         "event_db_status": _event_db_status(event_db),
         "rate_card": catalogue.meta(),
+        "store_id": _store_fingerprint(),
     }
 
 
@@ -449,13 +541,11 @@ def news_settings(body: dict[str, Any]) -> dict[str, Any]:
 
 @router.get("/membership/plans")
 def membership_plans() -> dict[str, Any]:
-    """The sourced plan catalogue, grouped by provider family.
-
-    Read-only; no network. Serves the bundled catalogue, or the cached
-    central catalogue when Live Updates is enabled and one is cached.
-    """
     try:
-        return members.plans_payload()
+        pending = plans_live.queue_due_refresh()
+        payload = members.plans_payload()
+        payload["central"]["refresh_pending"] = pending
+        return payload
     except CatalogueError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

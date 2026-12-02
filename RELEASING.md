@@ -31,7 +31,7 @@ assets have separate terms in BRANDING.md.
 
 ## Release identity and the pairing contract
 
-The current source declares `0.6.54` in `plugin.yaml`, `PLUGIN_VERSION`,
+The current source declares `0.6.55` in `plugin.yaml`, `PLUGIN_VERSION`,
 `dashboard/manifest.json`, `plugin_api.VERSION` and the README version badge.
 PR #125 merged as `0.6.45`; PR #126 was cut from `0.6.44` main before that
 merge and reused the number, so the release identity advanced to `0.6.46`
@@ -41,7 +41,8 @@ billing-kind fallback to membership arrangements, `0.6.49` the expenditure
 card on the Costs evidence grid, `0.6.50` the user-actionable-only
 attention list and `0.6.51` the engineering-review remediation (PR #132).
 The coordinated WP40 and Rule 62 corrections advance the source to `0.6.53`.
-The bilingual FAQ corrections advance the source to `0.6.54`.
+The bilingual FAQ corrections advance the source to `0.6.54`; F155 catalogue
+refresh changes advance it to `0.6.55`.
 The UAT correction wave advances from `0.6.34` by one patch for each of
 PRs #112, #113, #114 and #115, with the bump landing in the final Sidebar PR.
 The coordinated release wave advances from `0.6.25` by one patch for each
@@ -105,7 +106,9 @@ without installation evidence. Check the actual Hermes build and installed bytes
 - A rollback restores the backend tree, the Desktop half and **only** the
   `spend-sense` entry of `.install-metadata.json`. `plugin-data` is replaced only
   when the older build cannot read it, and the outgoing copy is moved aside,
-  never deleted.
+  never deleted. Installer clones are shallow: fetch the older pin into the
+  installed tree (`git fetch origin <40-character SHA>`) before checking it
+  out, or the checkout fails with `unable to read tree`.
 - When the halves disagree, SpendSense shows a recovery block naming the backend
   revision, the contract found and required, the digest to compare and the two
   ways out. Membership, budget and usage data are untouched by a mismatch.

@@ -675,10 +675,12 @@ test('a rejected fee save keeps what the owner typed', async () => {
 test('A → B → A: the return trip shows A again and drops B\'s late reply', async () => {
   $testConnectionId.set('gateway-a'); $testProfile.set('default')
   const pendingB = deferred()
+  const sameStore = { ok: true, version: 'test', db_present: true, store_id: 'a'.repeat(64) }
+  const accountA = call => call.path === '/health' ? sameStore
+    : call.path.startsWith('/membership/plans') ? plansOk()
+    : { ok: true, accounts: [account('a:acct', { label: 'A account' })] }
   transportCtl.reset()
-  transportCtl.respond(call => call.path.startsWith('/membership/plans')
-    ? plansOk()
-    : { ok: true, accounts: [account('a:acct', { label: 'A account' })] })
+  transportCtl.respond(accountA)
   const { container } = await boot()
   await flush(2)
   assert.match(container.textContent, /A account/)
@@ -688,10 +690,9 @@ test('A → B → A: the return trip shows A again and drops B\'s late reply', a
   $testConnectionId.set('gateway-b')
   await flush(2)
 
-  // come back to A while B is still in flight
-  transportCtl.respond(call => call.path.startsWith('/membership/plans')
-    ? plansOk()
-    : { ok: true, accounts: [account('a:acct', { label: 'A account' })] })
+  // come back to A while B is still in flight. The same store id lets the
+  // retained rows show; a different id would drop them.
+  transportCtl.respond(accountA)
   $testConnectionId.set('gateway-a')
   await flush(3)
   assert.match(container.textContent, /A account/, 'A\'s rows are shown again on return')
@@ -1151,10 +1152,11 @@ test('a rule save refreshes dependents even when the draft moves mid-write', asy
   queryClient.clear(); transportCtl.reset()
   $testConnectionId.set('gateway-a'); $testProfile.set('default')
   const identity = T.membershipIdentityNow()
+  const dataId = T.membershipDataIdentity(identity)
   T.$billingDraft.set(null)
   T.$billingNotice.set(null)
-  queryClient.setQueryData([plugin.id, 'economics-summary', identity], { identity })
-  queryClient.setQueryData([plugin.id, 'allowance-weather', identity], { identity })
+  queryClient.setQueryData([plugin.id, 'economics-summary', dataId], { identity })
+  queryClient.setQueryData([plugin.id, 'allowance-weather', dataId], { identity })
   const draft = { id: 'cap', kind: 'api', provider: 'test', model: '', monthly_fee_usd: '',
     allowance_usd: '10', allowance_model: '', cycle_day: 1, overage_paid: false,
     rate_input: '', rate_output: '', rate_cache: '', label: '',
@@ -1186,8 +1188,8 @@ test('a rule save refreshes dependents even when the draft moves mid-write', asy
   await flush(4)
   try {
     // The backend write landed, so both dependents refresh despite the moved draft.
-    assert.equal(queryClient.getQueryState([plugin.id, 'economics-summary', identity])?.isInvalidated, true)
-    assert.equal(queryClient.getQueryState([plugin.id, 'allowance-weather', identity])?.isInvalidated, true)
+    assert.equal(queryClient.getQueryState([plugin.id, 'economics-summary', dataId])?.isInvalidated, true)
+    assert.equal(queryClient.getQueryState([plugin.id, 'allowance-weather', dataId])?.isInvalidated, true)
     // The draft check still protects UI state: no Saved notice, no cleared draft.
     assert.equal(T.$billingDraft.get().allowance_usd, '20')
     assert.equal(T.$billingNotice.get(), null)
@@ -1201,10 +1203,11 @@ test('a rule save refreshes dependents even when the connection switches mid-wri
   queryClient.clear(); transportCtl.reset()
   $testConnectionId.set('gateway-a'); $testProfile.set('default')
   const identity = T.membershipIdentityNow()
+  const dataId = T.membershipDataIdentity(identity)
   T.$billingDraft.set(null)
   T.$billingNotice.set(null)
-  queryClient.setQueryData([plugin.id, 'economics-summary', identity], { identity })
-  queryClient.setQueryData([plugin.id, 'allowance-weather', identity], { identity })
+  queryClient.setQueryData([plugin.id, 'economics-summary', dataId], { identity })
+  queryClient.setQueryData([plugin.id, 'allowance-weather', dataId], { identity })
   const draft = { id: 'cap', kind: 'api', provider: 'test', model: '', monthly_fee_usd: '',
     allowance_usd: '10', allowance_model: '', cycle_day: 1, overage_paid: false,
     rate_input: '', rate_output: '', rate_cache: '', label: '',
@@ -1235,8 +1238,8 @@ test('a rule save refreshes dependents even when the connection switches mid-wri
   await flush(4)
   try {
     // The write landed for the captured identity, so its dependents refresh.
-    assert.equal(queryClient.getQueryState([plugin.id, 'economics-summary', identity])?.isInvalidated, true)
-    assert.equal(queryClient.getQueryState([plugin.id, 'allowance-weather', identity])?.isInvalidated, true)
+    assert.equal(queryClient.getQueryState([plugin.id, 'economics-summary', dataId])?.isInvalidated, true)
+    assert.equal(queryClient.getQueryState([plugin.id, 'allowance-weather', dataId])?.isInvalidated, true)
     // The identity check still protects UI state on the new connection.
     assert.equal(T.$billingDraft.get().allowance_usd, '10')
     assert.equal(T.$billingNotice.get(), null)

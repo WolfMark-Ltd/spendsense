@@ -1033,7 +1033,7 @@ test('membership edits invalidate the cached economics comparison', async () => 
   const identity = T.membershipIdentityNow()
   const other = 'elsewhere|default#9'
   queryClient.clear()
-  const keyFor = id => [plugin.id, 'economics-summary', id]
+  const keyFor = id => [plugin.id, 'economics-summary', T.membershipDataIdentity(id)]
   queryClient.setQueryData(keyFor(identity), { ...econFixture(), identity })
   queryClient.setQueryData(keyFor(other), { ...econFixture(), identity: other })
   assert.equal(queryClient.getQueryState(keyFor(identity))?.isInvalidated, false)

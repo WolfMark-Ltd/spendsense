@@ -777,6 +777,7 @@ def build_analytics_report(
     pricing_mode: str = "strict", presentation: str = "both",
     profiles_path: Path | str | None = None,
     rate_memo: Optional[RateMemo] = None,
+    include_previous: bool = True,
 ) -> dict[str, Any]:
     """Aggregate only recorded calls in the local-calendar, half-open window."""
     now = time.time() if now is None else now
@@ -803,7 +804,10 @@ def build_analytics_report(
     conn = store.connect_reader(event_db_path)
     try:
         rows = store.query_calls(conn, since=since, until=until) if conn is not None else []
-        prev_rows = store.query_calls(conn, since=prev_since, until=since) if conn is not None else []
+        # Economics never reads this comparison. Callers that only need the
+        # current window skip the second scan and its pricing pass.
+        prev_rows = (store.query_calls(conn, since=prev_since, until=since)
+                     if include_previous and conn is not None else [])
         recording = store.recording_info(conn)
     finally:
         if conn is not None:
