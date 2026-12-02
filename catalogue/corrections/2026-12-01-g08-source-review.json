@@ -345,6 +345,7 @@
     },
     {
       "add_plan": {
+        "id": "huggingface.team",
         "provider_family": "huggingface",
         "kind": "subscription",
         "billing_arrangement": "recurring_subscription",
@@ -356,14 +357,28 @@
           "provider_api": null
         },
         "entitlements": {
-          "windows": [],
+          "windows": [
+            {
+              "id": "compute-credits-month",
+              "label": "Compute credits (per seat)",
+              "kind": "monthly",
+              "duration_minutes": null,
+              "limit": "credit_value_usd",
+              "scope": "account",
+              "amount": 2.0,
+              "currency": "USD",
+              "detail": "Pooled $2 per seat per month, shared across the organisation; spendable on Inference Providers, Inference Endpoints, Spaces upgrades and Jobs, and applied before pay-as-you-go billing."
+            }
+          ],
           "models": {},
-          "reset_policy": {}
+          "reset_policy": {
+            "type": "calendar_month",
+            "notes": "Compute credits are granted monthly and applied before pay-as-you-go usage."
+          }
         },
         "effective_from": null,
         "effective_to": null,
         "model_restrictions": [],
-        "id": "huggingface.team",
         "name": "Team",
         "price": {
           "amount": 20.0,
@@ -374,6 +389,13 @@
           "anchor_day": null,
           "period": "month"
         },
+        "verification": {
+          "status": "verified",
+          "checked_at": "2026-12-02",
+          "source_id": "huggingface-pricing",
+          "notes": "Per-user organisation plan. Checked 2026-12-02: $20/user/month on huggingface.co/enterprise and docs/hub/en/enterprise; includes $2/seat/month pooled compute credits shared across compute (PRO-only credit claim corrected)."
+        },
+        "notes": "Per-user organisation plan. Checked 2026-12-02: $20/user/month on huggingface.co/enterprise and docs/hub/en/enterprise; includes $2/seat/month pooled compute credits shared across compute (PRO-only credit claim corrected).",
         "seat_pricing": {
           "prices": {
             "month": {
@@ -383,16 +405,9 @@
             }
           },
           "usual_minimum": null
-        },
-        "verification": {
-          "status": "verified",
-          "checked_at": "2026-12-01",
-          "source_id": "huggingface-pricing",
-          "notes": "Per-user organisation plan, checked 2026-12-01. No included inference credits: the page's '$2 of included inference credits monthly' belongs to the PRO account; organisation members get Inference Providers PRO benefits instead."
-        },
-        "notes": "Organisation plan billed per user. No included inference credit allowance is published for it, so inference is pay-as-you-go at the Inference Providers rates."
+        }
       },
-      "why": "Team is $20 per user per month on huggingface.co/pricing. Inference eligibility was checked first: the included $2 inference credit is PRO-only, so no credit window is recorded for the organisation plan.",
+      "why": "Team is $20 per user per month and was absent from the catalogue; the organisation plans also carry pooled compute credits, not PRO-only inference credits.",
       "evidence": {
         "source_id": "huggingface-pricing",
         "url": "https://huggingface.co/pricing",
@@ -401,6 +416,7 @@
     },
     {
       "add_plan": {
+        "id": "huggingface.enterprise",
         "provider_family": "huggingface",
         "kind": "subscription",
         "billing_arrangement": "recurring_subscription",
@@ -412,47 +428,73 @@
           "provider_api": null
         },
         "entitlements": {
-          "windows": [],
+          "windows": [
+            {
+              "id": "compute-credits-month",
+              "label": "Compute credits (per seat)",
+              "kind": "monthly",
+              "duration_minutes": null,
+              "limit": "credit_value_usd",
+              "scope": "account",
+              "amount": 2.0,
+              "currency": "USD",
+              "detail": "Pooled $2 per seat per month, shared across the organisation; spendable on Inference Providers, Inference Endpoints, Spaces upgrades and Jobs, and applied before pay-as-you-go billing."
+            }
+          ],
           "models": {},
-          "reset_policy": {}
+          "reset_policy": {
+            "type": "calendar_month",
+            "notes": "Compute credits are granted monthly and applied before pay-as-you-go usage."
+          }
         },
         "effective_from": null,
         "effective_to": null,
         "model_restrictions": [],
-        "id": "huggingface.enterprise",
         "name": "Enterprise",
         "price": {
-          "amount": 500.0,
-          "currency": "USD",
+          "amount": null,
+          "currency": null,
           "period": "month"
         },
         "billing_cycle": {
           "anchor_day": null,
           "period": "month"
         },
-        "seat_pricing": {
-          "prices": {
-            "month": {
-              "amount": 500.0,
-              "currency": "USD",
-              "period": "month"
-            }
-          },
-          "usual_minimum": null
-        },
         "verification": {
           "status": "verified",
-          "checked_at": "2026-12-01",
+          "checked_at": "2026-12-02",
           "source_id": "huggingface-pricing",
-          "notes": "Per-user organisation plan, checked 2026-12-01. No included inference credits: the page's '$2 of included inference credits monthly' belongs to the PRO account; organisation members get Inference Providers PRO benefits instead."
+          "notes": "Enterprise is sold at custom pricing: huggingface.co/enterprise and docs/hub/en/enterprise list 'Custom pricing', while huggingface.co/pricing shows '$500/month per user'. The two official pages conflict, so no amount is recorded. Includes the same pooled $2/seat/month compute credits as Team; Enterprise Plus adds 5% of ACV in credits and is not modelled."
         },
-        "notes": "Organisation plan billed per user. No included inference credit allowance is published for it, so inference is pay-as-you-go at the Inference Providers rates."
+        "notes": "Enterprise is sold at custom pricing: huggingface.co/enterprise and docs/hub/en/enterprise list 'Custom pricing', while huggingface.co/pricing shows '$500/month per user'. The two official pages conflict, so no amount is recorded. Includes the same pooled $2/seat/month compute credits as Team; Enterprise Plus adds 5% of ACV in credits and is not modelled."
       },
-      "why": "Enterprise is $500 per user per month on huggingface.co/pricing. Inference eligibility was checked first: the included $2 inference credit is PRO-only, so no credit window is recorded for the organisation plan.",
+      "why": "Enterprise is a real plan with no settled list price (custom pricing on two official pages, $500/user/month on the pricing page). Recorded unpriced with the conflict stated rather than hardcoding a disputed fee.",
       "evidence": {
         "source_id": "huggingface-pricing",
-        "url": "https://huggingface.co/pricing",
+        "url": "https://huggingface.co/docs/hub/en/enterprise",
         "retrieved_at": "2026-12-01"
+      }
+    },
+    {
+      "plan_id": "openai-codex.chatgpt-business",
+      "field": "verification_note",
+      "value": "Seat guidance: usual_minimum 2 is the value recorded when structured seat pricing was merged on 6 Nov 2026 and is retained as the historical record. OpenAI now documents a conditional single-seat configuration: some customers can create a new workspace with 1 paid Standard or Premium seat, availability is limited, and existing workspaces may keep a different minimum (help.openai.com article updated 2026-12-02). One seat is conditional eligibility, not a new list price or a new default.",
+      "why": "Official OpenAI documentation distinguishes an eligible single-seat configuration from the historical two-seat default; the catalogue records the condition without rewriting the earlier evidence.",
+      "evidence": {
+        "source_id": "openai-business-help",
+        "url": "https://help.openai.com/en/articles/20001624-chatgpt-business-single-seat-configuration",
+        "retrieved_at": "2026-12-02"
+      }
+    },
+    {
+      "plan_id": "openai-codex.chatgpt-business-premium",
+      "field": "verification_note",
+      "value": "Seat guidance: usual_minimum 2 is the value recorded when structured seat pricing was merged on 6 Nov 2026 and is retained as the historical record. OpenAI now documents a conditional single-seat configuration: some customers can create a new workspace with 1 paid Standard or Premium seat, availability is limited, and existing workspaces may keep a different minimum (help.openai.com article updated 2026-12-02). One seat is conditional eligibility, not a new list price or a new default.",
+      "why": "Official OpenAI documentation distinguishes an eligible single-seat configuration from the historical two-seat default; the catalogue records the condition without rewriting the earlier evidence.",
+      "evidence": {
+        "source_id": "openai-business-help",
+        "url": "https://help.openai.com/en/articles/20001624-chatgpt-business-single-seat-configuration",
+        "retrieved_at": "2026-12-02"
       }
     },
     {

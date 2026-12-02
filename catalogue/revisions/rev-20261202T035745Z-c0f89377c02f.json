@@ -359,14 +359,29 @@
         "effective_to": null,
         "entitlements": {
           "models": {},
-          "reset_policy": {},
-          "windows": []
+          "reset_policy": {
+            "notes": "Compute credits are granted monthly and applied before pay-as-you-go usage.",
+            "type": "calendar_month"
+          },
+          "windows": [
+            {
+              "amount": 2.0,
+              "currency": "USD",
+              "detail": "Pooled $2 per seat per month, shared across the organisation; spendable on Inference Providers, Inference Endpoints, Spaces upgrades and Jobs, and applied before pay-as-you-go billing.",
+              "duration_minutes": null,
+              "id": "compute-credits-month",
+              "kind": "monthly",
+              "label": "Compute credits (per seat)",
+              "limit": "credit_value_usd",
+              "scope": "account"
+            }
+          ]
         },
         "id": "huggingface.team",
         "kind": "subscription",
         "model_restrictions": [],
         "name": "Team",
-        "notes": "Organisation plan billed per user. No included inference credit allowance is published for it, so inference is pay-as-you-go at the Inference Providers rates.",
+        "notes": "Per-user organisation plan. Checked 2026-12-02: $20/user/month on huggingface.co/enterprise and docs/hub/en/enterprise; includes $2/seat/month pooled compute credits shared across compute (PRO-only credit claim corrected).",
         "price": {
           "amount": 20.0,
           "currency": "USD",
@@ -387,8 +402,8 @@
           "usual_minimum": null
         },
         "verification": {
-          "checked_at": "2026-12-01",
-          "notes": "Per-user organisation plan, checked 2026-12-01. No included inference credits: the page's '$2 of included inference credits monthly' belongs to the PRO account; organisation members get Inference Providers PRO benefits instead.",
+          "checked_at": "2026-12-02",
+          "notes": "Per-user organisation plan. Checked 2026-12-02: $20/user/month on huggingface.co/enterprise and docs/hub/en/enterprise; includes $2/seat/month pooled compute credits shared across compute (PRO-only credit claim corrected).",
           "source_id": "huggingface-pricing",
           "status": "verified"
         }
@@ -398,7 +413,7 @@
         "source_id": "huggingface-pricing",
         "url": "https://huggingface.co/pricing"
       },
-      "why": "Team is $20 per user per month on huggingface.co/pricing. Inference eligibility was checked first: the included $2 inference credit is PRO-only, so no credit window is recorded for the organisation plan."
+      "why": "Team is $20 per user per month and was absent from the catalogue; the organisation plans also carry pooled compute credits, not PRO-only inference credits."
     },
     {
       "add_plan": {
@@ -415,36 +430,41 @@
         "effective_to": null,
         "entitlements": {
           "models": {},
-          "reset_policy": {},
-          "windows": []
+          "reset_policy": {
+            "notes": "Compute credits are granted monthly and applied before pay-as-you-go usage.",
+            "type": "calendar_month"
+          },
+          "windows": [
+            {
+              "amount": 2.0,
+              "currency": "USD",
+              "detail": "Pooled $2 per seat per month, shared across the organisation; spendable on Inference Providers, Inference Endpoints, Spaces upgrades and Jobs, and applied before pay-as-you-go billing.",
+              "duration_minutes": null,
+              "id": "compute-credits-month",
+              "kind": "monthly",
+              "label": "Compute credits (per seat)",
+              "limit": "credit_value_usd",
+              "scope": "account"
+            }
+          ]
         },
         "id": "huggingface.enterprise",
         "kind": "subscription",
         "model_restrictions": [],
         "name": "Enterprise",
-        "notes": "Organisation plan billed per user. No included inference credit allowance is published for it, so inference is pay-as-you-go at the Inference Providers rates.",
+        "notes": "Enterprise is sold at custom pricing: huggingface.co/enterprise and docs/hub/en/enterprise list 'Custom pricing', while huggingface.co/pricing shows '$500/month per user'. The two official pages conflict, so no amount is recorded. Includes the same pooled $2/seat/month compute credits as Team; Enterprise Plus adds 5% of ACV in credits and is not modelled.",
         "price": {
-          "amount": 500.0,
-          "currency": "USD",
+          "amount": null,
+          "currency": null,
           "period": "month"
         },
         "provider_family": "huggingface",
         "route_slugs": [
           "huggingface"
         ],
-        "seat_pricing": {
-          "prices": {
-            "month": {
-              "amount": 500.0,
-              "currency": "USD",
-              "period": "month"
-            }
-          },
-          "usual_minimum": null
-        },
         "verification": {
-          "checked_at": "2026-12-01",
-          "notes": "Per-user organisation plan, checked 2026-12-01. No included inference credits: the page's '$2 of included inference credits monthly' belongs to the PRO account; organisation members get Inference Providers PRO benefits instead.",
+          "checked_at": "2026-12-02",
+          "notes": "Enterprise is sold at custom pricing: huggingface.co/enterprise and docs/hub/en/enterprise list 'Custom pricing', while huggingface.co/pricing shows '$500/month per user'. The two official pages conflict, so no amount is recorded. Includes the same pooled $2/seat/month compute credits as Team; Enterprise Plus adds 5% of ACV in credits and is not modelled.",
           "source_id": "huggingface-pricing",
           "status": "verified"
         }
@@ -452,9 +472,31 @@
       "evidence": {
         "retrieved_at": "2026-12-01",
         "source_id": "huggingface-pricing",
-        "url": "https://huggingface.co/pricing"
+        "url": "https://huggingface.co/docs/hub/en/enterprise"
       },
-      "why": "Enterprise is $500 per user per month on huggingface.co/pricing. Inference eligibility was checked first: the included $2 inference credit is PRO-only, so no credit window is recorded for the organisation plan."
+      "why": "Enterprise is a real plan with no settled list price (custom pricing on two official pages, $500/user/month on the pricing page). Recorded unpriced with the conflict stated rather than hardcoding a disputed fee."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-02",
+        "source_id": "openai-business-help",
+        "url": "https://help.openai.com/en/articles/20001624-chatgpt-business-single-seat-configuration"
+      },
+      "field": "verification_note",
+      "plan_id": "openai-codex.chatgpt-business",
+      "value": "Seat guidance: usual_minimum 2 is the value recorded when structured seat pricing was merged on 6 Nov 2026 and is retained as the historical record. OpenAI now documents a conditional single-seat configuration: some customers can create a new workspace with 1 paid Standard or Premium seat, availability is limited, and existing workspaces may keep a different minimum (help.openai.com article updated 2026-12-02). One seat is conditional eligibility, not a new list price or a new default.",
+      "why": "Official OpenAI documentation distinguishes an eligible single-seat configuration from the historical two-seat default; the catalogue records the condition without rewriting the earlier evidence."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-02",
+        "source_id": "openai-business-help",
+        "url": "https://help.openai.com/en/articles/20001624-chatgpt-business-single-seat-configuration"
+      },
+      "field": "verification_note",
+      "plan_id": "openai-codex.chatgpt-business-premium",
+      "value": "Seat guidance: usual_minimum 2 is the value recorded when structured seat pricing was merged on 6 Nov 2026 and is retained as the historical record. OpenAI now documents a conditional single-seat configuration: some customers can create a new workspace with 1 paid Standard or Premium seat, availability is limited, and existing workspaces may keep a different minimum (help.openai.com article updated 2026-12-02). One seat is conditional eligibility, not a new list price or a new default.",
+      "why": "Official OpenAI documentation distinguishes an eligible single-seat configuration from the historical two-seat default; the catalogue records the condition without rewriting the earlier evidence."
     },
     {
       "add_plan": {
@@ -862,13 +904,11 @@
       "why": "Max list price re-read on 1 Dec 2026: $168/month unchanged. Moving checked_at forward records the fresh check without changing the status."
     }
   ],
-  "created_at": "2026-12-02T00:02:11+00:00",
+  "created_at": "2026-12-02T03:57:45+00:00",
   "decisions": {},
   "diff": {
     "blocking": [
-      "verification_changed:anthropic.claude-max-20x",
       "windows_changed:anthropic.claude-max-20x",
-      "verification_changed:anthropic.claude-max-5x",
       "windows_changed:anthropic.claude-max-5x",
       "verification_changed:commandcode.provider",
       "plan_added:huggingface.enterprise",
@@ -881,36 +921,11 @@
       "verification_changed:x-subscription.teams",
       "plan_added:x-subscription.teams-super",
       "plan_added:x-subscription.teams-ultra",
-      "verification_changed:zai-coding-plan.lite",
       "windows_changed:zai-coding-plan.lite",
-      "verification_changed:zai-coding-plan.max",
       "windows_changed:zai-coding-plan.max",
-      "verification_changed:zai-coding-plan.pro",
       "windows_changed:zai-coding-plan.pro"
     ],
     "changes": [
-      {
-        "action": "verification_changed",
-        "after": {
-          "checked_at": "2026-12-01",
-          "status": "verified"
-        },
-        "authored": true,
-        "before": {
-          "checked_at": "2026-11-04",
-          "status": "verified"
-        },
-        "evidence": {
-          "retrieved_at": "2026-12-01",
-          "source_id": "anthropic-claude-pricing",
-          "url": "https://claude.com/pricing"
-        },
-        "family": "anthropic",
-        "key": "verification_changed:anthropic.claude-max-20x",
-        "materiality": "material",
-        "plan_id": "anthropic.claude-max-20x",
-        "summary": "Claude Ultra: verification_status {'status': 'verified', 'checked_at': '2026-11-04'} \u2192 {'status': 'verified', 'checked_at': '2026-12-01'} \u2014 Ultra list price re-read on 1 Dec 2026: $200/month unchanged. Moving checked_at forward records the fresh check without changing the status."
-      },
       {
         "action": "verification_note_changed",
         "after": "Official page checked on 2026-12-01. The $200/month tier is named Ultra (10x Pro weekly, no 5-hour limit, $200 a month in API credits); the upgrade link still carries plan=max_20x, tying it to this entry.",
@@ -926,6 +941,28 @@
         "materiality": "review",
         "plan_id": "anthropic.claude-max-20x",
         "summary": "Claude Ultra: verification_note 'Official page checked on 2026-11-04. The $200/month tier is now named Ultra (10x Pro weekly, no 5-hour limit); the upgrade link still carries plan=max_20x, tying it to this entry.' \u2192 'Official page checked on 2026-12-01. The $200/month tier is named Ultra (10x Pro weekly, no 5-hour limit, $200 a month in API credits); the upgrade link still carries plan=max_20x, tying it to this entry.' \u2014 Refresh the verification note to the 1 Dec 2026 check and the published credit grant."
+      },
+      {
+        "action": "verification_refreshed",
+        "after": {
+          "checked_at": "2026-12-01",
+          "status": "verified"
+        },
+        "authored": true,
+        "before": {
+          "checked_at": "2026-11-04",
+          "status": "verified"
+        },
+        "evidence": {
+          "retrieved_at": "2026-12-01",
+          "source_id": "anthropic-claude-pricing",
+          "url": "https://claude.com/pricing"
+        },
+        "family": "anthropic",
+        "key": "verification_refreshed:anthropic.claude-max-20x",
+        "materiality": "cosmetic",
+        "plan_id": "anthropic.claude-max-20x",
+        "summary": "Claude Ultra: verification_status {'status': 'verified', 'checked_at': '2026-11-04'} \u2192 {'status': 'verified', 'checked_at': '2026-12-01'} \u2014 Ultra list price re-read on 1 Dec 2026: $200/month unchanged. Moving checked_at forward records the fresh check without changing the status."
       },
       {
         "action": "windows_changed",
@@ -995,7 +1032,23 @@
         "summary": "Claude Max 5x: name 'Claude Max 5x' \u2192 'Claude Max' \u2014 claude.com/pricing on 1 Dec 2026 lists the $100 tier as 'Max' (5x Pro usage); 'Max 5x' is the old label. Ultra ($200) is already recorded as Claude Ultra. The plan id is unchanged so memberships and overrides still resolve."
       },
       {
-        "action": "verification_changed",
+        "action": "verification_note_changed",
+        "after": "Official page checked on 2026-12-01: Max is $100/month (5x Pro usage, $100 a month in Claude Platform API credits). Billed monthly; annual pricing is not modelled.",
+        "authored": true,
+        "before": "Official page checked on 2026-10-30. The page states 'From $100' and the 5x allowance.",
+        "evidence": {
+          "retrieved_at": "2026-12-01",
+          "source_id": "anthropic-claude-pricing",
+          "url": "https://claude.com/pricing"
+        },
+        "family": "anthropic",
+        "key": "verification_note_changed:anthropic.claude-max-5x",
+        "materiality": "review",
+        "plan_id": "anthropic.claude-max-5x",
+        "summary": "Claude Max 5x: verification_note \"Official page checked on 2026-10-30. The page states 'From $100' and the 5x allowance.\" \u2192 'Official page checked on 2026-12-01: Max is $100/month (5x Pro usage, $100 a month in Claude Platform API credits). Billed monthly; annual pricing is not modelled.' \u2014 Refresh the verification note to the 1 Dec 2026 check and the published credit grant."
+      },
+      {
+        "action": "verification_refreshed",
         "after": {
           "checked_at": "2026-12-01",
           "status": "verified"
@@ -1011,26 +1064,10 @@
           "url": "https://claude.com/pricing"
         },
         "family": "anthropic",
-        "key": "verification_changed:anthropic.claude-max-5x",
-        "materiality": "material",
+        "key": "verification_refreshed:anthropic.claude-max-5x",
+        "materiality": "cosmetic",
         "plan_id": "anthropic.claude-max-5x",
         "summary": "Claude Max 5x: verification_status {'status': 'verified', 'checked_at': '2026-10-30'} \u2192 {'status': 'verified', 'checked_at': '2026-12-01'} \u2014 Max list price re-read on 1 Dec 2026: $100/month unchanged. Moving checked_at forward records the fresh check without changing the status."
-      },
-      {
-        "action": "verification_note_changed",
-        "after": "Official page checked on 2026-12-01: Max is $100/month (5x Pro usage, $100 a month in Claude Platform API credits). Billed monthly; annual pricing is not modelled.",
-        "authored": true,
-        "before": "Official page checked on 2026-10-30. The page states 'From $100' and the 5x allowance.",
-        "evidence": {
-          "retrieved_at": "2026-12-01",
-          "source_id": "anthropic-claude-pricing",
-          "url": "https://claude.com/pricing"
-        },
-        "family": "anthropic",
-        "key": "verification_note_changed:anthropic.claude-max-5x",
-        "materiality": "review",
-        "plan_id": "anthropic.claude-max-5x",
-        "summary": "Claude Max 5x: verification_note \"Official page checked on 2026-10-30. The page states 'From $100' and the 5x allowance.\" \u2192 'Official page checked on 2026-12-01: Max is $100/month (5x Pro usage, $100 a month in Claude Platform API credits). Billed monthly; annual pricing is not modelled.' \u2014 Refresh the verification note to the 1 Dec 2026 check and the published credit grant."
       },
       {
         "action": "windows_changed",
@@ -1204,36 +1241,41 @@
             "effective_to": null,
             "entitlements": {
               "models": {},
-              "reset_policy": {},
-              "windows": []
+              "reset_policy": {
+                "notes": "Compute credits are granted monthly and applied before pay-as-you-go usage.",
+                "type": "calendar_month"
+              },
+              "windows": [
+                {
+                  "amount": 2.0,
+                  "currency": "USD",
+                  "detail": "Pooled $2 per seat per month, shared across the organisation; spendable on Inference Providers, Inference Endpoints, Spaces upgrades and Jobs, and applied before pay-as-you-go billing.",
+                  "duration_minutes": null,
+                  "id": "compute-credits-month",
+                  "kind": "monthly",
+                  "label": "Compute credits (per seat)",
+                  "limit": "credit_value_usd",
+                  "scope": "account"
+                }
+              ]
             },
             "id": "huggingface.enterprise",
             "kind": "subscription",
             "model_restrictions": [],
             "name": "Enterprise",
-            "notes": "Organisation plan billed per user. No included inference credit allowance is published for it, so inference is pay-as-you-go at the Inference Providers rates.",
+            "notes": "Enterprise is sold at custom pricing: huggingface.co/enterprise and docs/hub/en/enterprise list 'Custom pricing', while huggingface.co/pricing shows '$500/month per user'. The two official pages conflict, so no amount is recorded. Includes the same pooled $2/seat/month compute credits as Team; Enterprise Plus adds 5% of ACV in credits and is not modelled.",
             "price": {
-              "amount": 500.0,
-              "currency": "USD",
+              "amount": null,
+              "currency": null,
               "period": "month"
             },
             "provider_family": "huggingface",
             "route_slugs": [
               "huggingface"
             ],
-            "seat_pricing": {
-              "prices": {
-                "month": {
-                  "amount": 500.0,
-                  "currency": "USD",
-                  "period": "month"
-                }
-              },
-              "usual_minimum": null
-            },
             "verification": {
-              "checked_at": "2026-12-01",
-              "notes": "Per-user organisation plan, checked 2026-12-01. No included inference credits: the page's '$2 of included inference credits monthly' belongs to the PRO account; organisation members get Inference Providers PRO benefits instead.",
+              "checked_at": "2026-12-02",
+              "notes": "Enterprise is sold at custom pricing: huggingface.co/enterprise and docs/hub/en/enterprise list 'Custom pricing', while huggingface.co/pricing shows '$500/month per user'. The two official pages conflict, so no amount is recorded. Includes the same pooled $2/seat/month compute credits as Team; Enterprise Plus adds 5% of ACV in credits and is not modelled.",
               "source_id": "huggingface-pricing",
               "status": "verified"
             }
@@ -1244,13 +1286,13 @@
         "evidence": {
           "retrieved_at": "2026-12-01",
           "source_id": "huggingface-pricing",
-          "url": "https://huggingface.co/pricing"
+          "url": "https://huggingface.co/docs/hub/en/enterprise"
         },
         "family": "huggingface",
         "key": "plan_added:huggingface.enterprise",
         "materiality": "material",
         "plan_id": "huggingface.enterprise",
-        "summary": "New plan Enterprise at 500 USD/month \u2014 Enterprise is $500 per user per month on huggingface.co/pricing. Inference eligibility was checked first: the included $2 inference credit is PRO-only, so no credit window is recorded for the organisation plan."
+        "summary": "New plan Enterprise at no published price \u2014 Enterprise is a real plan with no settled list price (custom pricing on two official pages, $500/user/month on the pricing page). Recorded unpriced with the conflict stated rather than hardcoding a disputed fee."
       },
       {
         "action": "plan_added",
@@ -1269,14 +1311,29 @@
             "effective_to": null,
             "entitlements": {
               "models": {},
-              "reset_policy": {},
-              "windows": []
+              "reset_policy": {
+                "notes": "Compute credits are granted monthly and applied before pay-as-you-go usage.",
+                "type": "calendar_month"
+              },
+              "windows": [
+                {
+                  "amount": 2.0,
+                  "currency": "USD",
+                  "detail": "Pooled $2 per seat per month, shared across the organisation; spendable on Inference Providers, Inference Endpoints, Spaces upgrades and Jobs, and applied before pay-as-you-go billing.",
+                  "duration_minutes": null,
+                  "id": "compute-credits-month",
+                  "kind": "monthly",
+                  "label": "Compute credits (per seat)",
+                  "limit": "credit_value_usd",
+                  "scope": "account"
+                }
+              ]
             },
             "id": "huggingface.team",
             "kind": "subscription",
             "model_restrictions": [],
             "name": "Team",
-            "notes": "Organisation plan billed per user. No included inference credit allowance is published for it, so inference is pay-as-you-go at the Inference Providers rates.",
+            "notes": "Per-user organisation plan. Checked 2026-12-02: $20/user/month on huggingface.co/enterprise and docs/hub/en/enterprise; includes $2/seat/month pooled compute credits shared across compute (PRO-only credit claim corrected).",
             "price": {
               "amount": 20.0,
               "currency": "USD",
@@ -1297,8 +1354,8 @@
               "usual_minimum": null
             },
             "verification": {
-              "checked_at": "2026-12-01",
-              "notes": "Per-user organisation plan, checked 2026-12-01. No included inference credits: the page's '$2 of included inference credits monthly' belongs to the PRO account; organisation members get Inference Providers PRO benefits instead.",
+              "checked_at": "2026-12-02",
+              "notes": "Per-user organisation plan. Checked 2026-12-02: $20/user/month on huggingface.co/enterprise and docs/hub/en/enterprise; includes $2/seat/month pooled compute credits shared across compute (PRO-only credit claim corrected).",
               "source_id": "huggingface-pricing",
               "status": "verified"
             }
@@ -1315,7 +1372,7 @@
         "key": "plan_added:huggingface.team",
         "materiality": "material",
         "plan_id": "huggingface.team",
-        "summary": "New plan Team at 20 USD/month \u2014 Team is $20 per user per month on huggingface.co/pricing. Inference eligibility was checked first: the included $2 inference credit is PRO-only, so no credit window is recorded for the organisation plan."
+        "summary": "New plan Team at 20 USD/month \u2014 Team is $20 per user per month and was absent from the catalogue; the organisation plans also carry pooled compute credits, not PRO-only inference credits."
       },
       {
         "action": "verification_note_changed",
@@ -1527,6 +1584,38 @@
         "materiality": "material",
         "plan_id": "minimax-m-plan.go",
         "summary": "New plan M Plan Go at 220 USD/year \u2014 M Plan Go is sold at $220/year and the catalogue held one unpriced 'M Plan' row, so no tier price was recorded."
+      },
+      {
+        "action": "verification_note_changed",
+        "after": "Seat guidance: usual_minimum 2 is the value recorded when structured seat pricing was merged on 6 Nov 2026 and is retained as the historical record. OpenAI now documents a conditional single-seat configuration: some customers can create a new workspace with 1 paid Standard or Premium seat, availability is limited, and existing workspaces may keep a different minimum (help.openai.com article updated 2026-12-02). One seat is conditional eligibility, not a new list price or a new default.",
+        "authored": true,
+        "before": "Help Centre checked on 2026-11-04: 'Standard ChatGPT seats cost $25 per user per month on monthly billing or $20 per user per month when billed annually.' Previously tracker-confirmed; now verified against official pricing.",
+        "evidence": {
+          "retrieved_at": "2026-12-02",
+          "source_id": "openai-business-help",
+          "url": "https://help.openai.com/en/articles/20001624-chatgpt-business-single-seat-configuration"
+        },
+        "family": "openai-codex",
+        "key": "verification_note_changed:openai-codex.chatgpt-business",
+        "materiality": "review",
+        "plan_id": "openai-codex.chatgpt-business",
+        "summary": "ChatGPT Business Standard: verification_note \"Help Centre checked on 2026-11-04: 'Standard ChatGPT seats cost $25 per user per month on monthly billing or $20 per user per month when billed annually.' Previously tracker-confirmed; now verified against official pricing.\" \u2192 'Seat guidance: usual_minimum 2 is the value recorded when structured seat pricing was merged on 6 Nov 2026 and is retained as the historical record. OpenAI now documents a conditional single-seat configuration: some customers can create a new workspace with 1 paid Standard or Premium seat, availability is limited, and existing workspaces may keep a different minimum (help.openai.com article updated 2026-12-02). One seat is conditional eligibility, not a new list price or a new default.' \u2014 Official OpenAI documentation distinguishes an eligible single-seat configuration from the historical two-seat default; the catalogue records the condition without rewriting the earlier evidence."
+      },
+      {
+        "action": "verification_note_changed",
+        "after": "Seat guidance: usual_minimum 2 is the value recorded when structured seat pricing was merged on 6 Nov 2026 and is retained as the historical record. OpenAI now documents a conditional single-seat configuration: some customers can create a new workspace with 1 paid Standard or Premium seat, availability is limited, and existing workspaces may keep a different minimum (help.openai.com article updated 2026-12-02). One seat is conditional eligibility, not a new list price or a new default.",
+        "authored": true,
+        "before": "Help Centre checked on 2026-11-04: 'Premium ChatGPT seats cost $125 per user per month on monthly billing or $100 per user per month when billed annually.'",
+        "evidence": {
+          "retrieved_at": "2026-12-02",
+          "source_id": "openai-business-help",
+          "url": "https://help.openai.com/en/articles/20001624-chatgpt-business-single-seat-configuration"
+        },
+        "family": "openai-codex",
+        "key": "verification_note_changed:openai-codex.chatgpt-business-premium",
+        "materiality": "review",
+        "plan_id": "openai-codex.chatgpt-business-premium",
+        "summary": "ChatGPT Business Premium: verification_note \"Help Centre checked on 2026-11-04: 'Premium ChatGPT seats cost $125 per user per month on monthly billing or $100 per user per month when billed annually.'\" \u2192 'Seat guidance: usual_minimum 2 is the value recorded when structured seat pricing was merged on 6 Nov 2026 and is retained as the historical record. OpenAI now documents a conditional single-seat configuration: some customers can create a new workspace with 1 paid Standard or Premium seat, availability is limited, and existing workspaces may keep a different minimum (help.openai.com article updated 2026-12-02). One seat is conditional eligibility, not a new list price or a new default.' \u2014 Official OpenAI documentation distinguishes an eligible single-seat configuration from the historical two-seat default; the catalogue records the condition without rewriting the earlier evidence."
       },
       {
         "action": "seat_pricing_changed",
@@ -1797,7 +1886,23 @@
         "summary": "New plan X Subscription Teams (Ultra seat) at 200 USD/month \u2014 The Ultra seat tier is published at $200 per seat per month and had no catalogue row; one $30 row cannot describe three seat prices."
       },
       {
-        "action": "verification_changed",
+        "action": "verification_note_changed",
+        "after": "Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.",
+        "authored": true,
+        "before": "Official page checked on 2026-10-30. $12.6/month on the yearly plan (30% off).",
+        "evidence": {
+          "retrieved_at": "2026-12-01",
+          "source_id": "zai-coding-plan",
+          "url": "https://z.ai/subscribe"
+        },
+        "family": "zai-coding-plan",
+        "key": "verification_note_changed:zai-coding-plan.lite",
+        "materiality": "review",
+        "plan_id": "zai-coding-plan.lite",
+        "summary": "GLM Coding Plan Lite: verification_note 'Official page checked on 2026-10-30. $12.6/month on the yearly plan (30% off).' \u2192 'Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.' \u2014 Refresh the verification note to the 1 Dec 2026 check of price and allowance."
+      },
+      {
+        "action": "verification_refreshed",
         "after": {
           "checked_at": "2026-12-01",
           "status": "verified"
@@ -1813,26 +1918,10 @@
           "url": "https://z.ai/subscribe"
         },
         "family": "zai-coding-plan",
-        "key": "verification_changed:zai-coding-plan.lite",
-        "materiality": "material",
+        "key": "verification_refreshed:zai-coding-plan.lite",
+        "materiality": "cosmetic",
         "plan_id": "zai-coding-plan.lite",
         "summary": "GLM Coding Plan Lite: verification_status {'status': 'verified', 'checked_at': '2026-10-30'} \u2192 {'status': 'verified', 'checked_at': '2026-12-01'} \u2014 Lite list price re-read on 1 Dec 2026: $18/month unchanged. Moving checked_at forward records the fresh check without changing the status."
-      },
-      {
-        "action": "verification_note_changed",
-        "after": "Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.",
-        "authored": true,
-        "before": "Official page checked on 2026-10-30. $12.6/month on the yearly plan (30% off).",
-        "evidence": {
-          "retrieved_at": "2026-12-01",
-          "source_id": "zai-coding-plan",
-          "url": "https://z.ai/subscribe"
-        },
-        "family": "zai-coding-plan",
-        "key": "verification_note_changed:zai-coding-plan.lite",
-        "materiality": "review",
-        "plan_id": "zai-coding-plan.lite",
-        "summary": "GLM Coding Plan Lite: verification_note 'Official page checked on 2026-10-30. $12.6/month on the yearly plan (30% off).' \u2192 'Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.' \u2014 Refresh the verification note to the 1 Dec 2026 check of price and allowance."
       },
       {
         "action": "windows_changed",
@@ -1886,7 +1975,23 @@
         "summary": "GLM Coding Plan Lite: windows [{'id': 'weekly-credits', 'label': 'Weekly credits', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'credits', 'scope': 'account', 'amount': 10000.0, 'currency': None, 'detail': '1x the Lite allowance.'}] \u2192 [{'amount': 10000.0, 'currency': None, 'detail': '1x the Lite allowance.', 'duration_minutes': 10080, 'id': 'weekly-credits', 'kind': 'rolling', 'label': 'Weekly credits', 'limit': 'credits', 'scope': 'account'}, {'id': 'five-hour-credits', 'label': '5-hour credits', 'kind': 'rolling', 'duration_minutes': 300, 'limit': 'credits', 'scope': 'account', 'amount': 2000.0, 'currency': None, 'detail': '2,000 credits per rolling 5 hours; quota releases five hours after consumption.'}] \u2014 Each plan carries a 5-hour credit limit as well as the weekly one (2,000 per 5 hours against 10,000 weekly). Only the weekly window was recorded."
       },
       {
-        "action": "verification_changed",
+        "action": "verification_note_changed",
+        "after": "Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.",
+        "authored": true,
+        "before": "Official page checked on 2026-10-30. $117.6/month on the yearly plan (30% off).",
+        "evidence": {
+          "retrieved_at": "2026-12-01",
+          "source_id": "zai-coding-plan",
+          "url": "https://z.ai/subscribe"
+        },
+        "family": "zai-coding-plan",
+        "key": "verification_note_changed:zai-coding-plan.max",
+        "materiality": "review",
+        "plan_id": "zai-coding-plan.max",
+        "summary": "GLM Coding Plan Max: verification_note 'Official page checked on 2026-10-30. $117.6/month on the yearly plan (30% off).' \u2192 'Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.' \u2014 Refresh the verification note to the 1 Dec 2026 check of price and allowance."
+      },
+      {
+        "action": "verification_refreshed",
         "after": {
           "checked_at": "2026-12-01",
           "status": "verified"
@@ -1902,26 +2007,10 @@
           "url": "https://z.ai/subscribe"
         },
         "family": "zai-coding-plan",
-        "key": "verification_changed:zai-coding-plan.max",
-        "materiality": "material",
+        "key": "verification_refreshed:zai-coding-plan.max",
+        "materiality": "cosmetic",
         "plan_id": "zai-coding-plan.max",
         "summary": "GLM Coding Plan Max: verification_status {'status': 'verified', 'checked_at': '2026-10-30'} \u2192 {'status': 'verified', 'checked_at': '2026-12-01'} \u2014 Max list price re-read on 1 Dec 2026: $168/month unchanged. Moving checked_at forward records the fresh check without changing the status."
-      },
-      {
-        "action": "verification_note_changed",
-        "after": "Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.",
-        "authored": true,
-        "before": "Official page checked on 2026-10-30. $117.6/month on the yearly plan (30% off).",
-        "evidence": {
-          "retrieved_at": "2026-12-01",
-          "source_id": "zai-coding-plan",
-          "url": "https://z.ai/subscribe"
-        },
-        "family": "zai-coding-plan",
-        "key": "verification_note_changed:zai-coding-plan.max",
-        "materiality": "review",
-        "plan_id": "zai-coding-plan.max",
-        "summary": "GLM Coding Plan Max: verification_note 'Official page checked on 2026-10-30. $117.6/month on the yearly plan (30% off).' \u2192 'Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.' \u2014 Refresh the verification note to the 1 Dec 2026 check of price and allowance."
       },
       {
         "action": "windows_changed",
@@ -1975,7 +2064,23 @@
         "summary": "GLM Coding Plan Max: windows [{'id': 'weekly-credits', 'label': 'Weekly credits', 'kind': 'rolling', 'duration_minutes': 10080, 'limit': 'credits', 'scope': 'account', 'amount': 140000.0, 'currency': None, 'detail': '14x the Lite allowance.'}] \u2192 [{'amount': 140000.0, 'currency': None, 'detail': '14x the Lite allowance.', 'duration_minutes': 10080, 'id': 'weekly-credits', 'kind': 'rolling', 'label': 'Weekly credits', 'limit': 'credits', 'scope': 'account'}, {'id': 'five-hour-credits', 'label': '5-hour credits', 'kind': 'rolling', 'duration_minutes': 300, 'limit': 'credits', 'scope': 'account', 'amount': 28000.0, 'currency': None, 'detail': '28,000 credits per rolling 5 hours; quota releases five hours after consumption.'}] \u2014 Each plan carries a 5-hour credit limit as well as the weekly one (28,000 per 5 hours against 140,000 weekly). Only the weekly window was recorded."
       },
       {
-        "action": "verification_changed",
+        "action": "verification_note_changed",
+        "after": "Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.",
+        "authored": true,
+        "before": "Official page checked on 2026-10-30. $56.0/month on the yearly plan (30% off).",
+        "evidence": {
+          "retrieved_at": "2026-12-01",
+          "source_id": "zai-coding-plan",
+          "url": "https://z.ai/subscribe"
+        },
+        "family": "zai-coding-plan",
+        "key": "verification_note_changed:zai-coding-plan.pro",
+        "materiality": "review",
+        "plan_id": "zai-coding-plan.pro",
+        "summary": "GLM Coding Plan Pro: verification_note 'Official page checked on 2026-10-30. $56.0/month on the yearly plan (30% off).' \u2192 'Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.' \u2014 Refresh the verification note to the 1 Dec 2026 check of price and allowance."
+      },
+      {
+        "action": "verification_refreshed",
         "after": {
           "checked_at": "2026-12-01",
           "status": "verified"
@@ -1991,26 +2096,10 @@
           "url": "https://z.ai/subscribe"
         },
         "family": "zai-coding-plan",
-        "key": "verification_changed:zai-coding-plan.pro",
-        "materiality": "material",
+        "key": "verification_refreshed:zai-coding-plan.pro",
+        "materiality": "cosmetic",
         "plan_id": "zai-coding-plan.pro",
         "summary": "GLM Coding Plan Pro: verification_status {'status': 'verified', 'checked_at': '2026-10-30'} \u2192 {'status': 'verified', 'checked_at': '2026-12-01'} \u2014 Pro list price re-read on 1 Dec 2026: $80/month unchanged. Moving checked_at forward records the fresh check without changing the status."
-      },
-      {
-        "action": "verification_note_changed",
-        "after": "Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.",
-        "authored": true,
-        "before": "Official page checked on 2026-10-30. $56.0/month on the yearly plan (30% off).",
-        "evidence": {
-          "retrieved_at": "2026-12-01",
-          "source_id": "zai-coding-plan",
-          "url": "https://z.ai/subscribe"
-        },
-        "family": "zai-coding-plan",
-        "key": "verification_note_changed:zai-coding-plan.pro",
-        "materiality": "review",
-        "plan_id": "zai-coding-plan.pro",
-        "summary": "GLM Coding Plan Pro: verification_note 'Official page checked on 2026-10-30. $56.0/month on the yearly plan (30% off).' \u2192 'Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.' \u2014 Refresh the verification note to the 1 Dec 2026 check of price and allowance."
       },
       {
         "action": "windows_changed",
@@ -2066,17 +2155,17 @@
     ],
     "counts": {
       "ambiguous": 0,
-      "cosmetic": 2,
-      "material": 21,
-      "review": 9
+      "cosmetic": 7,
+      "material": 16,
+      "review": 11
     },
     "requires_owner": true
   },
   "history": [],
-  "note": "G08 consolidated source review (evidence read 1 Dec 2026 23:12-23:22Z; staged 2 Dec 2026). A retire CommandCode Provider; B correct the Anthropic Max name and record the published API credit grants; C ChatGPT Pro tiers deferred; D add the three X Subscription team seat tiers; E add Hugging Face organisation plans after checking inference eligibility; F record MiniMax M Plan annual tier prices; G add the Z.ai 5-hour credit windows only; H Copilot credits already recorded, Fusion access to follow; I record the OpenCode Go Teams seat minimum. Verification dates move to 2026-12-01 where the page was re-read and the price was unchanged. Stacked on F155 PR #139 head. No owner decisions recorded.",
+  "note": "G08 consolidated source review (final corrections, 2 Dec 2026): HF Enterprise custom-priced with the $500 conflict stated; HF Team/Enterprise pooled $2/seat/month compute credits; ChatGPT Business single-seat eligibility recorded as conditional over the retained two-seat record; verification re-reads are cosmetic and cannot become news. A retire CommandCode Provider; B Claude Max + API credits; C deferred; D X team seat tiers; F MiniMax annual; G Z.ai 5-hour; I OpenCode Teams minimum. Staged only, no decisions or approvals.",
   "observations": [],
   "proposed_version": "2026-12-02.1",
-  "revision_id": "rev-20261202T000211Z-2970bdbd70ee",
+  "revision_id": "rev-20261202T035745Z-c0f89377c02f",
   "sources": [],
   "status": "staged"
 }

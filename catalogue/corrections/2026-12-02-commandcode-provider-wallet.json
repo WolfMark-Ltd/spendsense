@@ -1,0 +1,56 @@
+{
+  "corrections_version": "2026-12-02.1",
+  "note": "CommandCode Provider API as a prepaid credit wallet. Separate from the December source review revision: it depends on that revision's retirement of commandcode.provider, so it must not be activated on its own. No monthly fee is asserted and no credit-to-USD rate is invented; disputed Go allowance values are untouched.",
+  "corrections": [
+    {
+      "add_plan": {
+        "id": "commandcode.provider-credits",
+        "provider_family": "commandcode",
+        "route_slugs": [
+          "commandcode-provider"
+        ],
+        "name": "Command Code Provider API (credits)",
+        "kind": "prepaid",
+        "billing_arrangement": "prepaid_metered_wallet",
+        "price": {
+          "amount": null,
+          "currency": null,
+          "period": "month"
+        },
+        "billing_cycle": {
+          "anchor_day": null,
+          "period": "month"
+        },
+        "seat_pricing": null,
+        "access": {
+          "cli": null,
+          "provider_api": true
+        },
+        "entitlements": {
+          "windows": [],
+          "models": {},
+          "reset_policy": {
+            "type": "none",
+            "notes": "A wallet is drawn down, not reset. Credits never expire and roll over."
+          }
+        },
+        "verification": {
+          "status": "verified",
+          "checked_at": "2026-12-02",
+          "source_id": "commandcode-provider-api",
+          "notes": "Pay as you go from credits bought in Studio > Billing; requests bill at the underlying API rates with no markup; unused credit rolls over. GOAT and above pay API usage from plan allowance; Go needs purchased credits and gets 403 upgrade_required at zero balance."
+        },
+        "effective_from": null,
+        "effective_to": null,
+        "model_restrictions": [],
+        "notes": "OpenAI- and Anthropic-compatible endpoints under /provider/v1/. No monthly fee. Extra credits are never capped. Depends on the separate retirement of the historical $15/month provider plan; do not activate alone."
+      },
+      "why": "The Provider API is a prepaid credit wallet with no monthly fee, so it needs its own row rather than reviving the retired $15 subscription.",
+      "evidence": {
+        "source_id": "commandcode-provider-api",
+        "url": "https://commandcode.ai/docs/provider",
+        "retrieved_at": "2026-12-02"
+      }
+    }
+  ]
+}
