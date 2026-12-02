@@ -33,7 +33,7 @@ i18nBackend.t = (key, ...args) => {
 // For the loading case it never answers, so no data has settled yet.
 const transport = state === 'loading'
   ? () => new Promise(() => {})
-  : async () => ({ ok: true, version: '0.6.55', contract: 5, ready: true,
+  : async () => ({ ok: true, version: '0.6.58', contract: 5, ready: true,
       build: { contract: 5, revision: '0'.repeat(40) } })
 
 plugin.register({
