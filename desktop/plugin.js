@@ -12698,7 +12698,7 @@ function ProjectReportsPage({ onBack }) {
   const generate = async () => {
     setGenerated(null); setFeedback(null)
     const result = await query.refetch()
-    if (result.data && membershipIdentityCurrent(identity)) setGenerated({ identity, days, selection:[...selected].sort().join(','), report:projectReport(result.data, days, t) })
+    if (!result.error && !result.isError && result.data && membershipIdentityCurrent(identity)) setGenerated({ identity, days, selection:[...selected].sort().join(','), report:projectReport(result.data, days, t) })
     else setFeedback({kind:'error', message:t('projectError')})
   }
   return jsx(ProductShell, { pageStyles:[REPORTS_CSS, PROJECTS_CSS], children: jsxs('main', { className:'wm-shell wm-reports wm-project-grid', children:[

@@ -10,11 +10,12 @@ const totals = {calls: 2, tokens: 3000, list_usd: .02, api_expenditure_usd: .01,
   economics:{api_equivalent_basis:'exact'}}
 const sample = {ok:true, totals, projects:[{...totals,id:'a'.repeat(64),kind:'repository',path:'/synthetic/project'}],
   project_months:[{...totals,id:'a'.repeat(64),month:'2026-12'}], by_model:[], trend:{granularity:'day',buckets:[]}, window:{timezone:'UTC'}}
+let projectFailure = false
 const fallback = usageTransport({requiredContract:T.REQUIRED_BACKEND_CONTRACT})
-plugin.register({rest:async path=>String(path).startsWith('/projects?')?sample:fallback(path), storage:{get:(_k,f)=>f,set(){},delete(){}}, register(){},registerMany(){},onDispose(){},onEvent:()=>()=>{},setTimeout:fn=>{const id=setTimeout(fn,0);return()=>clearTimeout(id)},setInterval:()=>()=>{},addEventListener:()=>()=>{},os:{},i18n:{register(){},t:k=>k}})
+plugin.register({rest:async path=>{if(String(path).startsWith('/projects?')) { if(projectFailure) throw new Error('offline'); return sample } return fallback(path)}, storage:{get:(_k,f)=>f,set(){},delete(){}}, register(){},registerMany(){},onDispose(){},onEvent:()=>()=>{},setTimeout:fn=>{const id=setTimeout(fn,0);return()=>clearTimeout(id)},setInterval:()=>()=>{},addEventListener:()=>()=>{},os:{},i18n:{register(){},t:k=>k}})
 let root
 async function boot(locale='en', component=T.ProjectsPage) {
-  queryClient.clear(); $testConnectionId.set('gateway-a'); $testProfile.set('default')
+  projectFailure = false; queryClient.clear(); $testConnectionId.set('gateway-a'); $testProfile.set('default')
   i18nBackend.t = translatorFor(T.I18N, locale); T.$projectSelection.set([]); T.$projectDays.set(30)
   const container=document.createElement('div');document.body.appendChild(container);root=ReactDOMClient.createRoot(container)
   await React.act(async()=>root.render(React.createElement(QueryClientProvider,{client:queryClient},React.createElement(component))))
@@ -53,4 +54,18 @@ test('Reports opens a project report and generates the selected comparison',asyn
   assert.ok(generate);await React.act(async()=>generate.click());await flush(6)
   assert.match(el.textContent,/Monthly expenditure/)
   assert.ok([...el.querySelectorAll('button')].find(node=>node.textContent==='Copy Markdown' && !node.disabled))
+})
+
+test('a failed refresh cannot export a cached project report as freshly generated',async()=>{
+  const el=await boot('en',T.ReportsRoot)
+  const open=[...el.querySelectorAll('button')].find(node=>node.textContent==='Project report')
+  await React.act(async()=>open.click());await flush(5)
+  const generate=[...el.querySelectorAll('button')].find(node=>node.textContent==='Generate report')
+  await React.act(async()=>generate.click());await flush(6)
+  assert.match(el.textContent,/Monthly expenditure/)
+  projectFailure = true
+  await React.act(async()=>generate.click());await flush(6)
+  assert.match(el.textContent,/Projects could not be loaded/)
+  assert.ok([...el.querySelectorAll('button')].find(node=>node.textContent==='Copy Markdown').disabled)
+  assert.doesNotMatch(el.textContent,/Monthly expenditure/)
 })
