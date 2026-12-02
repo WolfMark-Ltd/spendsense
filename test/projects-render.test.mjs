@@ -185,3 +185,13 @@ test('Chinese digest project details preserve the full path behind the info cont
   assert.match(el.querySelector('[role=tooltip]').textContent,/代码库：\/synthetic\/项目/)
   assert.ok(report.markdown.includes('/synthetic/项目 (代码库)'))
 })
+
+test('duplicate suffixes cannot collide with a real project name',async()=>{
+  const a={...totals,id:'a'.repeat(64),kind:'repository',path:'/synthetic/a/foo'}
+  const b={...totals,id:'b'.repeat(64),kind:'repository',path:'/synthetic/b/foo'}
+  const c={...totals,id:'c'.repeat(64),kind:'repository',path:'/synthetic/c/foo · 1'}
+  const el=await boot('en',T.ProjectsPage,{...sample,projects:[a,b,c]})
+  const names=[...el.querySelectorAll('.wm-project-option label')].map(label=>label.textContent)
+  assert.deepEqual(names,['foo · 2','foo · 3','foo · 1'])
+  assert.equal(new Set(names).size,3)
+})

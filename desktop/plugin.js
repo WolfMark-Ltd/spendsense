@@ -12649,6 +12649,7 @@ function projectLabels(rows, t) {
     const group = groups.get(name) || []
     group.push(row); groups.set(name, group)
   }
+  const used = new Set(groups.keys())
   for (const [name, group] of groups) {
     if (group.length < 2) continue
     group.sort((a, b) => {
@@ -12656,7 +12657,13 @@ function projectLabels(rows, t) {
       const right = `${b.path || ''}\0${b.kind || ''}\0${b.id}`
       return left < right ? -1 : left > right ? 1 : 0
     })
-    group.forEach((row, index) => labels.set(row.id, `${name} · ${index + 1}`))
+    let suffix = 1
+    for (const row of group) {
+      let label = `${name} · ${suffix++}`
+      while (used.has(label)) label = `${name} · ${suffix++}`
+      used.add(label)
+      labels.set(row.id, label)
+    }
   }
   return labels
 }
