@@ -58,6 +58,7 @@ const account = (id, extra = {}) => ({
 
 let econUsage = 12.34
 let billedUsd = 48.5
+let analyticsCalls = 50
 let hold = null
 const holds = new Map()
 const STORE_A = 'a'.repeat(64)
@@ -65,7 +66,7 @@ const STORE_B = 'b'.repeat(64)
 function respond(path) {
   if (path === '/health') return { ok: true, contract: 4, version: 'test', db_present: true, store_id: STORE_A }
   if (path === '/budgets/status') return { ok: true, budgets: [], statuses: [] }
-  if (path === '/analytics?days=30') return { ok: true, totals: { calls: 50 }, billing: {} }
+  if (path.startsWith('/analytics')) return { ok: true, totals: { calls: analyticsCalls }, billing: {} }
   if (path === '/billing/summary') return { ok: true,
     billing: { metered_calls: 120, metered_usd: billedUsd, legacy_membership_arrangements_ignored: 0 },
     totals: { calls: 120, tokens: 999001, economics: { covered_calls: 100, excluded_calls: 0, coverage: 1, savings_basis: 'exact' } },
@@ -103,6 +104,7 @@ const boot = async (tab = 'costs', { fail = [], pending = null } = {}) => {
   for (const path of fail) failing.add(path)
   econUsage = 12.34
   billedUsd = 48.5
+  analyticsCalls = 50
   container = document.createElement('div')
   document.body.appendChild(container)
   root = ReactDOMClient.createRoot(container)
@@ -514,6 +516,23 @@ test('a first store id does not verify a cache whose store was unknown', async (
     holds.clear()
     $testProfile.set('default')
     respond = original
+  }
+})
+
+test('a fresh usage read shows while health does not confirm the store', async () => {
+  setLocale('en')
+  await boot('usage')
+  assert.ok(text().includes('50'), 'the first usage report loaded')
+  failing.add('/health')
+  analyticsCalls = 77
+  try {
+    await React.act(async () => { __bumpActivation() })
+    await flush()
+    assert.ok(text().includes('77'), 'this activation’s usage report is shown')
+    assert.ok(!text().includes('Reading timestamped calls'), 'a failed health check does not leave the fresh report loading')
+  } finally {
+    failing.delete('/health')
+    analyticsCalls = 50
   }
 })
 

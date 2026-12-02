@@ -3060,7 +3060,7 @@ function Chip() {
   const todayRead = useQuery(analyticsQuery(1, todayFilters, todayScope))
   const identity = useValue($membershipIdentity)
   useValue($retainedStore)
-  const today = todayRead.error || retainedFromEarlierActivation(identity) ? null : todayRead.data
+  const today = todayRead.error || !analyticsReadVisible(todayRead.data, identity) ? null : todayRead.data
   const budgetRead = useQuery(budgetQuery(identity))
   const budgetData = membershipDataVisible(budgetRead.data?.identity, identity) ? budgetRead.data : null
   const latestGuard = sessionBudgetStatus(live, budgetData?.budgets)
@@ -4260,7 +4260,8 @@ function analyticsQuery(days, filters, scope) {
   const queryKey = [ID,'analytics',scope,days,...['model','provider','surface','task','parent','scope'].map(k=>filters[k] || '')]
   return {queryKey,
     queryFn:async()=>{
-      noteReadCapture(queryKey, membershipIdentityNow())
+      const identity = membershipIdentityNow()
+      noteReadCapture(queryKey, identity)
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge (ctx.rest).')
       const currentScope = () => analyticsScope(host.state.profile?.get(), host.state.gateway?.get(), host.state.connectionId?.get())
       const accept = () => currentScope() === scope && (typeof gatewayActivationEpoch !== 'function' || gatewayActivationEpoch() === generation)
@@ -4268,7 +4269,7 @@ function analyticsQuery(days, filters, scope) {
       const result = await rest(`/analytics?${parameters}`)
       if (!accept()) throw new Error('Analytics connection changed.')
       if (!result || result.ok === false) throw new Error(result?.error || 'Analytics response is unavailable.')
-      return result
+      return { ...result, identity }
     },retry:false,staleTime:30_000,refetchInterval:60_000}
 }
 
@@ -5010,7 +5011,7 @@ function AnalyticsPage({productPage=false}={}) {
   const identity = useValue($membershipIdentity)
   useValue($retainedStore)
   const query=useQuery(analyticsQuery(state.days,state.filters,scope))
-  const shown = retainedFromEarlierActivation(identity) ? undefined : query.data
+  const shown = analyticsReadVisible(query.data, identity) ? query.data : undefined
   const focusRequest=useValue($analyticsFocus)
   useEffect(()=>{
     if(!productPage||!focusRequest)return
@@ -9624,6 +9625,18 @@ function membershipDataVisible(payloadIdentity, viewIdentity = membershipIdentit
   // activation's health check has confirmed the same store.
   if (retainedFromEarlierActivation(viewIdentity)) return false
   return true
+}
+
+/**
+ * A usage report with no activation stamp is an earlier cache: hidden while
+ * this visit is still waiting on /health. A report stamped by this activation
+ * is a read the page accepted, so a failed or missing health check does not
+ * leave Usage loading.
+ */
+function analyticsReadVisible(data, viewIdentity = membershipIdentityNow()) {
+  if (!data) return false
+  if (data.identity == null || data.identity === '') return !retainedFromEarlierActivation(viewIdentity)
+  return membershipDataVisible(data.identity, viewIdentity, data.readActivation || '')
 }
 
 /** Last store fingerprint accepted for a data identity. A change drops reads. */
