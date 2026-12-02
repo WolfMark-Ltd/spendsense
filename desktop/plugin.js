@@ -30,6 +30,7 @@ import {
   useQuery,
   useValue
 } from '@hermes/plugin-sdk'
+import * as desktopSdk from '@hermes/plugin-sdk'
 import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
@@ -2551,8 +2552,23 @@ function enqueueUsage(sessionId, usage) {
 }
 
 async function writeClipboard(text) {
+  if (!text) return false
   try {
-    return (await osApi?.writeClipboard?.(text)) === true
+    if (await osApi?.writeClipboard?.(text)) return true
+  } catch {
+    // The host clipboard can be unavailable in a browser.
+  }
+
+  try {
+    // Hermes 0.22.x exposes ctx.os but does not export this helper.
+    const writeClipboardText = Reflect.get(desktopSdk, 'writeClipboardText')
+    if (typeof writeClipboardText === 'function') {
+      await writeClipboardText(text)
+      return true
+    }
+    if (typeof navigator.clipboard?.writeText !== 'function') return false
+    await navigator.clipboard.writeText(text)
+    return true
   } catch {
     return false
   }
@@ -8569,7 +8585,10 @@ function externalLinkProps(url) {
     target: '_blank',
     rel: 'noreferrer',
     onClick: async event => {
-      if (typeof osApi?.openExternal !== 'function') return
+      // The SDK exposes the same method shape in browser and Electron hosts.
+      // Leave browser clicks to the anchor while the user gesture is active.
+      const isElectron = /(?:^|\s)Electron\//i.test(navigator.userAgent)
+      if (event.defaultPrevented || !isElectron || typeof osApi?.openExternal !== 'function') return
       event.preventDefault()
       try {
         await osApi.openExternal(url)

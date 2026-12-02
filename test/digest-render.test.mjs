@@ -26,7 +26,7 @@ writeFileSync(entry, `
 export { default as plugin, __test as T } from '${join(ROOT, 'desktop', 'plugin.js')}'
 export * as React from 'react'
 export * as ReactDOMClient from 'react-dom/client'
-export { QueryClientProvider, queryClient, host, $testConnectionId, $testProfile, gatewayActivationEpoch, i18nCalls, i18nBackend } from '@hermes/plugin-sdk'
+export { QueryClientProvider, queryClient, host, $testConnectionId, $testProfile, gatewayActivationEpoch, i18nCalls, i18nBackend, setClipboardWriter } from '@hermes/plugin-sdk'
 `)
 const bundle = join(work, 'bundle.mjs')
 const esbuild = (await import(pathToFileURL(join(HARNESS_MODULES, 'esbuild', 'lib', 'main.js')).href)).default
@@ -62,7 +62,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const lib = await import(pathToFileURL(bundle).href)
 const { plugin, T, React, ReactDOMClient, QueryClientProvider, queryClient,
-  host, $testConnectionId, $testProfile, i18nCalls, i18nBackend } = lib
+  host, $testConnectionId, $testProfile, i18nCalls, i18nBackend, setClipboardWriter } = lib
 const enT = (key, ...args) => {
   const entry = T.I18N.en[key]
   return typeof entry === 'function' ? entry(...args) : entry ?? key
@@ -438,6 +438,42 @@ test('copy writes the markdown and notifies success', async () => {
       'Markdown report copied to the clipboard.')
   } finally {
     host.notify = originalNotify
+    delete os.writeClipboard
+  }
+})
+
+test('browser report copy uses the SDK clipboard fallback when the OS method returns false', async () => {
+  const copied = []
+  os.writeClipboard = async () => false
+  setClipboardWriter(async text => { copied.push(text) })
+  try {
+    const { container } = await bootReports()
+    await clickByText(container, 'Copy Markdown')
+    await flush(2)
+    assert.equal(copied.length, 1)
+    assert.match(copied[0], /^# SpendSense digest/)
+    assert.match(container.querySelector('[role="status"]')?.textContent, /copied to the clipboard/)
+  } finally {
+    setClipboardWriter(undefined)
+    delete os.writeClipboard
+  }
+})
+
+test('browser report copy uses the standard clipboard on Hermes without the SDK helper', async () => {
+  const copied = []
+  os.writeClipboard = async () => false
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { writeText: async text => { copied.push(text) } },
+  })
+  try {
+    const { container } = await bootReports()
+    await clickByText(container, 'Copy Markdown')
+    await flush(2)
+    assert.equal(copied.length, 1)
+    assert.match(copied[0], /^# SpendSense digest/)
+    assert.match(container.querySelector('[role="status"]')?.textContent, /copied to the clipboard/)
+  } finally {
+    delete navigator.clipboard
     delete os.writeClipboard
   }
 })

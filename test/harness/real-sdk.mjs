@@ -18,6 +18,11 @@ import { jsx } from 'react/jsx-runtime'
 export { atom, computed }
 export { useQuery, useQueryClient, QueryClientProvider } from '@tanstack/react-query'
 
+export let writeClipboardText
+export function setClipboardWriter(writer) {
+  writeClipboardText = writer
+}
+
 /** One client for the plugin and the test's provider, so keys and cache agree. */
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, gcTime: Infinity } },
