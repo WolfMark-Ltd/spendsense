@@ -1,5 +1,6 @@
 """Project association keeps the same per-call accounting as Usage."""
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,10 +15,10 @@ class ProjectTests(unittest.TestCase):
     def test_snapshot_session_fallback_and_unattributed_reconcile(self):
         with tempfile.TemporaryDirectory() as directory:
             events, state = Path(directory) / 'calls.db', Path(directory) / 'state.db'
-            with sqlite3.connect(state) as conn:
+            with closing(sqlite3.connect(state)) as conn, conn:
                 conn.execute('CREATE TABLE sessions (id TEXT, parent_session_id TEXT, model_config TEXT, cwd TEXT, git_repo_root TEXT)')
                 conn.execute('INSERT INTO sessions VALUES (?, NULL, NULL, ?, ?)', ('s1', '/new/work', '/new'))
-            with sqlite3.connect(events) as conn:
+            with closing(sqlite3.connect(events)) as conn, conn:
                 store._ensure_schema(conn)
                 for index, sid, path, kind in [(1, 's1', '/old', 'repository'), (2, 's1', None, None), (3, '', None, None)]:
                     conn.execute('INSERT INTO calls (event_id,ts,session_id,model,provider,outcome,recorded_at,input_tokens,total_tokens,project_path,project_kind) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
@@ -46,16 +47,16 @@ class ProjectTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'state.db'
             events = Path(directory) / 'usage.db'
-            with sqlite3.connect(path) as conn:
+            with closing(sqlite3.connect(path)) as conn, conn:
                 conn.execute('CREATE TABLE sessions (id TEXT, cwd TEXT, git_repo_root TEXT)')
                 conn.execute('INSERT INTO sessions VALUES (?, ?, ?)', ('s', '/before', '/before'))
             with patch('wolfmark_ledger.db.default_db_path', return_value=path):
                 record = collector._base_record('main', {'session_id':'s', 'api_request_id':'1', 'usage':{'input_tokens': 25}})
                 record['outcome'] = 'ok'
                 store.record(record, path=events, state_db_path=path)
-            with sqlite3.connect(path) as conn:
+            with closing(sqlite3.connect(path)) as conn, conn:
                 conn.execute("UPDATE sessions SET cwd='/after', git_repo_root='/after'")
-            with sqlite3.connect(events) as conn:
+            with closing(sqlite3.connect(events)) as conn, conn:
                 self.assertEqual(conn.execute('SELECT project_path, project_kind, input_tokens FROM calls').fetchone(), ('/before','repository',25))
             store._WRITER.close()
             store._WRITER = store._WRITER_PATH = store._WRITER_GENERATION = None
@@ -76,7 +77,7 @@ class ProjectTests(unittest.TestCase):
     def test_callback_snapshot_is_optional_and_read_only(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'state.db'
-            with sqlite3.connect(path) as conn:
+            with closing(sqlite3.connect(path)) as conn, conn:
                 conn.execute('CREATE TABLE sessions (id TEXT, cwd TEXT, git_repo_root TEXT)')
                 conn.execute('INSERT INTO sessions VALUES (?, ?, ?)', ('s', '/work/sub', '/work'))
             with patch('wolfmark_ledger.db.default_db_path', return_value=path):

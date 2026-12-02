@@ -234,10 +234,10 @@ class DigestShapeTests(DigestCase):
 
     def test_project_section_reconciles_to_captured_usage_and_markdown(self):
         self.standard_fixture()
-        with sqlite3.connect(self.state) as conn:
+        with closing(sqlite3.connect(self.state)) as conn, conn:
             conn.execute("CREATE TABLE sessions (id TEXT, parent_session_id TEXT, model_config TEXT, cwd TEXT, git_repo_root TEXT)")
             conn.execute("INSERT INTO sessions VALUES ('s', NULL, NULL, '/synthetic/project', '/synthetic/project')")
-        with sqlite3.connect(self.events) as conn:
+        with closing(sqlite3.connect(self.events)) as conn, conn:
             conn.execute("UPDATE calls SET session_id='s' WHERE event_id='event-0'")
         result = self.report()
         project = self.section(result, 'projects')
