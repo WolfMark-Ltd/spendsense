@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import sqlite3
 import time
 import uuid
 from typing import Any
@@ -143,6 +144,40 @@ def _safe_error_type(value: Any) -> str:
     return value if isinstance(value, str) and value in _SAFE_ERROR_TYPES else "other"
 
 
+def _project_snapshot(session_id: str) -> tuple[str | None, str | None]:
+    """Capture the session's workspace at callback time, without waiting for a lock.
+
+    This is an association at observation time, not proof of request-start identity.
+    Older hosts without these columns simply produce no snapshot.
+    """
+    if not session_id:
+        return None, None
+    try:
+        from .db import default_db_path
+        path = default_db_path()
+        if not path.exists():
+            return None, None
+        conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=0)
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+            if not {"cwd", "git_repo_root"} & cols:
+                return None, None
+            root = "git_repo_root" if "git_repo_root" in cols else "NULL"
+            cwd = "cwd" if "cwd" in cols else "NULL"
+            row = conn.execute(f"SELECT {root}, {cwd} FROM sessions WHERE id=?", (session_id,)).fetchone()
+            if not row:
+                return None, None
+            if row[0] and str(row[0]).strip():
+                return str(row[0]), "repository"
+            if row[1] and str(row[1]).strip():
+                return str(row[1]), "directory"
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error):
+        pass
+    return None, None
+
+
 def _base_record(kind: str, kwargs: dict[str, Any]) -> dict[str, Any]:
     usage = _usage_tokens(kwargs.get("usage"))
     started = kwargs.get("started_at")
@@ -152,6 +187,7 @@ def _base_record(kind: str, kwargs: dict[str, Any]) -> dict[str, Any]:
     error_type = kwargs.get("error_type")
     if not error_type and isinstance(error, dict):
         error_type = error.get("type")
+    project_path, project_kind = _project_snapshot(_text(kwargs.get("session_id"), 128))
     status = kwargs.get("status_code")
     try:
         status = int(status) if status is not None else None
@@ -163,6 +199,8 @@ def _base_record(kind: str, kwargs: dict[str, Any]) -> dict[str, Any]:
         "started_at": float(started) if isinstance(started, (int, float)) else None,
         "ended_at": float(ended) if isinstance(ended, (int, float)) else None,
         "session_id": _text(kwargs.get("session_id"), 128),
+        "project_path": project_path,
+        "project_kind": project_kind,
         "task_id": _text(kwargs.get("task_id"), 128),
         "turn_id": _text(kwargs.get("turn_id"), 128),
         "platform": _text(kwargs.get("platform"), 64),
@@ -215,6 +253,8 @@ def _advisor_records(parent: dict[str, Any], kwargs: dict[str, Any]) -> list[dic
             "started_at": parent.get("started_at"),
             "ended_at": parent.get("ended_at"),
             "session_id": parent.get("session_id", ""),
+            "project_path": parent.get("project_path"),
+            "project_kind": parent.get("project_kind"),
             "task_id": parent.get("task_id", ""),
             "turn_id": parent.get("turn_id", ""),
             "platform": parent.get("platform", ""),

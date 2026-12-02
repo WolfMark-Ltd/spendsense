@@ -204,7 +204,7 @@ test('the preview renders sections, tables and methodology disclosure', async ()
   assert.match(text, /Top models by priced API-equivalent subtotal/)
   assert.match(text, /At a glance/)
   assert.match(text, /Current allowance cycle, as of 2026-10-31/)
-  assert.match(text, /Report totals cover timestamped captured backend calls/)
+  assert.doesNotMatch(text, /Report totals cover timestamped captured backend calls/)
   assert.match(text, /\$5\.00/)
   assert.equal(container.querySelectorAll('.wm-digest-section').length, 5)
   assert.equal(container.querySelector('[data-section="models"] table tbody').querySelectorAll('tr').length, 2)
@@ -227,6 +227,8 @@ test('the preview renders sections, tables and methodology disclosure', async ()
 
 test('value, spending and coverage sections keep their accent rails when host warning/error tokens are missing', async () => {
   const report = digestFixture()
+  report.sections.find(section => section.id === 'value').lines[0].value = '≥$5.00'
+  report.markdown = 'API-equivalent: ≥$5.00'
   report.sections.push(
     { id: 'spending', heading: 'API expenditure and cash', window: report.period.label, kind: 'lines',
       lines: [{ label: 'API expenditure', value: '≥$5.38' }], notes: [] },
@@ -240,6 +242,11 @@ test('value, spending and coverage sections keep their accent rails when host wa
   await React.act(async () => {
     root.render(React.createElement(T.DigestPreview, { report }))
   })
+  assert.equal(container.querySelector('.wm-digest-summary .wm-digest-stat:last-child strong').textContent, '$5.00')
+  assert.equal(container.querySelector('.wm-digest-evidence'), null)
+  assert.match(report.markdown, /≥\$5\.00/)
+  assert.match(container.querySelector('[data-section=spending]').textContent, /\$5\.38/)
+  assert.doesNotMatch(container.querySelector('[data-section=spending]').textContent, /≥\$5\.38/)
   for (const [id, heading] of [['value', 'Usage value'], ['spending', 'API expenditure and cash'],
       ['coverage', 'Attribution and reconciliation']]) {
     const section = container.querySelector(`.wm-digest-section[data-section="${id}"]`)
@@ -286,6 +293,37 @@ test('page entry fetches nothing until Generate', async () => {
   assert.match(text(), /\$5\.00/)
 })
 
+test('project selection filters generated reports and invalidates copy and download', async () => {
+  queryClient.clear(); transportCtl.reset()
+  $testConnectionId.set('gateway-a'); $testProfile.set('default')
+  T.$digestDays.set(30)
+  const ids = ['a'.repeat(64), 'b'.repeat(64)]
+  transportCtl.respond(call => {
+    if (call.path.startsWith('/projects?')) return { ok: true, projects: [
+      { id: ids[0], path: '/synthetic/one', kind: 'repository' },
+      { id: ids[1], path: '/synthetic/two', kind: 'directory' },
+    ] }
+    const url = new URL(call.path, 'http://localhost')
+    return { ...digestFixture(Number(url.searchParams.get('days')), url.searchParams.get('lang')),
+      project_ids: (url.searchParams.get('selected') || '').split(',').filter(Boolean).sort() }
+  })
+  const { container } = await renderPage()
+  await flush(5)
+  await clickByText(container, 'Generate report'); await flush(5)
+  const checkboxes = container.querySelectorAll('.wm-project-picker input')
+  assert.equal(checkboxes.length, 2)
+  await React.act(async () => { checkboxes[0].click(); checkboxes[1].click() })
+  await flush(2)
+  assert.equal(container.querySelector('.wm-digest'), null)
+  assert.ok([...container.querySelectorAll('button')].find(b => b.textContent.includes('Copy')).disabled)
+  await clickByText(container, 'Generate report'); await flush(5)
+  assert.deepEqual(new URL(digestCalls().at(-1).path, 'http://localhost').searchParams.get('selected').split(','), ids)
+  assert.ok(container.querySelector('.wm-digest'))
+  await clickByText(container, 'All projects'); await flush(2)
+  assert.equal(checkboxes[0].checked, false)
+  assert.equal(checkboxes[1].checked, false)
+})
+
 test('switching period withholds the older report until Generate', async () => {
   const { container, text } = await bootReports()
   assert.match(text(), /Usage/)
@@ -320,7 +358,7 @@ test('a failed refresh keeps the cached report behind a stale warning', async ()
 test('the reports page keeps the shared tab navigation', async () => {
   const { container } = await bootReports()
   const tabs = [...container.querySelectorAll('[role="tab"]')].map(tab => tab.getAttribute('aria-label'))
-  assert.deepEqual(tabs, ['Overview', 'Usage', 'Costs', 'Memberships', 'Reports', 'Model News', 'Settings', 'About & Support'])
+  assert.deepEqual(tabs, ['Overview', 'Usage', 'Costs', 'Projects', 'Memberships', 'Reports', 'Model News', 'Settings', 'About & Support'])
   const pageRoot = container.firstElementChild
   const tablist = container.querySelector('[role="tablist"]')
   assert.ok(tablist, 'reports renders the tab bar')

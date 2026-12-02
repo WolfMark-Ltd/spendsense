@@ -176,7 +176,7 @@ test('Chinese labels render through the dictionary', async () => {
   const container = await boot({ locale: 'zh' })
   assert.equal(flat(container.querySelector('main h1')?.textContent), '关于与支持')
   const tabs = [...container.querySelectorAll('[role="tab"]')]
-  assert.equal(tabs.length, 8)
+  assert.equal(tabs.length, 9)
   assert.equal(tabs.at(-1).getAttribute('aria-label'), '关于与支持')
   assert.deepEqual([...container.querySelectorAll('.wm-about-action strong')].map(s => flat(s.textContent)),
     ACTION_LABELS.zh)
@@ -333,8 +333,8 @@ test('the FAQ answers the cache-hit question with the shared formula, in both la
     const container = await boot({ locale })
     const dict = T.I18N[locale]
     const entries = [...container.querySelectorAll('.wm-about-faq-section .wm-about-faq')]
-    assert.equal(entries.length, 10, `${locale}: the ten help answers`)
-    const cache = entries[3]
+    assert.equal(entries.length, 11, `${locale}: the eleven help answers`)
+    const cache = entries[4]
     assert.equal(cache.id, 'about-faq-cache')
     assert.equal(cache.open, false, `${locale}: the cache entry starts collapsed`)
     assert.equal(flat(cache.querySelector('summary')?.textContent), dict.aboutFaqCacheQ)
@@ -345,7 +345,7 @@ test('the FAQ answers the cache-hit question with the shared formula, in both la
 
 test('every FAQ entry starts collapsed with a non-empty question, in both languages', async () => {
   const ids = ['about-faq', 'about-faq-equivalent', 'about-faq-expenditure',
-    'about-faq-cache', 'about-faq-benefit', 'about-faq-codex-writes',
+    'about-faq-projects', 'about-faq-cache', 'about-faq-benefit', 'about-faq-codex-writes',
     'about-faq-appserver', 'about-faq-auxiliary', 'about-faq-pricing', 'about-faq-storage']
   for (const locale of ['en', 'zh']) {
     const container = await boot({ locale })
@@ -367,6 +367,8 @@ test('the FAQ covers money terms, cache evidence, Codex limits and operations', 
   assert.match(text('about-faq-equivalent'), /never a provider bill/)
   assert.match(text('about-faq-expenditure'), /estimate of actual spend/)
   assert.match(text('about-faq-expenditure'), /left out rather than guessed/)
+  assert.match(text('about-faq-projects'), /Older calls use the current session workspace/)
+  assert.match(text('about-faq-projects'), /shared membership fees are not assigned/)
   assert.match(text('about-faq-benefit'), /before write costs/)
   assert.match(text('about-faq-benefit'), /difference between full input pricing and cache-read pricing/)
   assert.match(text('about-faq-benefit'), /Theoretical net savings subtracts the cache-write premiums/)

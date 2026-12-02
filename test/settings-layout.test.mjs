@@ -212,9 +212,9 @@ begin()
         assert.equal(layout.diagCopy, 2, `${locale} ${layout.id}: both identifiers have copy buttons`)
         assert.equal(layout.toggles, 2, `${locale} ${layout.id}: both opt-in toggles render`)
         assert.deepEqual(layout.overflow, [], `${locale} ${layout.id}`)
-        assert.equal(layout.tabs.length, 8, `${locale} ${layout.id}: eight-tab navigation kept`)
+        assert.equal(layout.tabs.length, 9, `${locale} ${layout.id}: nine-tab navigation kept`)
         assert.equal(layout.tabs.filter(t => t.startsWith('true:')).length, 1, `${locale} ${layout.id}`)
-        assert.equal(layout.tabs.filter(t => t === 'false:-1').length, 7, `${locale} ${layout.id}: roving tabindex`)
+        assert.equal(layout.tabs.filter(t => t === 'false:-1').length, 8, `${locale} ${layout.id}: roving tabindex`)
       }
       for (const [index, snippet] of CASES[locale].privacy.entries()) {
         assert.match(data.privacy[index], new RegExp(snippet.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), `${locale}: privacy note ${index} sits with its control`)

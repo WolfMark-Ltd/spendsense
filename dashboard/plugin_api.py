@@ -382,6 +382,33 @@ def analytics(
         raise HTTPException(status_code=500, detail="analytics report failed") from exc
 
 
+def _parse_project_selection(selected: str | None) -> set[str] | None:
+    if selected is None:
+        return None
+    ids = set(selected.split(","))
+    if not ids or any(not re.fullmatch(r"[0-9a-f]{64}|unattributed", item) for item in ids):
+        raise HTTPException(status_code=422, detail="invalid project selection")
+    return ids
+
+
+@router.get("/projects")
+def projects(days: int = Query(30, ge=1, le=365),
+             selected: str | None = Query(None, max_length=7000)) -> dict[str, Any]:
+    """Project-associated timestamped calls, using the shared analytics rules."""
+    ids = _parse_project_selection(selected)
+    try:
+        arrangements = members.route_arrangements_payload()
+        kinds = members.route_kinds_payload()
+        return build_analytics_report(days=days, project_data=True, project_ids=ids,
+            include_previous=False, route_arrangements=arrangements or None,
+            route_kinds=kinds or None)
+    except LedgerUnavailable as exc:
+        raise HTTPException(status_code=503, detail="analytics call store unavailable") from exc
+    except Exception as exc:
+        log.error("spend-sense: project report failed")
+        raise HTTPException(status_code=500, detail="project report failed") from exc
+
+
 @router.get("/session/summary")
 def session_summary(
     session_id: str = Query(..., min_length=1, max_length=200,
@@ -768,6 +795,7 @@ def allowance_weather_report(
 def digest_report(
     days: int = Query(30, description="Trailing window in days: 7 or 30"),
     lang: str = Query("en", pattern="^(en|zh)$", description="Report language"),
+    selected: str | None = Query(None, max_length=7000),
 ) -> dict[str, Any]:
     """A readable Markdown digest assembled from existing reports.
 
@@ -777,8 +805,9 @@ def digest_report(
     """
     if days not in (7, 30):
         raise HTTPException(status_code=400, detail="days must be 7 or 30")
+    ids = _parse_project_selection(selected)
     try:
-        return digest.build_digest(days=days, lang=lang)
+        return digest.build_digest(days=days, lang=lang, **({"project_ids": ids} if ids is not None else {}))
     except (StoreUnreadable, LockUnavailable) as exc:
         raise _store_unreadable(exc) from exc
     except CatalogueError as exc:
