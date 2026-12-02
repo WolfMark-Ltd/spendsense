@@ -60,6 +60,27 @@ class AncestryCase(unittest.TestCase):
         shutil.copytree(ROOT / "catalogue", self.dir,
                         ignore=shutil.ignore_patterns("history", "__pycache__"))
         self.active = M.load_plan_catalogue(self.dir / "plans.json")
+        self._rebind_reconciled_digest()
+
+    def _rebind_reconciled_digest(self):
+        """Bind the copied reconciliation record to the copied bytes.
+
+        The checked-in digest was computed on LF bytes; a Windows checkout may
+        produce CRLF, and reconcile() would have hashed the bytes it saw. The
+        record is fixture data here, so rebind it to this copy rather than
+        asserting a line-ending-specific digest.
+        """
+        path = self.dir / "revisions" / f"{RECONCILED}.json"
+        if not path.exists():
+            return
+        digest = hashlib.sha256((self.dir / "plans.json").read_bytes()).hexdigest()
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["active_catalogue_sha256"] = digest
+        record["reconciliation"]["active_catalogue_sha256"] = digest
+        for entry in record.get("history") or []:
+            if entry.get("action") == "reconciled":
+                entry["catalogue_sha256"] = digest
+        path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -119,8 +140,9 @@ class AncestryApproval(AncestryCase):
         seed_approved_ancestry(self.dir)
         original = (self.dir / "plans.json").read_bytes()
         # Same version, same parsed content, different bytes: the recorded
-        # digest must not match.
-        (self.dir / "plans.json").write_bytes(original.replace(b"{\n", b"{\n ", 1))
+        # digest must not match. Trailing whitespace is valid JSON and does not
+        # depend on the checkout's line endings.
+        (self.dir / "plans.json").write_bytes(original + b" ")
         self.assertEqual(R.ancestry_evidence(self.dir)["state"], "unapproved")
         revision = self.stage([name_correction("opencode-go.go", "Go (renamed)")])
         self.approve(revision)
