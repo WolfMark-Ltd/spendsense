@@ -21,6 +21,11 @@ test('Projects layout is responsive and keyboard reachable', {skip:!chrome}, asy
     const result=await pollForValue(t=>page.evaluate(`(()=>{const cards=document.querySelectorAll('.wm-usage-summary .wm-kpi');if(cards.length!==4)return null;return JSON.stringify({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,cards:cards.length,picker:!!document.querySelector('input[type=checkbox]'),heading:document.querySelector('h1')?.textContent})})()`,t),{label:'Projects layout'})
     const value=typeof result==='string'?JSON.parse(result):result
     assert.equal(value.cards,4);assert.equal(value.picker,true);assert.ok(value.scroll<=value.width+1)
+    await page.evaluate("document.querySelector('input[type=checkbox]').focus()")
+    await page.command('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32})
+    await page.command('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32})
+    const checked=await page.evaluate("document.querySelector('input[type=checkbox]').checked")
+    assert.equal(checked.result.value,true,'Space selects the focused project')
     if(process.env.WP58_SCREENSHOT_DIR){const shot=await page.command('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});writeFileSync(join(process.env.WP58_SCREENSHOT_DIR,`projects-${locale}-${theme}-${width}.png`),Buffer.from(shot.data,'base64'))}
    }})
   }
