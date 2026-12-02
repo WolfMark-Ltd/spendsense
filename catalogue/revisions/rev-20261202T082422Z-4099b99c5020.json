@@ -54,7 +54,7 @@
       "why": "The Provider API is a prepaid credit wallet with no monthly fee, so it needs its own row rather than reviving the retired $15 subscription."
     }
   ],
-  "created_at": "2026-12-02T05:52:57+00:00",
+  "created_at": "2026-12-02T08:24:22+00:00",
   "decisions": {},
   "diff": {
     "blocking": [
@@ -130,13 +130,26 @@
     "requires_owner": true
   },
   "history": [],
-  "note": "CommandCode Provider API as a prepaid credit wallet, restaged 2 Dec 2026. Requires the retirement in rev-20261202T055248Z-59e54a16dbd7 and is refused until it is active; once it lands at 2026-12-02.1, re-stage this wallet against that catalogue and keep requires. No monthly fee, no invented credit rate, disputed Go values unchanged.",
+  "note": "CommandCode Provider API as a prepaid credit wallet, restaged 2 Dec 2026. Requires rev-20261202T082417Z-59e54a16dbd7 and refuses activation until that revision is active, its retirement decision is accepted, and commandcode.provider.verification.status is retired in the active catalogue. Once the retirement lands at 2026-12-02.1, re-stage this wallet against that catalogue and keep requires and preconditions. No monthly fee, no invented credit rate, disputed Go values unchanged.",
   "observations": [],
+  "preconditions": [
+    {
+      "key": "verification_changed:commandcode.provider",
+      "kind": "decision",
+      "revision_id": "rev-20261202T082417Z-59e54a16dbd7"
+    },
+    {
+      "field": "verification.status",
+      "kind": "plan_field",
+      "plan_id": "commandcode.provider",
+      "value": "retired"
+    }
+  ],
   "proposed_version": "2026-12-02.2",
   "requires": [
-    "rev-20261202T055248Z-59e54a16dbd7"
+    "rev-20261202T082417Z-59e54a16dbd7"
   ],
-  "revision_id": "rev-20261202T055257Z-4099b99c5020",
+  "revision_id": "rev-20261202T082422Z-4099b99c5020",
   "sources": [],
   "status": "staged"
 }

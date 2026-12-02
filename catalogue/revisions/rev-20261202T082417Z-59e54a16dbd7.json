@@ -928,7 +928,7 @@
       "why": "Max list price re-read on 1 Dec 2026: $168/month unchanged. Moving checked_at forward records the fresh check without changing the status."
     }
   ],
-  "created_at": "2026-12-02T05:52:48+00:00",
+  "created_at": "2026-12-02T08:24:17+00:00",
   "decisions": {},
   "diff": {
     "blocking": [
@@ -2210,10 +2210,10 @@
     "requires_owner": true
   },
   "history": [],
-  "note": "G08 consolidated source review, restaged 2 Dec 2026 after PR #143 review. Corrections: retire CommandCode Provider (note tied to the retirement decision); Claude Max + API credits; HF Team/Enterprise (Enterprise custom-priced with the $500 conflict stated; pooled $2/seat/month compute credits separated from the PRO grant); ChatGPT Business conditional single-seat guidance; X team seat tiers; MiniMax annual prices; Z.ai 5-hour credits; OpenCode Teams minimum. Activation requires explicit hash-bound approval of 2026-11-06.1.",
+  "note": "G08 consolidated source review, restaged 2 Dec 2026 after the PR #143 review round. Corrections: retire CommandCode Provider (note tied to the retirement decision); Claude Max + API credits; HF Team/Enterprise (Enterprise custom-priced with the $500 conflict stated; pooled $2/seat/month compute credits separated from the PRO grant); ChatGPT Business conditional single-seat guidance; X team seat tiers; MiniMax annual prices; Z.ai 5-hour credits; OpenCode Teams minimum. Activation requires explicit hash-bound approval of 2026-11-06.1.",
   "observations": [],
   "proposed_version": "2026-12-02.1",
-  "revision_id": "rev-20261202T055248Z-59e54a16dbd7",
+  "revision_id": "rev-20261202T082417Z-59e54a16dbd7",
   "sources": [],
   "status": "staged"
 }
