@@ -138,17 +138,24 @@ Export the per-case environment first (see the isolation contract), with
    ```
    plus `plugin.yaml` declares the candidate and `.install-metadata.json`
    names `spend-sense` pinned at `$REF` with the expected source URL.
-3. Reconcile the Desktop half by invoking Hermes' own reconciler
-   directly — the same `reconcile_desktop_halves_report` function the
-   backend's `POST /api/desktop-plugins/reconcile` route calls (that
-   route is Webapp-gated and answers 404 on plain `serve`, so the
-   procedure calls the function instead). No helper file is needed; the
-   snippet below discovers the isolated home's committed interpreter
-   from its own `facts.json` and fails loudly if discovery is ambiguous.
-   It compares the published digest against `$EXPECTED_DESKTOP_SHA`,
-   which each stage sets to the digest of the release it just installed:
+3. Set the expected digest for this fresh install, then reconcile the
+   Desktop half by invoking Hermes' own reconciler directly — the same
+   `reconcile_desktop_halves_report` function the backend's
+   `POST /api/desktop-plugins/reconcile` route calls (that route is
+   Webapp-gated and answers 404 on plain `serve`, so the procedure
+   calls the function instead):
    ```bash
    EXPECTED_DESKTOP_SHA=$APPROVED_DESKTOP_SHA
+   ```
+   No helper file is needed; the snippet below discovers the isolated
+   home's committed interpreter from its own `facts.json` and fails
+   loudly if discovery is ambiguous. It takes the expected digest from
+   the caller's `$EXPECTED_DESKTOP_SHA` — never assigning it — and
+   fails closed unless that digest and the isolated environment are
+   valid:
+   ```bash
+   test -n "${HERMES_HOME:-}" -a -d "$HERMES_HOME/plugins"
+   echo "$EXPECTED_DESKTOP_SHA" | grep -qE '^[0-9a-f]{64}$'
    HERMES_SRC=$(hermes --version | sed -n 's/^Install directory: //p')
    test -n "$HERMES_SRC" -a -f "$HERMES_SRC/hermes_cli/desktop_plugin_halves.py"
    VENV_PY=$(python3 -c "
@@ -222,8 +229,7 @@ data; the isolated home starts with no credentials.
 
 ## Stage 3 — Upgrade from the previous release
 
-Use a second isolated home installed at `$PREV` (Stage 1 with `$REF :=
-$PREV` and `$EXPECTED_DESKTOP_SHA := $PREV_DESKTOP_SHA`), seeded per
+Use a second isolated home installed at `$PREV` (Stage 1 with `$REF` set to `$PREV` and `$EXPECTED_DESKTOP_SHA` set to `$PREV_DESKTOP_SHA`), seeded per
 Stage 2, then moved to `$REF`:
 
 1. `hermes plugins check-updates` (read-only). Note: a pinned plugin
@@ -239,7 +245,7 @@ Stage 2, then moved to `$REF`:
    ```
 4. Before restarting anything, re-hash every JSON store: the installer
    must leave them byte-identical.
-5. Set `$EXPECTED_DESKTOP_SHA := $APPROVED_DESKTOP_SHA`, restart the
+5. Set `EXPECTED_DESKTOP_SHA=$APPROVED_DESKTOP_SHA`, restart the
    isolated backend, reconcile via the Stage 1 snippet, and confirm the
    published digest now equals the candidate's approved digest.
 6. Re-read `/health` plus every Stage 2 payload. Expect: new version/revision/contract/digest, identical
@@ -250,8 +256,11 @@ Stage 2, then moved to `$REF`:
 
 ## Stage 4 — Same-version reinstall
 
-Re-run the Stage 3 move with the already-installed `$REF`
-(`$EXPECTED_DESKTOP_SHA` stays the candidate digest):
+Re-run the Stage 3 move with the already-installed `$REF`:
+
+```bash
+EXPECTED_DESKTOP_SHA=$APPROVED_DESKTOP_SHA
+```
 
 1. All JSON stores stay byte-identical.
 2. With the backend running, reconcile via the Stage 1 snippet: it
@@ -297,9 +306,11 @@ timestamp: a published copy whose marker `sourceMtimeMs` is not older than
 the package's is kept without comparing bytes. Prove the mechanism and the
 detection in isolation:
 
-1. Record the published digest and marker `sourceMtimeMs`, then stop the
-   isolated backend: the probe edits the installed tree, so no backend
-   may be running while its bytes are unapproved.
+1. Set `EXPECTED_DESKTOP_SHA=$APPROVED_DESKTOP_SHA` (the stale copy
+   under test is the candidate's own published bytes), record the
+   published digest and marker `sourceMtimeMs`, then stop the isolated
+   backend: the probe edits the installed tree, so no backend may be
+   running while its bytes are unapproved.
 2. Change the source `$HERMES_HOME/plugins/spend-sense/desktop/plugin.js`
    bytes and pin its mtime backwards (`touch -t`), simulating a
    timestamp-preserving restore or checkout.
@@ -316,9 +327,7 @@ detection in isolation:
 
 Upstream `NousResearch/hermes-agent#154773` (open at last check) would make
 both reconcilers compare bytes; until it ships, stale copies remain
-possible and every release must re-verify this stage. (`$EXPECTED_DESKTOP_SHA`
-stays the candidate digest throughout: the stale copy under test is the
-candidate's own published bytes.)
+possible and every release must re-verify this stage.
 
 ## Stage 7 — Failed and interrupted installation
 
@@ -354,13 +363,13 @@ Desktop half, and only the `spend-sense` entry of `.install-metadata.json`.
    ```
    then set `spend-sense.revision` to `$PREV` in
    `$HERMES_HOME/plugins/.install-metadata.json` (that entry only).
-2. Set `$EXPECTED_DESKTOP_SHA := $PREV_DESKTOP_SHA`, restart the
+2. Set `EXPECTED_DESKTOP_SHA=$PREV_DESKTOP_SHA`, restart the
    backend, reconcile via the Stage 1 snippet, and confirm the previous
    digest republishes.
 3. `/health` must report the old version, revision, contract and digest,
    and every Stage 2 payload must read back identically — the older build
    reads the newer build's data.
-4. Set `$EXPECTED_DESKTOP_SHA := $APPROVED_DESKTOP_SHA` and re-upgrade
+4. Set `EXPECTED_DESKTOP_SHA=$APPROVED_DESKTOP_SHA` and re-upgrade
    with the native Stage 3 move, restart, reconcile via the Stage 1
    snippet, and re-verify the full preservation comparison.
 
