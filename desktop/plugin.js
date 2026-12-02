@@ -30,7 +30,6 @@ import {
   useQuery,
   useValue
 } from '@hermes/plugin-sdk'
-import * as desktopSdk from '@hermes/plugin-sdk'
 import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
@@ -2561,7 +2560,7 @@ async function writeClipboard(text) {
 
   try {
     // Hermes 0.22.x exposes ctx.os but does not export this helper.
-    const writeClipboardText = Reflect.get(desktopSdk, 'writeClipboardText')
+    const { writeClipboardText } = await import('@hermes/plugin-sdk')
     if (typeof writeClipboardText === 'function') {
       await writeClipboardText(text)
       return true
