@@ -19,8 +19,8 @@ CATALOGUE = ROOT / "catalogue"
 
 class RegisterCoverageTests(unittest.TestCase):
     def setUp(self):
-        self.register = json.loads((CATALOGUE / "sources.json").read_text())
-        self.plans = json.loads((CATALOGUE / "plans.json").read_text())["plans"]
+        self.register = json.loads((CATALOGUE / "sources.json").read_text(encoding="utf-8"))
+        self.plans = json.loads((CATALOGUE / "plans.json").read_text(encoding="utf-8"))["plans"]
         self.rows = {row["id"]: row for row in self.register["sources"]}
         self.aliases = {row["id"]: row["alias_of"] for row in self.register["sources"]
                         if row.get("alias_of")}
@@ -67,7 +67,7 @@ class RegisterCoverageTests(unittest.TestCase):
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        plans_doc = json.loads((CATALOGUE / "plans.json").read_text())
+        plans_doc = json.loads((CATALOGUE / "plans.json").read_text(encoding="utf-8"))
         built = module.build(plans_doc)
         self.assertEqual(built, self.register,
                          "regeneration must reproduce sources.json without editing plans.json")
