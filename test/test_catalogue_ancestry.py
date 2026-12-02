@@ -218,15 +218,39 @@ class SubscriptionNewsEligibility(AncestryCase):
         self.assertEqual(R.publishable_changes(revision), [])
         self.assertEqual(revision["diff"]["counts"].get("material", 0), 0)
 
-    def test_only_material_changes_are_publishable_alongside_a_refresh(self):
+    def test_only_accepted_material_changes_are_publishable_alongside_a_refresh(self):
         revision = self.stage([price_correction("opencode-go.go", 12.0),
                                verification_refresh("opencode-go.go", "2026-12-02")])
         actions = {change["action"] for change in revision["diff"]["changes"]}
         self.assertIn("verification_refreshed", actions)
-        publishable = R.publishable_changes(revision)
+        approved = self.approve(revision, {"price_changed:opencode-go.go": "accept"})
+        publishable = R.publishable_changes(approved)
         self.assertEqual([change["key"] for change in publishable],
                          ["price_changed:opencode-go.go"])
         self.assertTrue(all(change["materiality"] == "material" for change in publishable))
+
+    def test_a_rejected_material_change_is_not_publishable(self):
+        revision = self.stage([price_correction("opencode-go.go", 12.0)])
+        rejected = self.approve(revision, {"price_changed:opencode-go.go": "reject"})
+        self.assertEqual(R.publishable_changes(rejected), [])
+
+    def test_an_accepted_retirement_survives_a_price_correction(self):
+        seed_approved_ancestry(self.dir)
+        revision = self.stage([
+            price_correction("opencode-go.go", 12.0),
+            {"plan_id": "opencode-go.go", "field": "verification_status", "value": "retired",
+             "checked_at": "2026-12-02",
+             "why": "the vendor withdrew the plan; the price is recorded for history",
+             "evidence": {"source_id": "opencode-go-plan"}},
+        ])
+        keys = [change["key"] for change in revision["diff"]["changes"]]
+        self.assertIn("verification_changed:opencode-go.go", keys)
+        self.approve(revision, {change["key"]: "accept" for change in revision["diff"]["changes"]})
+        R.activate(self.dir, revision["revision_id"], by="fixture-owner")
+        final = M.load_plan_catalogue(self.dir / "plans.json")
+        plan = next(p for p in final["plans"] if p["id"] == "opencode-go.go")
+        self.assertEqual(plan["verification"]["status"], "retired")
+        self.assertEqual(plan["price"]["amount"], 12.0)
 
 
 if __name__ == "__main__":

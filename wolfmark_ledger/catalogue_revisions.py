@@ -245,6 +245,9 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
     families = {str(o.get("family")): o for o in observations}
     accepted = {k for k, v in (decisions or {}).items() if str(v).lower() == "accept"}
     price_checks: dict[str, dict[str, Any]] = {}
+    # An explicit, accepted verification status (above all a retirement) is a
+    # lifecycle decision. Price corroboration must not overwrite it.
+    explicit_verification: dict[str, dict[str, Any]] = {}
     changes_by_plan: dict[str, list[dict[str, Any]]] = {}
     for item in report.get("changes") or []:
         changes_by_plan.setdefault(str(item.get("plan_id")), []).append(item)
@@ -319,6 +322,7 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
             elif field == "verification":
                 row["verification"] = {**(row.get("verification") or {}),
                                        **(change.get("after") or {})}
+                explicit_verification[pid] = dict(change.get("after") or {})
             elif field == "verification_note":
                 row["verification"] = {**row.get("verification", {}), "notes": change.get("after")}
             elif field in ("access", "model_restrictions"):
@@ -356,6 +360,10 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
     for pid, change in price_checks.items():
         row = plans.get(pid)
         if row is None:
+            continue
+        if pid in explicit_verification:
+            # The accepted lifecycle state (for example a retirement) stands;
+            # the price itself was already applied above.
             continue
         observation = families.get(str(change.get("family")))
         observed_row = next((item for item in (observation or {}).get("plans") or []
@@ -1178,12 +1186,16 @@ def publishable_revision(catalogue_dir: Path | str) -> dict[str, Any]:
 def publishable_changes(revision: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Changes a subscription-news bridge may publish.
 
-    Only ``material`` changes are eligible. A verification-only re-read is
-    classified ``verification_refreshed`` with ``cosmetic`` materiality, so it
-    is excluded here by construction and can never become a subscription event.
+    A change must be ``material`` *and* explicitly accepted. Rejected material
+    changes preserve the old catalogue value, so publishing them would announce
+    something that was not applied. A verification-only re-read is
+    ``verification_refreshed`` with ``cosmetic`` materiality and is excluded by
+    construction, so it can never become a subscription event.
     """
+    decisions = revision.get("decisions") or {}
     return [dict(change) for change in (revision.get("diff") or {}).get("changes") or []
-            if change.get("materiality") == "material"]
+            if change.get("materiality") == "material"
+            and str(decisions.get(change.get("key"), "")).lower() == "accept"]
 
 def rollback(catalogue_dir: Path | str, version: str, *, by: str, dry_run: bool = False,
              reason: str = "") -> dict[str, Any]:
