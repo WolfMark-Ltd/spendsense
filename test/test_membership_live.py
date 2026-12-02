@@ -876,6 +876,78 @@ class BackgroundRefreshTests(LiveTestCase):
             time.sleep(0.01)
         self.assertFalse(live.refresh_pending(self.data))
 
+    def test_failed_background_fetch_is_throttled_per_cache_without_a_check_timestamp(self):
+        self.enable()
+        other_data = self.data / "other-profile"
+        news_mod.save_settings(True, news_mod.settings_path(other_data))
+        clock = [1000.0]
+        calls = []
+
+        def failed_fetch(*_args, **_kwargs):
+            calls.append(True)
+            raise OSError("offline")
+
+        def wait_for_idle(data_dir):
+            deadline = time.monotonic() + 2
+            while live.refresh_pending(data_dir) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertFalse(live.refresh_pending(data_dir))
+
+        with mock.patch.object(live, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(live, "fetch_central", side_effect=failed_fetch):
+            self.assertTrue(live.queue_due_refresh(data_dir=self.data))
+            wait_for_idle(self.data)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(live.refresh_is_due(
+                data_dir=self.data, settings={"live_updates": True}, now=NOW))
+            self.assertFalse(live.queue_due_refresh(data_dir=self.data))
+            self.assertEqual(len(calls), 1)
+
+            self.assertTrue(live.queue_due_refresh(data_dir=other_data))
+            wait_for_idle(other_data)
+            self.assertEqual(len(calls), 2)
+
+            clock[0] += live.FEED_RETRY_SECONDS - 1
+            self.assertFalse(live.queue_due_refresh(data_dir=self.data))
+            clock[0] += 1
+            self.assertTrue(live.queue_due_refresh(data_dir=self.data))
+            wait_for_idle(self.data)
+            self.assertEqual(len(calls), 3)
+
+    def test_failed_background_cache_write_is_throttled(self):
+        self.enable()
+        clock = [2000.0]
+        opened = Event()
+        opener_calls = []
+
+        def open_feed(*_args, **_kwargs):
+            opener_calls.append(True)
+            opened.set()
+            return self.fake_response(feed_doc([plan("live-plan")]))
+
+        def wait_for_idle():
+            deadline = time.monotonic() + 2
+            while live.refresh_pending(self.data) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertFalse(live.refresh_pending(self.data))
+
+        with mock.patch.object(live, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(live, "urlopen", side_effect=open_feed), \
+                mock.patch.object(live, "_atomic_write_json", side_effect=OSError("disk full")):
+            self.assertTrue(live.queue_due_refresh(data_dir=self.data))
+            self.assertTrue(opened.wait(timeout=2))
+            wait_for_idle()
+            self.assertFalse(live.cache_path(self.data).exists())
+            self.assertTrue(live.refresh_is_due(
+                data_dir=self.data, settings={"live_updates": True}, now=NOW))
+            self.assertFalse(live.queue_due_refresh(data_dir=self.data))
+            self.assertEqual(len(opener_calls), 1)
+
+            clock[0] += live.FEED_RETRY_SECONDS
+            self.assertTrue(live.queue_due_refresh(data_dir=self.data))
+            wait_for_idle()
+            self.assertEqual(len(opener_calls), 2)
+
     def test_caching_a_feed_never_rewrites_membership_selection_or_override(self):
         membership_path = self.data / "memberships.json"
         account = {

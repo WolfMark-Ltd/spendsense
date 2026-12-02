@@ -805,6 +805,8 @@ def reconcile(catalogue_dir: Path | str, revision_id: str, *, base_version: str,
     normalized = []
     seen = set()
     for change in changes:
+        if not isinstance(change, Mapping):
+            raise ValueError("reconciliation change entries must be mappings")
         item = dict(change)
         raw_key = item.get("key")
         if not isinstance(raw_key, str) or not raw_key.strip():

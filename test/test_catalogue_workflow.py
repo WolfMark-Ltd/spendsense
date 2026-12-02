@@ -553,6 +553,8 @@ class ProvenanceReconciliation(CatalogueCase):
         change["key"] = 123
         with self.assertRaisesRegex(ValueError, "non-empty strings"):
             self.reconcile([change])
+        with self.assertRaisesRegex(ValueError, "change entries must be mappings"):
+            self.reconcile([1])
 
     def test_complete_flag_without_named_reviewer_is_not_publishable(self):
         self.reconcile()
@@ -575,6 +577,22 @@ class ProvenanceReconciliation(CatalogueCase):
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn("PASS — reconciliation publication checks passed", result.stdout)
         self.assertNotIn("revision can be activated", result.stdout)
+
+    def test_reconciliation_validation_rejects_active_file_digest_drift(self):
+        self.reconcile()
+        R.approve(self.catalogue_dir, "rev-test-provenance",
+                  {self.CHANGE_KEY: "accept"}, by="fixture-owner")
+        active_path = self.catalogue_dir / "plans.json"
+        active = json.loads(active_path.read_text(encoding="utf-8"))
+        active["generated_at"] = "2026-12-02T00:00:00Z"
+        active_path.write_text(json.dumps(active, sort_keys=True), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "catalogue-maintain.py"),
+             "--catalogue-dir", str(self.catalogue_dir), "validate", "rev-test-provenance"],
+            capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 1, msg=result.stderr)
+        self.assertIn("FAIL", result.stdout)
+        self.assertIn("active catalogue", result.stdout)
 
 
 if __name__ == "__main__":

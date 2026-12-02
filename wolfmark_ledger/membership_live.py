@@ -19,6 +19,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock, Thread
+from time import monotonic
 from typing import Any, Mapping, Optional
 from urllib.request import Request, urlopen
 
@@ -42,6 +43,7 @@ CACHE_NAME = "plans-feed-cache.json"
 
 _BACKGROUND_LOCK = Lock()
 _BACKGROUND_REFRESHES: set[str] = set()
+_BACKGROUND_LAST_ATTEMPT: dict[str, float] = {}
 
 
 def cache_path(data_dir: Optional[Path | str] = None) -> Path:
@@ -191,6 +193,10 @@ def queue_due_refresh(*, data_dir: Optional[Path | str] = None) -> bool:
     with _BACKGROUND_LOCK:
         if key in _BACKGROUND_REFRESHES:
             return True
+        last_attempt = _BACKGROUND_LAST_ATTEMPT.get(key)
+        if (last_attempt is not None
+                and monotonic() - last_attempt < FEED_RETRY_SECONDS):
+            return False
         _BACKGROUND_REFRESHES.add(key)
     try:
         thread = Thread(target=_background_refresh, args=(key, data_dir),
@@ -205,6 +211,8 @@ def queue_due_refresh(*, data_dir: Optional[Path | str] = None) -> bool:
 
 
 def _background_refresh(key: str, data_dir: Optional[Path | str]) -> None:
+    with _BACKGROUND_LOCK:
+        _BACKGROUND_LAST_ATTEMPT[key] = monotonic()
     try:
         fetch_central(data_dir=data_dir)
     except Exception:  # noqa: BLE001 - preserve the local catalogue on every failure

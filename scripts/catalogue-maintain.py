@@ -208,6 +208,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "validate":
         revision = revisions.load_revision(cdir, args.revision_id)
         problems = revisions.validate(revision, active)
+        if not problems and revision.get("status") == "reconciled":
+            try:
+                publication = revisions.publishable_revision(cdir)
+                if publication.get("revision_id") != args.revision_id:
+                    raise ValueError("active catalogue does not match this reconciliation record")
+            except (OSError, ValueError, KeyError) as exc:
+                problems.append(f"reconciliation publication check failed: {exc}")
         if not problems:
             message = ("PASS — reconciliation publication checks passed"
                        if revision.get("status") == "reconciled"
