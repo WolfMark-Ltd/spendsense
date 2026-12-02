@@ -59,7 +59,22 @@ CORRECTION_FIELDS = {
     "price": "material",
     "access": "material",
     "model_restrictions": "material",
+    # An authored correction can also record the three plan properties the
+    # parser diff cannot produce: a lifecycle status (retirement), per-seat
+    # pricing, and a published allowance window. Each is validated by the
+    # catalogue loader like any other value.
+    "verification_status": "material",
+    "seat_pricing": "material",
+    "windows": "material",
 }
+
+#: Correction field -> diff action. Default is ``<field>_changed``.
+CORRECTION_ACTIONS = {
+    "verification_status": "verification_changed",
+}
+
+#: Actions in ``build_candidate`` that copy the authored value straight in.
+AUTHORED_FIELD_ACTIONS = ("verification", "seat_pricing", "windows")
 
 
 def now_iso() -> str:
@@ -245,6 +260,27 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
         if action == "plan_removed":
             plans.pop(pid, None)
         elif action == "plan_added":
+            authored = (change.get("after") or {}).get("plan")
+            if isinstance(authored, Mapping):
+                # An authored row carries its own price, seats and allowances;
+                # the loader below is the authority on whether it is valid.
+                row = json.loads(json.dumps(dict(authored)))
+                row.setdefault("provider_family", change["family"])
+                row.setdefault("kind", "subscription")
+                row.setdefault("billing_cycle", {"anchor_day": None,
+                                                 "period": (row.get("price") or {}).get("period") or "month"})
+                row.setdefault("entitlements", {"models": {}, "reset_policy": {}, "windows": [], "verification": {}})
+                row.setdefault("verification", {"status": "unverified", "checked_at": None,
+                                                "source_id": evidence_source,
+                                                "notes": "Added by a reviewed correction."})
+                row.setdefault("access", {"cli": None, "provider_api": None})
+                row.setdefault("effective_from", None)
+                row.setdefault("effective_to", None)
+                row.setdefault("model_restrictions", [])
+                row.setdefault("notes", "")
+                row.setdefault("route_slugs", [change["family"]])
+                plans[pid] = row
+                continue
             observed = next((r for r in families.get(change["family"], {}).get("plans") or []
                              if r.get("id") == pid), None)
             if observed:
@@ -284,6 +320,12 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
                 row["verification"] = {**row.get("verification", {}), "notes": change.get("after")}
             elif field in ("access", "model_restrictions"):
                 row[field] = change.get("after")
+            elif field == "seat_pricing":
+                row["seat_pricing"] = change.get("after")
+            elif field == "windows":
+                entitlements = dict(row.get("entitlements") or {})
+                entitlements["windows"] = change.get("after") or []
+                row["entitlements"] = entitlements
         elif pid in plans:
             row = plans[pid]
             if action == "price_changed":
@@ -424,6 +466,37 @@ def correction_report(catalogue: Mapping[str, Any], corrections: list[dict[str, 
     plans = {p["id"]: p for p in catalogue.get("plans") or []}
     changes = []
     for correction in corrections:
+        why = str(correction.get("why") or "").strip()
+        evidence = dict(correction.get("evidence") or {})
+        added = correction.get("add_plan")
+        if added is not None:
+            # A plan the vendor sells but no adapter observes: an authored row.
+            # It is material, not merely "review", because an author — not a
+            # parser — is asserting a price.
+            if not isinstance(added, Mapping):
+                raise ValueError("add_plan must be a plan object")
+            plan_id = str(added.get("id") or "").strip()
+            if not plan_id:
+                raise ValueError("add_plan needs a plan id")
+            if plan_id in plans:
+                raise ValueError(f"add_plan targets existing plan {plan_id!r}")
+            for required in ("provider_family", "name", "price"):
+                if not added.get(required):
+                    raise ValueError(f"{plan_id}: add_plan needs {required}")
+            if not why:
+                raise ValueError(f"{plan_id}: an added plan needs a reason")
+            if not evidence.get("source_id"):
+                raise ValueError(f"{plan_id}: an added plan needs source evidence")
+            authored_change = _change(
+                plan_id, str(added.get("provider_family")), "plan_added",
+                after={"plan": dict(added)},
+                evidence=evidence,
+                summary=(f"New plan {added.get('name')} at "
+                         f"{_price_text(added.get('price'))} — {why}"),
+                materiality="material")
+            authored_change["authored"] = True
+            changes.append(authored_change)
+            continue
         plan_id = str(correction.get("plan_id") or "")
         field = str(correction.get("field") or "")
         if field not in CORRECTION_FIELDS:
@@ -431,19 +504,27 @@ def correction_report(catalogue: Mapping[str, Any], corrections: list[dict[str, 
         plan = plans.get(plan_id)
         if plan is None:
             raise ValueError(f"correction targets unknown plan {plan_id!r}")
-        if not str(correction.get("why") or "").strip():
+        if not why:
             raise ValueError(f"{plan_id}.{field}: a correction needs a reason")
         before = _field_value(plan, field)
-        after = correction.get("value")
+        value = correction.get("value")
+        # ``verification_status`` is the one field whose stored shape is a dict:
+        # the loader keeps status, checked_at, source_id and notes together.
+        if field == "verification_status":
+            after = {"status": value,
+                     "checked_at": correction.get("checked_at",
+                                                  (plan.get("verification") or {}).get("checked_at"))}
+        else:
+            after = value
         if before == after:
             continue
-        evidence = dict(correction.get("evidence") or {})
         if not evidence.get("source_id"):
             evidence["source_id"] = (plan.get("verification") or {}).get("source_id")
+        action = CORRECTION_ACTIONS.get(field, f"{field}_changed")
         authored_change = _change(
-            plan_id, str(plan.get("provider_family")), f"{field}_changed",
+            plan_id, str(plan.get("provider_family")), action,
             before=before, after=after, evidence=evidence,
-            summary=f"{plan.get('name') or plan_id}: {field} {before!r} → {after!r} — {correction['why']}",
+            summary=f"{plan.get('name') or plan_id}: {field} {before!r} → {after!r} — {why}",
             materiality=CORRECTION_FIELDS[field])
         authored_change["authored"] = True
         changes.append(authored_change)
@@ -469,6 +550,17 @@ def _field_value(plan: Mapping[str, Any], field: str) -> Any:
         return (plan.get("verification") or {}).get("notes") or ""
     if field == "price":
         return {k: (plan.get("price") or {}).get(k) for k in ("amount", "currency", "period")}
+    if field == "verification_status":
+        verification = plan.get("verification") or {}
+        return {"status": verification.get("status"),
+                "checked_at": verification.get("checked_at")}
+    if field == "seat_pricing":
+        return plan.get("seat_pricing")
+    if field == "windows":
+        # The loader derives ``scope_explicit`` from ``scope``; compare and store
+        # the authored shape rather than the derived one.
+        return [{k: v for k, v in window.items() if k != "scope_explicit"}
+                for window in (plan.get("entitlements") or {}).get("windows") or []]
     return plan.get(field)
 
 
