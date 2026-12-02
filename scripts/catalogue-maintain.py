@@ -99,6 +99,10 @@ def main(argv: list[str] | None = None) -> int:
     stage_p.add_argument("--version", help="proposed version (default: next counter)")
     stage_p.add_argument("--requires", action="append", default=[], metavar="REVISION_ID",
                          help="a revision that must be activated before this one (repeatable or comma-separated)")
+    stage_p.add_argument("--require-decision", action="append", default=[], metavar="REVISION_ID:KEY",
+                         help="a decision the required revision must have accepted")
+    stage_p.add_argument("--require-state", action="append", default=[], metavar="PLAN_ID:FIELD=VALUE",
+                         help="a plan field the active catalogue must hold, e.g. plan.verification.status=retired")
     sub.add_parser("status", help="active version, revisions and archives")
 
     review_p = sub.add_parser("review", help="print a revision's diff")
@@ -180,9 +184,25 @@ def main(argv: list[str] | None = None) -> int:
             print("No usable observation and no corrections: nothing to stage.", file=sys.stderr)
             return 2
         required = [part.strip() for entry in args.requires for part in entry.split(",") if part.strip()]
+        preconditions = []
+        for entry in args.require_decision:
+            revision_ref, sep, key = entry.partition(":")
+            if not sep or not revision_ref.strip() or not key.strip():
+                print(f"--require-decision expects REVISION_ID:KEY, got {entry!r}", file=sys.stderr)
+                return 2
+            preconditions.append({"kind": "decision", "revision_id": revision_ref.strip(),
+                                  "key": key.strip()})
+        for entry in args.require_state:
+            plan_id, sep, rest = entry.partition(":")
+            field, sep2, value = rest.partition("=")
+            if not sep or not sep2 or not plan_id.strip() or not field.strip():
+                print(f"--require-state expects PLAN_ID:FIELD=VALUE, got {entry!r}", file=sys.stderr)
+                return 2
+            preconditions.append({"kind": "plan_field", "plan_id": plan_id.strip(),
+                                  "field": field.strip(), "value": value})
         revision = revisions.stage(cdir, active, observations, snapshots, note=args.note,
                                    version=args.version, corrections=corrections,
-                                   requires=required)
+                                   requires=required, preconditions=preconditions)
         if args.json:
             print(json.dumps(revisions.review(revision), indent=2, default=str))
         else:
@@ -205,6 +225,12 @@ def main(argv: list[str] | None = None) -> int:
               f"{payload['base_version']} → {payload['proposed_version']}")
         if payload.get("requires"):
             print("requires: " + ", ".join(payload["requires"]) + " (activated first)")
+        for requirement in payload.get("preconditions") or []:
+            if requirement["kind"] == "decision":
+                print(f"  needs {requirement['revision_id']} to accept {requirement['key']}")
+            else:
+                print(f"  needs {requirement['plan_id']}.{requirement['field']}"
+                      f" = {requirement['value']!r}")
         print(f"{len(payload['changes'])} change(s): " +
               ", ".join(f"{k}={v}" for k, v in (payload.get('counts') or {}).items()))
         for change in payload["changes"]:

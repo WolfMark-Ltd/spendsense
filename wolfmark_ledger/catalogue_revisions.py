@@ -647,10 +647,47 @@ def _normalise_requires(catalogue_dir: Path | str, requires: Optional[Iterable[s
     return cleaned
 
 
+def _normalise_preconditions(requires: Iterable[str],
+                             preconditions: Optional[Iterable[Mapping[str, Any]]],
+                             *, revision_id: str) -> list[dict[str, Any]]:
+    """Validate preconditions on a dependency's decisions and resulting state.
+
+    Activating the predecessor is not enough: it may have accepted other changes
+    while rejecting the one a dependent revision actually needs. A precondition
+    names either an accepted decision on a required revision or a plan field the
+    active catalogue must hold after that revision lands.
+    """
+    required_ids = list(requires)
+    cleaned: list[dict[str, Any]] = []
+    for entry in preconditions or []:
+        if not isinstance(entry, Mapping):
+            raise ValueError("a precondition must be an object")
+        kind = str(entry.get("kind") or "")
+        if kind == "decision":
+            required = str(entry.get("revision_id") or "").strip()
+            key = str(entry.get("key") or "").strip()
+            if required not in required_ids:
+                raise ValueError(f"precondition decision names {required or 'no revision'} outside requires")
+            if not key:
+                raise ValueError("precondition decision needs a decision key")
+            cleaned.append({"kind": "decision", "revision_id": required, "key": key})
+        elif kind == "plan_field":
+            plan_id = str(entry.get("plan_id") or "").strip()
+            field = str(entry.get("field") or "").strip()
+            if not plan_id or not field or "value" not in entry:
+                raise ValueError("precondition plan_field needs plan_id, field and value")
+            cleaned.append({"kind": "plan_field", "plan_id": plan_id, "field": field,
+                            "value": entry.get("value")})
+        else:
+            raise ValueError(f"unknown precondition kind {kind!r}")
+    return cleaned
+
+
 def stage(catalogue_dir: Path | str, catalogue: Mapping[str, Any], observations: list[dict[str, Any]],
           snapshots: list[dict[str, Any]], *, note: str = "", version: Optional[str] = None,
           corrections: Optional[list[dict[str, Any]]] = None,
-          requires: Optional[Iterable[str]] = None) -> dict[str, Any]:
+          requires: Optional[Iterable[str]] = None,
+          preconditions: Optional[Iterable[Mapping[str, Any]]] = None) -> dict[str, Any]:
     """Write a staged revision. Never touches the active catalogue."""
     corrections = list(corrections or [])
     if corrections:
@@ -671,6 +708,8 @@ def stage(catalogue_dir: Path | str, catalogue: Mapping[str, Any], observations:
     next_version = version or next_catalogue_version(base_version, catalogue_dir)
     revision_id = f"rev-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{_sha(json.dumps(report['changes'], sort_keys=True, default=str))}"
     required = _normalise_requires(catalogue_dir, requires, revision_id=revision_id)
+    required_preconditions = _normalise_preconditions(
+        required, preconditions, revision_id=revision_id)
     revision = {
         "revision_id": revision_id,
         "created_at": now_iso(),
@@ -692,6 +731,8 @@ def stage(catalogue_dir: Path | str, catalogue: Mapping[str, Any], observations:
         # A revision that only makes sense on top of another one (the prepaid
         # wallet after the retirement) names it, and activation enforces it.
         revision["requires"] = required
+    if required_preconditions:
+        revision["preconditions"] = required_preconditions
     _write_json(revisions_dir(catalogue_dir) / f"{revision_id}.json", revision)
     return revision
 
@@ -801,6 +842,13 @@ def validate(revision: Mapping[str, Any], catalogue: Mapping[str, Any],
                                     revision_id=str(revision.get("revision_id") or ""))
             except (ValueError, OSError) as exc:
                 problems.append(f"dependency: {exc}")
+    if revision.get("preconditions"):
+        try:
+            _normalise_preconditions(revision.get("requires") or [],
+                                     revision.get("preconditions"),
+                                     revision_id=str(revision.get("revision_id") or ""))
+        except (ValueError, TypeError) as exc:
+            problems.append(f"precondition: {exc}")
     try:
         candidate = build_candidate(catalogue, revision.get("observations") or [], report,
                                     decisions, version=str(revision.get("proposed_version")))
@@ -853,6 +901,7 @@ def review(revision: Mapping[str, Any]) -> dict[str, Any]:
         "changes": changes,
         "sources": revision.get("sources") or [],
         "requires": revision.get("requires") or [],
+        "preconditions": revision.get("preconditions") or [],
         "decisions": revision.get("decisions") or {},
         "approvals": revision.get("approvals") or [],
         "requires_owner": bool(report.get("blocking")) or revision.get("status") == "reconciled",
@@ -943,6 +992,12 @@ def activation_problems(revision: Mapping[str, Any], catalogue: Mapping[str, Any
     this, so the command cannot report PASS for something activation refuses.
     """
     problems = validate(revision, catalogue, decisions, catalogue_dir=catalogue_dir)
+    base = str(revision.get("base_version") or "")
+    active_version = str(catalogue.get("catalogue_version") or "")
+    if active_version != base:
+        problems.append(
+            f"revision base {base or 'unknown'} does not match the active catalogue "
+            f"{active_version or 'unknown'}; re-stage against the current version")
     status = str(revision.get("status") or "")
     if status != "approved":
         problems.append(f"revision is {status or 'unknown'}, not approved")
@@ -957,7 +1012,7 @@ def activation_problems(revision: Mapping[str, Any], catalogue: Mapping[str, Any
             f"{evidence['catalogue_version'] or 'unknown'} SHA-256 "
             f"{evidence['catalogue_sha256'][:12]}… needs exactly one hash-bound approved record")
     digest = evidence["catalogue_sha256"]
-    base = str(revision.get("base_version") or "")
+    dependencies: dict[str, Mapping[str, Any]] = {}
     for entry in revision.get("requires") or []:
         try:
             required_id = _normalise_requires(catalogue_dir, [entry],
@@ -970,6 +1025,7 @@ def activation_problems(revision: Mapping[str, Any], catalogue: Mapping[str, Any
         except KeyError:
             problems.append(f"required revision {required_id} is missing")
             continue
+        dependencies[required_id] = dependency
         dep_status = str(dependency.get("status") or "")
         if dep_status != "activated":
             problems.append(f"required revision {required_id} is {dep_status!r}; activate it first")
@@ -984,6 +1040,29 @@ def activation_problems(revision: Mapping[str, Any], catalogue: Mapping[str, Any
                 f"required revision {required_id} did not produce the active catalogue bytes")
         if not _has_named_approval(dependency):
             problems.append(f"required revision {required_id} has no complete named approval")
+    for requirement in revision.get("preconditions") or []:
+        kind = str(requirement.get("kind") or "")
+        if kind == "decision":
+            required_id = str(requirement.get("revision_id") or "")
+            key = str(requirement.get("key") or "")
+            dependency = dependencies.get(required_id)
+            if dependency is None:
+                continue
+            if (dependency.get("decisions") or {}).get(key) != "accept":
+                problems.append(
+                    f"required decision {key} on {required_id} was not accepted")
+        elif kind == "plan_field":
+            plan_id = str(requirement.get("plan_id") or "")
+            field = str(requirement.get("field") or "")
+            expected = requirement.get("value")
+            plan = next((item for item in catalogue.get("plans") or []
+                         if item.get("id") == plan_id), None)
+            actual: Any = plan
+            for part in field.split("."):
+                actual = (actual or {}).get(part) if isinstance(actual, Mapping) else None
+            if actual != expected:
+                problems.append(
+                    f"required plan state {plan_id}.{field} is {actual!r}, not {expected!r}")
     return problems
 
 
@@ -1006,12 +1085,6 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
     with _locked(target):
         raw_bytes, raw = _read_raw(target)
         active = mem.load_plan_catalogue(raw)
-        base = str(revision.get("base_version") or "")
-        current = str(raw.get("catalogue_version") or "")
-        if current != base:
-            raise ValueError(
-                f"revision base {base or 'unknown'} does not match the active catalogue "
-                f"{current or 'unknown'}; re-stage against the current version")
         problems = activation_problems(revision, active, catalogue_dir, raw_bytes=raw_bytes)
         if problems:
             raise ValueError("revision cannot be activated: " + "; ".join(problems[:6]))

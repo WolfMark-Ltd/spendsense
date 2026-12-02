@@ -85,9 +85,9 @@ class AncestryCase(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def stage(self, corrections, requires=None):
+    def stage(self, corrections, requires=None, preconditions=None):
         return R.stage(self.dir, self.active, [], [], corrections=corrections,
-                       requires=requires)
+                       requires=requires, preconditions=preconditions)
 
     def approve(self, revision, decisions=None):
         return R.approve(self.dir, revision["revision_id"], decisions or {},
@@ -183,6 +183,64 @@ class AncestryApproval(AncestryCase):
             R.activate(self.dir, revision["revision_id"], by="fixture-owner")
 
 
+class WalletRetirementPreconditions(AncestryCase):
+    """The wallet needs the accepted retirement, not merely an active ancestor."""
+
+    def retirement(self):
+        return {"plan_id": "commandcode.provider", "field": "verification_status",
+                "value": "retired", "checked_at": "2026-12-01",
+                "why": "the plan is no longer published",
+                "evidence": {"source_id": "commandcode-pricing"}}
+
+    def dependent(self, predecessor, preconditions):
+        return self.stage([name_correction("anthropic.claude-max-5x", "Claude Max 5x (renamed)")],
+                          requires=[predecessor], preconditions=preconditions)
+
+    def test_rejecting_the_retirement_blocks_the_dependent_revision(self):
+        seed_approved_ancestry(self.dir)
+        predecessor = self.stage([self.retirement(),
+                                  name_correction("opencode-go.go", "Go (renamed)")])
+        retirement_key = "verification_changed:commandcode.provider"
+        self.approve(predecessor, {retirement_key: "reject",
+                                   "name_changed:opencode-go.go": "accept"})
+        R.activate(self.dir, predecessor["revision_id"], by="fixture-owner")
+        self.active = M.load_plan_catalogue(self.dir / "plans.json")
+        dependent = self.dependent(predecessor["revision_id"], [
+            {"kind": "decision", "revision_id": predecessor["revision_id"], "key": retirement_key},
+            {"kind": "plan_field", "plan_id": "commandcode.provider",
+             "field": "verification.status", "value": "retired"},
+        ])
+        self.approve(dependent)
+        problems = R.activation_problems(dependent, self.active, self.dir)
+        self.assertTrue(any("was not accepted" in problem for problem in problems), problems)
+        self.assertTrue(any("verification.status is 'verified', not 'retired'" in problem
+                            for problem in problems), problems)
+        with self.assertRaisesRegex(ValueError, "was not accepted"):
+            R.activate(self.dir, dependent["revision_id"], by="fixture-owner")
+
+    def test_accepting_the_retirement_satisfies_the_preconditions(self):
+        seed_approved_ancestry(self.dir)
+        predecessor = self.stage([self.retirement()])
+        retirement_key = "verification_changed:commandcode.provider"
+        self.approve(predecessor, {retirement_key: "accept"})
+        R.activate(self.dir, predecessor["revision_id"], by="fixture-owner")
+        self.active = M.load_plan_catalogue(self.dir / "plans.json")
+        dependent = self.dependent(predecessor["revision_id"], [
+            {"kind": "decision", "revision_id": predecessor["revision_id"], "key": retirement_key},
+            {"kind": "plan_field", "plan_id": "commandcode.provider",
+             "field": "verification.status", "value": "retired"},
+        ])
+        self.approve(dependent)
+        result = R.activate(self.dir, dependent["revision_id"], by="fixture-owner")
+        self.assertTrue(result["activated"])
+
+    def test_a_decision_precondition_must_name_a_required_revision(self):
+        with self.assertRaisesRegex(ValueError, "outside requires"):
+            self.stage([name_correction("opencode-go.go", "Go (renamed)")],
+                       preconditions=[{"kind": "decision", "revision_id": "rev-elsewhere",
+                                       "key": "verification_changed:commandcode.provider"}])
+
+
 class RevisionDependencies(AncestryCase):
     def test_a_dependent_revision_cannot_activate_before_its_requirement(self):
         seed_approved_ancestry(self.dir)
@@ -241,6 +299,21 @@ class RevisionDependencies(AncestryCase):
             R.activate(self.dir, dependent["revision_id"], by="fixture-owner")
         shared = [problem for problem in problems if problem in str(caught.exception)]
         self.assertTrue(shared, (problems, str(caught.exception)))
+
+    def test_a_stale_approved_revision_fails_the_shared_prerequisites(self):
+        seed_approved_ancestry(self.dir)
+        stale = self.stage([name_correction("opencode-go.go", "Go (renamed)")])
+        self.approve(stale)
+        # A different approved revision takes the active catalogue forward.
+        mover = self.stage([name_correction("anthropic.claude-max-5x", "Claude Max 5x (renamed)")])
+        self.approve(mover)
+        R.activate(self.dir, mover["revision_id"], by="fixture-owner")
+        self.active = M.load_plan_catalogue(self.dir / "plans.json")
+        problems = R.activation_problems(stale, self.active, self.dir)
+        self.assertTrue(any("does not match the active catalogue" in problem for problem in problems),
+                        problems)
+        with self.assertRaisesRegex(ValueError, "does not match the active catalogue"):
+            R.activate(self.dir, stale["revision_id"], by="fixture-owner")
 
     def test_a_dependency_on_an_unknown_revision_is_refused_at_staging(self):
         with self.assertRaisesRegex(ValueError, "does not exist"):

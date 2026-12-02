@@ -41,9 +41,12 @@ complete approval of the *later* revision does not approve its base: the base mu
 carry its own explicit, hash-bound approval first (for example, approving the
 reconciled `2026-11-06.1` record on its own evidence).
 
-`activation_problems()` is the single prerequisite list. The CLI `validate` and
+`activation_problems()` is the single prerequisite list: content validation, the
+active/base-version match, approved status, a complete named approval, approved
+hash-bound ancestry, and every dependency rule below. The CLI `validate` and
 `activate()` both call it, so `validate` cannot report PASS while activation would
-refuse.
+refuse — including for a stale revision that is still approved but was staged
+against an older catalogue.
 
 ## Dependencies
 
@@ -56,6 +59,18 @@ version leaves the record's version equal but its bytes different, and the
 dependency must fail. A dependent revision is therefore re-staged against the
 version its predecessor produced. Blank, missing, self-referential or misspelled
 requirements are errors at staging time, never silently unenforced notes.
+
+A dependency can also state `preconditions` about what must be true after the
+predecessor lands:
+
+- `{"kind": "decision", "revision_id": …, "key": …}` — that decision on the
+  required revision must be `accept`. Activating the predecessor proves it ran,
+  not that it accepted the change the dependent revision needs.
+- `{"kind": "plan_field", "plan_id": …, "field": …, "value": …}` — the active
+  catalogue must hold that value after activation. The CommandCode wallet uses
+  both: the retirement decision must be accepted *and*
+  `commandcode.provider`'s verification status must be `retired`. A predecessor
+  that activated while rejecting the retirement passes neither.
 
 ## Publication eligibility
 
