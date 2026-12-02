@@ -12777,7 +12777,7 @@ function ProjectsPage() {
   ].filter(Boolean) }) })
 }
 function projectReport(data, days, t, allProjects = data.projects || []) {
-  const labels = projectLabels(allProjects, t)
+  const labels = projectLabels([...allProjects, ...(data.projects || [])], t)
   const projectsById = new Map((data.projects || []).map(row => [row.id, row]))
   const names = new Map((data.projects || []).map(row => [row.id, projectName(row,t)]))
   const columns = [t('projectTitle'), t('projectCalls'), t('projectTokens'), t('projectApi'), t('projectSpend'), t('projectCoverage')]
@@ -12800,25 +12800,38 @@ function projectReport(data, days, t, allProjects = data.projects || []) {
 function ProjectReportsPage({ onBack }) {
   const t = usePluginI18n(ID), identity = useValue($membershipIdentity)
   useValue($retainedStore)
-  const [days, setDays] = useState(30), [selected, setSelected] = useState([]), [generated, setGenerated] = useState(null), [feedback, setFeedback] = useState(null)
+  const [days, setDays] = useState(30), [selection, setSelection] = useState({ identity, ids: [] }), [generated, setGenerated] = useState(null), [feedback, setFeedback] = useState(null)
+  const selected = selection.identity === identity ? selection.ids : []
   const optionsQuery = useQuery(projectsQuery(identity, days))
   const query = useQuery(projectsQuery(identity, days, selected, false))
   const options = membershipDataVisible(optionsQuery.data?.identity, identity) ? optionsQuery.data.projects || [] : []
   const language = uiLocale(t)
-  const report = generated && generated.identity === identity && generated.language === language && generated.days === days && generated.selection === [...selected].sort().join(',') ? generated.report : null
+  const selectionKey = [...selected].sort().join(',')
+  const scope = useRef({ identity, language, days, selectionKey, generation: 0 })
+  if (scope.current.identity !== identity || scope.current.language !== language
+      || scope.current.days !== days || scope.current.selectionKey !== selectionKey) {
+    scope.current = { identity, language, days, selectionKey, generation: scope.current.generation + 1 }
+  }
+  const report = generated && generated.identity === identity && generated.language === language && generated.days === days && generated.selection === selectionKey ? generated.report : null
   const generate = async () => {
+    const generation = ++scope.current.generation
     setGenerated(null); setFeedback(null)
-    const result = await query.refetch()
-    if (!result.error && !result.isError && result.data && membershipIdentityCurrent(identity)) setGenerated({ identity, language, days, selection:[...selected].sort().join(','), report:projectReport(result.data, days, t, options) })
-    else setFeedback({kind:'error', message:t('projectError')})
+    try {
+      const result = await query.refetch()
+      if (scope.current.generation !== generation || !membershipIdentityCurrent(identity)) return
+      if (!result.error && !result.isError && result.data) setGenerated({ identity, language, days, selection:selectionKey, report:projectReport(result.data, days, t, options) })
+      else setFeedback({kind:'error', message:t('projectError')})
+    } catch {
+      if (scope.current.generation === generation && membershipIdentityCurrent(identity)) setFeedback({kind:'error', message:t('projectError')})
+    }
   }
   return jsx(ProductShell, { pageStyles:[REPORTS_CSS, PROJECTS_CSS], children: jsxs('main', { className:'wm-shell wm-reports wm-project-grid', children:[
     jsxs('div', { className:'wm-reports-bar', children:[jsx('h2',{children:t('projectReport')}), jsx(ProductButton,{type:'button',className:'wm-button',onClick:onBack,children:t('projectDigest')}),
-      jsx(AnalyticsSegments,{label:t('projectPeriod'),value:String(days),options:[['7','7d'],['30','30d'],['90','90d'],['365','365d']],onChange:v=>{setDays(Number(v));setGenerated(null)}}),
+      jsx(AnalyticsSegments,{label:t('projectPeriod'),value:String(days),options:[['7','7d'],['30','30d'],['90','90d'],['365','365d']],onChange:v=>{scope.current.generation++;setDays(Number(v));setGenerated(null)}}),
       jsx(AsyncButton,{type:'button',className:'wm-button wm-accent',status:query.isFetching?'pending':'idle',onClick:generate,children:t('rpGenerate')}),
       jsx(ProductButton,{type:'button',className:'wm-button',disabled:!report,onClick:()=>digestCopy(report,t,setFeedback),children:t('rpCopy')}),
       jsx(ProductButton,{type:'button',className:'wm-button',disabled:!report,onClick:()=>digestDownload(report,t,setFeedback),children:t('rpSave')})] }),
-    jsx(ProjectPicker,{rows:options,selected,onChange:v=>{setSelected(v);setGenerated(null)},t}),
+    jsx(ProjectPicker,{rows:options,selected,onChange:v=>{scope.current.generation++;setSelection({identity,ids:v});setGenerated(null)},t}),
     feedback ? jsx('p',{role:feedback.kind==='error'?'alert':'status',children:feedback.message}) : null,
     report ? jsx(DigestPreview,{report}) : null
   ].filter(Boolean) }) })

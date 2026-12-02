@@ -12,17 +12,18 @@ const sample = {ok:true, totals, projects:[{...totals,id:'a'.repeat(64),kind:'re
   project_months:[{...totals,id:'a'.repeat(64),month:'2026-12'}], by_model:[], trend:{granularity:'day',buckets:[]}, window:{timezone:'UTC'}}
 let projectFailure = false
 let projectData = sample
+let projectResponder = null
 const fallback = usageTransport({requiredContract:T.REQUIRED_BACKEND_CONTRACT})
-plugin.register({rest:async path=>{if(String(path).startsWith('/projects?')) { if(projectFailure) throw new Error('offline'); return projectData } return fallback(path)}, storage:{get:(_k,f)=>f,set(){},delete(){}}, register(){},registerMany(){},onDispose(){},onEvent:()=>()=>{},setTimeout:fn=>{const id=setTimeout(fn,0);return()=>clearTimeout(id)},setInterval:()=>()=>{},addEventListener:()=>()=>{},os:{},i18n:{register(){},t:k=>k}})
+plugin.register({rest:async path=>{if(String(path).startsWith('/projects?')) { if(projectFailure) throw new Error('offline'); return projectResponder ? projectResponder(String(path)) : projectData } return fallback(path)}, storage:{get:(_k,f)=>f,set(){},delete(){}}, register(){},registerMany(){},onDispose(){},onEvent:()=>()=>{},setTimeout:fn=>{const id=setTimeout(fn,0);return()=>clearTimeout(id)},setInterval:()=>()=>{},addEventListener:()=>()=>{},os:{},i18n:{register(){},t:k=>k}})
 let root
 async function boot(locale='en', component=T.ProjectsPage, payload=sample) {
-  projectFailure = false; projectData = payload; queryClient.clear(); $testConnectionId.set('gateway-a'); $testProfile.set('default')
+  projectFailure = false; projectResponder = null; projectData = payload; queryClient.clear(); $testConnectionId.set('gateway-a'); $testProfile.set('default')
   i18nBackend.t = translatorFor(T.I18N, locale); T.$projectSelection.set([]); T.$projectDays.set(30)
   const container=document.createElement('div');document.body.appendChild(container);root=ReactDOMClient.createRoot(container)
   await React.act(async()=>root.render(React.createElement(QueryClientProvider,{client:queryClient},React.createElement(component))))
   await flush(5);return container
 }
-test.afterEach(async()=>{if(root){await React.act(async()=>root.unmount());root=null}queryClient.clear()})
+test.afterEach(async()=>{if(root){await React.act(async()=>root.unmount());root=null}queryClient.clear();projectResponder=null})
 after(()=>{dom.window.close();h.close()})
 test('Projects occupies the requested navigation position',()=>{
   assert.deepEqual(T.LEDGER_TABS.map(row=>row[0]).slice(1,5),['usage','costs','projects','memberships'])
@@ -194,4 +195,54 @@ test('duplicate suffixes cannot collide with a real project name',async()=>{
   const names=[...el.querySelectorAll('.wm-project-option label')].map(label=>label.textContent)
   assert.deepEqual(names,['foo · 2','foo · 3','foo · 1'])
   assert.equal(new Set(names).size,3)
+})
+
+
+test('project report labels include projects added after the picker loaded',()=>{
+  const a={...totals,id:'a'.repeat(64),kind:'repository',path:'/synthetic/a/foo'}
+  const b={...totals,id:'b'.repeat(64),kind:'repository',path:'/synthetic/b/foo'}
+  const c={...totals,id:'c'.repeat(64),kind:'repository',path:'/synthetic/c/foo · 1'}
+  const data={...sample,projects:[a,b,c],project_months:[{...totals,id:c.id,month:'2026-12'}]}
+  const report=T.projectReport(data,30,translatorFor(T.I18N,'en'),[a,b])
+  assert.deepEqual(report.sections[0].row_meta.map(row=>row.label),['foo · 2','foo · 3','foo · 1'])
+  assert.equal(report.sections[1].row_meta[0].label,'foo · 1')
+})
+
+test('project report clears selection when switching profiles',async()=>{
+  const paths=[]
+  const el=await boot('en',T.ProjectReportsPage)
+  projectResponder=path=>{paths.push(path);return sample}
+  await React.act(async()=>el.querySelector('input[type=checkbox]').click());await flush(3)
+  await React.act(async()=>$testProfile.set('other'));await flush(5)
+  assert.equal(el.querySelector('input[type=checkbox]').checked,false)
+  await React.act(async()=>[...el.querySelectorAll('button')].find(n=>n.textContent==='Generate report').click());await flush(5)
+  assert.equal(new URL(paths.at(-1),'http://localhost').searchParams.has('selected'),false)
+  assert.match(el.textContent,/Monthly expenditure/)
+})
+
+test('project report ignores superseded generation successes and failures',async()=>{
+  for (const lateFailure of [false,true]) {
+    const a={...totals,id:'a'.repeat(64),kind:'repository',path:'/synthetic/a'}
+    const b={...totals,id:'b'.repeat(64),kind:'repository',path:'/synthetic/b'}
+    const el=await boot('en',T.ProjectReportsPage,{...sample,projects:[a,b]})
+    const pending=[]
+    projectResponder=path=>new Promise((resolve,reject)=>pending.push({path,resolve,reject}))
+    const boxes=el.querySelectorAll('input[type=checkbox]')
+    const generate=()=>[...el.querySelectorAll('button')].find(n=>n.textContent==='Generate report').click()
+    await React.act(async()=>boxes[0].click());await flush(2)
+    await React.act(async()=>generate());await flush(2)
+    await React.act(async()=>{boxes[0].click();boxes[1].click()});await flush(2)
+    await React.act(async()=>generate());await flush(2)
+    assert.equal(pending.length,2)
+    await React.act(async()=>pending[1].resolve({...sample,projects:[b]}));await flush(4)
+    assert.match(el.textContent,/Monthly expenditure/)
+    await React.act(async()=>{
+      if (lateFailure) pending[0].reject(new Error('late error'))
+      else pending[0].resolve({...sample,projects:[a]})
+    });await flush(4)
+    assert.match(el.textContent,/Monthly expenditure/)
+    assert.doesNotMatch(el.textContent,/Projects could not be loaded/)
+    assert.equal([...el.querySelectorAll('button')].find(n=>n.textContent==='Copy Markdown').disabled,false)
+    await React.act(async()=>root.unmount());root=null;el.remove()
+  }
 })
