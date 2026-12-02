@@ -36,9 +36,9 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 const ID = 'spend-sense'
 const PLUGIN_VERSION = '0.6.54'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
-const DESKTOP_CONTRACT = 4
+const DESKTOP_CONTRACT = 5
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
-const REQUIRED_BACKEND_CONTRACT = 4
+const REQUIRED_BACKEND_CONTRACT = 5
 const LEDGER_KEY = 'ledger.v2'
 /** Pre-1.0 ledger. Migrated on first load and left untouched as a backup. */
 const LEGACY_LEDGER_KEY = 'ledger.v1'
@@ -1901,7 +1901,7 @@ function backendHealthQuery(identity) {
       const verdict = noteVerifiedStore(dataIdentity, result.store_id)
       if (verdict === 'changed') {
         dropReadsForStoreChange(dataIdentity)
-        settleRetainedStore(identity)
+        settleRetainedStore(dataIdentity)
       }
       return result
     },
@@ -4939,6 +4939,7 @@ function AnalyticsFilters({data,state,dispatch}) {
 function AnalyticsBaseline({days,scope}) {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const {data,error}=useQuery(historicalBaselineQuery(days, scope, identity))
   const visible = !data ? null
     : (data.identity == null || data.identity === '')
@@ -6172,6 +6173,7 @@ function budgetPayload(draft) {
 function BudgetPanel({ manage = false, forecasts = false }) {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const live = useLive()
   const query = useQuery(budgetQuery(identity))
   const rawDraft = useValue($budgetDraft)
@@ -6294,6 +6296,7 @@ const BUDGET_CSS = '.wm-budget-heading{display:flex;align-items:center;gap:8px;f
 function AdvancedBillingRules() {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const profilesQuery = useQuery(billingQuery(identity))
   const rawDraft = useValue($billingDraft)
   const notice = useValue($billingNotice)
@@ -6900,6 +6903,7 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
 function CostsPage() {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const summary = useQuery(billingSummaryQuery(identity))
   const accounts = useQuery(membershipQuery(false, identity))
   const pricing = useQuery(pricingStatusQuery(identity))
@@ -7445,6 +7449,7 @@ function EconomicsSection({ data, fxError, fxReady, identity, fxRates, fxRev, on
 /** Subscription economics wired to the backend. */
 function EconomicsPanel({ identity, unknownFees = null }) {
   const t = usePluginI18n(ID)
+  useValue($retainedStore)
   const economics = useQuery(economicsQuery(identity))
   const fx = useQuery(fxQuery(identity))
   const current = membershipDataVisible(economics.data?.identity, identity)
@@ -7798,6 +7803,7 @@ function OverviewIcon({ name }) {
 function OverviewPage() {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const analytics = useQuery(overviewAnalyticsQuery(identity))
   const accounts = useQuery(membershipQuery(false, identity))
   // The economics fetch itself waits for any in-flight overview analytics
@@ -8124,6 +8130,7 @@ function jumpToSettingsSection(id) {
 function SettingsPage() {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const ledgerDiagnostics = useValue($ledgerLoadDiagnostics)
   const status = useQuery(pricingStatusQuery(identity))
   const planCatalogue = useQuery(membershipPlansQuery(identity))
@@ -8975,6 +8982,7 @@ function reconciliationText(t, r) {
 
 function LegacyAllHermesPage({ range }) {
   const t = usePluginI18n(ID)
+  useValue($retainedStore)
   const view = useValue($view)
   const group = useValue($group)
   const basis = useValue($basis)
@@ -9260,25 +9268,24 @@ const $membershipSnapshot = atom(null)
 // Bumped when a reconnect starts waiting on /health and when that check settles,
 // so a pane that is not subscribed to the health query renders the new verdict.
 const $retainedStore = atom(0)
-let storeGate = 'open'
-let verifiedActivation = ''
+/** data identity → 'pending' while this visit is waiting on its own /health. */
+const storeHoldByData = new Map()
 
 function retainedFromEarlierActivation(viewIdentity = membershipIdentityNow()) {
-  return storeGate === 'held' && verifiedActivation !== String(viewIdentity)
+  return storeHoldByData.get(membershipDataIdentity(viewIdentity)) === 'pending'
 }
 
-function holdRetainedStore() {
-  if (storeGate === 'held' && verifiedActivation === '') return
-  storeGate = 'held'
-  verifiedActivation = ''
+function holdRetainedStore(dataIdentity, liveActivation) {
+  if (!dataIdentity) return
+  storeHoldByData.set(dataIdentity, 'pending')
+  quarantineRetainedPayloads(dataIdentity, liveActivation)
   $retainedStore.set($retainedStore.get() + 1)
 }
 
-function settleRetainedStore(activation) {
-  const next = String(activation || '')
-  if (storeGate === 'open' && verifiedActivation === next) return
-  storeGate = 'open'
-  verifiedActivation = next
+function settleRetainedStore(dataIdentity) {
+  if (!dataIdentity || storeHoldByData.get(dataIdentity) !== 'pending') return
+  storeHoldByData.set(dataIdentity, 'open')
+  releaseQuarantinedPayloads(dataIdentity)
   $retainedStore.set($retainedStore.get() + 1)
 }
 
@@ -9303,14 +9310,18 @@ let observedDataIdentity = ''
 /**
  * A new activation of the same connection and profile keeps the cached read
  * and refreshes it in the background, but the cache stays hidden until this
- * activation's health check confirms the same store. A real connection or
- * profile change uses a different data identity, so this refresh does not
- * cross it.
+ * activation's health check confirms the same store. Coming back to a
+ * connection or profile that already has a completed read does the same for
+ * that identity only: another identity's health check cannot open it.
  */
 function syncMembershipActivation() {
   const epoch = gatewayActivationEpoch()
   let dataIdentity = ''
-  try { dataIdentity = membershipDataIdentityNow() } catch { dataIdentity = '' }
+  let liveActivation = ''
+  try {
+    liveActivation = membershipIdentityNow()
+    dataIdentity = membershipDataIdentity(liveActivation)
+  } catch { dataIdentity = '' }
   // The first observation has nothing to compare with. A later activation of
   // that same connection and profile is the reconnect. The cached read stays
   // in place and is not shown again until the store is verified.
@@ -9321,7 +9332,8 @@ function syncMembershipActivation() {
   // An epoch change is a reconnect even when this is the first time the
   // listener runs: the module already recorded the epoch it loaded with.
   const reconnect = epochChanged && sameData
-  if (reconnect) holdRetainedStore()
+  const returning = dataChanged && hasCompletedRetained(dataIdentity)
+  if (reconnect || returning) holdRetainedStore(dataIdentity, liveActivation)
   observedActivation = epoch
   observedDataIdentity = dataIdentity
   $membershipActivation.set(epoch)
@@ -9329,10 +9341,16 @@ function syncMembershipActivation() {
   // Coming back to a connection and profile reuses an unfinished read for
   // that same key. If that read was started by an earlier activation, drop
   // it and let the screen fetch again. A read for a different connection or
-  // profile is left to finish into its own key.
+  // profile is left to finish into its own key. A completed read stays cached
+  // and is checked again by this identity's own health request.
   if (dataChanged) {
     const arrived = dataIdentity
-    const replaceStale = () => { try { refetchStaleUnsettled(arrived) } catch { /* identity already moved */ } }
+    const replaceStale = () => {
+      try { refetchStaleUnsettled(arrived) } catch { /* identity already moved */ }
+      if (returning) {
+        try { recheckStore(arrived) } catch { /* a missing client must not block the page */ }
+      }
+    }
     if (typeof setTimeout === 'function') setTimeout(replaceStale, 0)
     else replaceStale()
   }
@@ -9365,6 +9383,146 @@ function queryServesData(query, dataIdentity) {
   if (!Array.isArray(query?.queryKey) || query.queryKey[0] !== ID || !dataIdentity) return false
   if (query.queryKey.includes(dataIdentity)) return true
   return query.queryKey[1] === 'analytics' && analyticsScopeMatchesData(query.queryKey[2], dataIdentity)
+}
+
+function payloadIsLive(data, liveActivation) {
+  if (!data || typeof data !== 'object' || !liveActivation) return false
+  if (data.readActivation && String(data.readActivation) === String(liveActivation)) return true
+  return String(data.identity || '') === String(liveActivation)
+}
+
+/** An activation suffix that still names this connection and profile, and is not the visit on screen. */
+function retiredIdentity(dataIdentity, liveActivation) {
+  const live = String(liveActivation || '')
+  const prefix = `${dataIdentity}#`
+  const suffix = live.startsWith(prefix) ? live.slice(prefix.length) : ''
+  return `${dataIdentity}#${suffix === '0' ? '1' : '0'}`
+}
+
+function retainedQueries(dataIdentity) {
+  if (!dataIdentity || !queryClient?.getQueryCache) return []
+  try {
+    return queryClient.getQueryCache().findAll?.({
+      predicate: query => queryServesData(query, dataIdentity) && query.queryKey[1] !== 'health'
+    }) || []
+  } catch { return [] }
+}
+
+function hasCompletedRetained(dataIdentity) {
+  return retainedQueries(dataIdentity).some(query => query.state?.data !== undefined)
+}
+
+function hasRetainedFromEarlierVisit(dataIdentity, liveActivation) {
+  return retainedQueries(dataIdentity).some(query =>
+    query.state?.data !== undefined && !payloadIsLive(query.state.data, liveActivation))
+}
+
+/** Query key → identity fields this visit rewrote, restored when the check settles. */
+const quarantineOrigin = new Map()
+let snapshotQuarantine = null
+
+/**
+ * A completed read from the previous visit of this identity must not compare
+ * equal to the activation now on screen. The cache key is unchanged, so the
+ * body can be shown again once this visit's health check agrees. The original
+ * identity is put back when that check settles.
+ */
+function quarantineRetainedPayloads(dataIdentity, liveActivation) {
+  const retired = retiredIdentity(dataIdentity, liveActivation)
+  for (const query of retainedQueries(dataIdentity)) {
+    const data = query.state?.data
+    if (!payloadIsLive(data, liveActivation)) continue
+    const next = { ...data }
+    let changed = false
+    if (String(next.identity || '') === String(liveActivation)) {
+      next.identity = retired
+      changed = true
+    }
+    if (String(next.readActivation || '') === String(liveActivation)) {
+      next.readActivation = retired
+      changed = true
+    }
+    if (changed && queryClient?.setQueryData) {
+      quarantineOrigin.set(JSON.stringify(query.queryKey), {
+        identity: data.identity,
+        readActivation: data.readActivation,
+        retiredIdentity: next.identity,
+        retiredReadActivation: next.readActivation,
+      })
+      queryClient.setQueryData(query.queryKey, next)
+    }
+  }
+  const held = $membershipSnapshot.get()
+  if (held && payloadIsLive(held, liveActivation)
+      && membershipDataIdentity(held.readActivation || held.identity) === dataIdentity) {
+    snapshotQuarantine = { dataIdentity, retired, readActivation: held.readActivation }
+    $membershipSnapshot.set({ ...held, readActivation: retired })
+  }
+}
+
+function releaseQuarantinedPayloads(dataIdentity) {
+  if (queryClient?.setQueryData) {
+    for (const query of retainedQueries(dataIdentity)) {
+      const key = JSON.stringify(query.queryKey)
+      const origin = quarantineOrigin.get(key)
+      if (!origin) continue
+      quarantineOrigin.delete(key)
+      const data = query.state?.data
+      if (!data || typeof data !== 'object') continue
+      const stillHeld = String(data.identity || '') === String(origin.retiredIdentity)
+        || String(data.readActivation || '') === String(origin.retiredReadActivation)
+      if (!stillHeld) continue
+      const next = { ...data, identity: origin.identity }
+      if (origin.readActivation === undefined) delete next.readActivation
+      else next.readActivation = origin.readActivation
+      queryClient.setQueryData(query.queryKey, next)
+    }
+  }
+  if (snapshotQuarantine?.dataIdentity === dataIdentity) {
+    const held = $membershipSnapshot.get()
+    const origin = snapshotQuarantine
+    snapshotQuarantine = null
+    if (held && String(held.readActivation || '') === String(origin.retired)) {
+      $membershipSnapshot.set({ ...held, readActivation: origin.readActivation })
+    }
+  }
+}
+
+function forgetQuarantine(dataIdentity) {
+  for (const key of quarantineOrigin.keys()) {
+    let queryKey
+    try { queryKey = JSON.parse(key) } catch { continue }
+    if (queryServesData({ queryKey }, dataIdentity)) quarantineOrigin.delete(key)
+  }
+  if (snapshotQuarantine?.dataIdentity === dataIdentity) snapshotQuarantine = null
+}
+
+function dropRetainedNotCurrent(dataIdentity, liveActivation) {
+  forgetQuarantine(dataIdentity)
+  if (!queryClient?.removeQueries) return
+  try {
+    queryClient.removeQueries({
+      predicate: query => queryServesData(query, dataIdentity)
+        && query.queryKey[1] !== 'health'
+        && query.state?.data !== undefined
+        && !payloadIsLive(query.state.data, liveActivation)
+    })
+  } catch { /* a missing client must not block the health result */ }
+  const held = $membershipSnapshot.get()
+  if (held && !payloadIsLive(held, liveActivation)
+      && membershipDataIdentity(held.readActivation || held.identity) === dataIdentity) {
+    $membershipSnapshot.set(null)
+  }
+}
+
+function recheckStore(dataIdentity) {
+  if (!dataIdentity || !queryClient?.invalidateQueries) return
+  queryClient.invalidateQueries({
+    predicate: query => Array.isArray(query.queryKey)
+      && query.queryKey[0] === ID
+      && query.queryKey[1] === 'health'
+      && query.queryKey[2] === dataIdentity
+  })?.catch?.(() => {})
 }
 
 function cancelUnsettledReads(dataIdentity) {
@@ -9478,16 +9636,27 @@ const verifiedStoreByData = new Map()
 function noteVerifiedStore(dataIdentity, storeId) {
   if (!dataIdentity || typeof storeId !== 'string' || !storeId) return 'missing'
   const previous = verifiedStoreByData.get(dataIdentity)
-  verifiedStoreByData.set(dataIdentity, storeId)
-  if (previous && previous !== storeId) {
-    verifiedActivation = ''
-    return 'changed'
+  let liveActivation = ''
+  try { liveActivation = membershipIdentityNow() } catch { liveActivation = '' }
+  // The first id recorded for this identity describes the reads that follow
+  // it. It does not prove a cache that was accepted while the store was unknown.
+  if (!previous) {
+    verifiedStoreByData.set(dataIdentity, storeId)
+    if (storeHoldByData.get(dataIdentity) === 'pending'
+        && hasRetainedFromEarlierVisit(dataIdentity, liveActivation)) {
+      dropRetainedNotCurrent(dataIdentity, liveActivation)
+    }
+    settleRetainedStore(dataIdentity)
+    return 'same'
   }
-  settleRetainedStore(membershipIdentityNow())
+  verifiedStoreByData.set(dataIdentity, storeId)
+  if (previous !== storeId) return 'changed'
+  settleRetainedStore(dataIdentity)
   return 'same'
 }
 
 function dropReadsForStoreChange(dataIdentity) {
+  forgetQuarantine(dataIdentity)
   const matches = query => queryServesData(query, dataIdentity) && query.queryKey[1] !== 'health'
   try {
     // Reset clears the other store's payload and refetches what is on screen.
@@ -11546,6 +11715,7 @@ function MembershipsPage() {
   const rawNotice = useValue($membershipNotice)
   const rawBusy = useValue($membershipBusy)
   const snapshot = useValue($membershipSnapshot)
+  const retainedStore = useValue($retainedStore)
   const target = useValue($membershipTarget)
   // Every hook runs on every render: no conditional useValue here.
   const catalogue = plans.data || {}
@@ -11602,7 +11772,9 @@ function MembershipsPage() {
       identity: dataId, readActivation: identity, accounts: accounts.data.accounts, at: accounts.data.at,
       store: accounts.data.store, notes: accounts.data.notes
     })
-  }, [accounts.data, identity])
+    // retainedStore: opening the store gate does not change the cached body,
+    // and this copy is what the pane renders.
+  }, [accounts.data, identity, retainedStore])
 
   // Sorted copy: membershipAccounts returns the live cached array, so sort
   // must not run on it directly. Cards, jump navigation, attention and the
@@ -12366,6 +12538,7 @@ function ReportsPeriodSwitch({ days, onChange, t }) {
 }
 
 function ReportsPage() {
+  useValue($retainedStore)
   const t = usePluginI18n(ID)
   const [actionFeedback, setActionFeedback] = useState(null)
   const identity = useValue($membershipIdentity)
@@ -15593,6 +15766,7 @@ function NewsModelGroup({ group, impacts, t, matchedOffers = null, connectionKey
 function NewsPage() {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const scope = useValue($newsScope)
   const category = useValue($newsCategory)
   const search = useValue($newsSearch)

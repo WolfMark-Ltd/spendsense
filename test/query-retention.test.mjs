@@ -57,6 +57,7 @@ const account = (id, extra = {}) => ({
 })
 
 let econUsage = 12.34
+let billedUsd = 48.5
 let hold = null
 const holds = new Map()
 const STORE_A = 'a'.repeat(64)
@@ -66,7 +67,7 @@ function respond(path) {
   if (path === '/budgets/status') return { ok: true, budgets: [], statuses: [] }
   if (path === '/analytics?days=30') return { ok: true, totals: { calls: 50 }, billing: {} }
   if (path === '/billing/summary') return { ok: true,
-    billing: { metered_calls: 120, metered_usd: 48.5, legacy_membership_arrangements_ignored: 0 },
+    billing: { metered_calls: 120, metered_usd: billedUsd, legacy_membership_arrangements_ignored: 0 },
     totals: { calls: 120, tokens: 999001, economics: { covered_calls: 100, excluded_calls: 0, coverage: 1, savings_basis: 'exact' } },
     window: { days: 30 }, scope: { window_days: 30 } }
   if (path.startsWith('/membership/accounts')) {
@@ -101,6 +102,7 @@ const boot = async (tab = 'costs', { fail = [], pending = null } = {}) => {
   hold = pending
   for (const path of fail) failing.add(path)
   econUsage = 12.34
+  billedUsd = 48.5
   container = document.createElement('div')
   document.body.appendChild(container)
   root = ReactDOMClient.createRoot(container)
@@ -374,6 +376,143 @@ test('a changed store id drops the cached read', async () => {
     assert.ok(calls.some(call => call === '/billing/summary'), 'the new store refetches billing')
     assert.equal(queryClient.getQueryState(usageKey)?.data, undefined, 'the new store drops the usage report')
   } finally {
+    respond = original
+  }
+})
+
+test('returning to a visited profile reverifies its cache and ignores the other profile', async () => {
+  setLocale('en')
+  await boot('costs')
+  assert.ok(text().includes('48.50'), 'profile A loaded')
+  const usageKey = ['spend-sense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
+  queryClient.setQueryData(usageKey, { ok: true, totals: { calls: 4 } })
+  const original = respond
+  let releaseHealth
+  let releaseBilling
+  try {
+    billedUsd = 1.25
+    respond = path => path === '/health'
+      ? { ok: true, contract: 4, version: 'test', db_present: true, store_id: STORE_B }
+      : original(path)
+    await React.act(async () => { $testProfile.set('other-profile') })
+    await flush()
+    assert.ok(text().includes('1.25'), 'profile B loaded from its own health check')
+    assert.ok(!text().includes('48.50'), 'profile B does not show profile A')
+
+    billedUsd = 48.5
+    respond = path => path === '/health'
+      ? { ok: true, contract: 4, version: 'test', db_present: true, store_id: STORE_A }
+      : original(path)
+    holds.set('/health', new Promise(resolve => { releaseHealth = resolve }))
+    holds.set('/billing/summary', new Promise(resolve => { releaseBilling = resolve }))
+    await React.act(async () => { $testProfile.set('default') })
+    await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    assert.ok(!text().includes('48.50'), 'cached A stays hidden while A health is delayed')
+    assert.equal(queryClient.getQueryState(usageKey)?.data?.totals?.calls, 4, 'the usage cache is retained until the store is known')
+    releaseHealth()
+    await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    assert.ok(text().includes('48.50'), 'the same store shows the cached profile without waiting for billing')
+    releaseBilling()
+    holds.clear()
+    await flush()
+
+    await React.act(async () => { $testProfile.set('other-profile') })
+    await flush()
+    failing.add('/health')
+    holds.set('/billing/summary', new Promise(resolve => { releaseBilling = resolve }))
+    await React.act(async () => { $testProfile.set('default') })
+    await flush()
+    assert.ok(!text().includes('48.50'), 'a failed health check does not reveal the cached profile')
+    failing.delete('/health')
+    respond = path => path === '/health'
+      ? { ok: true, contract: 4, version: 'test', db_present: true }
+      : original(path)
+    await React.act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'health'] })
+    })
+    await flush()
+    assert.ok(!text().includes('48.50'), 'a health payload without store_id does not reveal the cached profile')
+    respond = path => path === '/health'
+      ? { ok: true, contract: 4, version: 'test', db_present: true, store_id: STORE_B }
+      : original(path)
+    await React.act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'health'] })
+    })
+    await flush()
+    assert.ok(!text().includes('48.50'), 'a replaced store does not keep the cached profile')
+    assert.equal(queryClient.getQueryState(usageKey)?.data, undefined, 'a replaced store drops the retained usage report')
+  } finally {
+    releaseHealth?.()
+    releaseBilling?.()
+    holds.clear()
+    failing.delete('/health')
+    $testProfile.set('default')
+    respond = original
+    billedUsd = 48.5
+  }
+})
+
+test('returning to a visited connection reverifies a replaced store', async () => {
+  setLocale('en')
+  await boot('costs')
+  assert.ok(text().includes('48.50'), 'connection A loaded')
+  const usageKey = ['spend-sense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
+  queryClient.setQueryData(usageKey, { ok: true, totals: { calls: 4 } })
+  const original = respond
+  let releaseBilling
+  try {
+    respond = path => path === '/health'
+      ? { ok: true, contract: 4, version: 'test', db_present: true, store_id: STORE_B }
+      : original(path)
+    holds.set('/billing/summary', new Promise(resolve => { releaseBilling = resolve }))
+    await React.act(async () => { $testConnectionId.set('gateway-b') })
+    await flush()
+    assert.ok(!text().includes('48.50'), 'connection B does not show connection A while its own read is pending')
+    await React.act(async () => { $testConnectionId.set('gateway-a') })
+    await flush()
+    assert.ok(!text().includes('48.50'), 'a replaced store behind the same path stays hidden')
+    assert.equal(queryClient.getQueryState(usageKey)?.data, undefined, 'the replaced connection drops the retained usage report')
+  } finally {
+    releaseBilling?.()
+    holds.clear()
+    $testConnectionId.set('gateway-a')
+    respond = original
+  }
+})
+
+test('a first store id does not verify a cache whose store was unknown', async () => {
+  setLocale('en')
+  const original = respond
+  respond = path => path === '/health'
+    ? { ok: true, contract: 4, version: 'test', db_present: true }
+    : original(path)
+  $testProfile.set('storeless')
+  let releaseBilling
+  try {
+    await boot('costs')
+    assert.ok(text().includes('48.50'), 'the profile loaded without a store id')
+    const usageKey = ['spend-sense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
+    queryClient.setQueryData(usageKey, { ok: true, totals: { calls: 7 } })
+    billedUsd = 1.25
+    respond = path => path === '/health'
+      ? { ok: true, contract: 4, version: 'test', db_present: true, store_id: STORE_B }
+      : original(path)
+    await React.act(async () => { $testProfile.set('other-profile') })
+    await flush()
+    assert.ok(text().includes('1.25'), 'the other profile loaded after its own health check')
+    assert.ok(!text().includes('48.50'), 'the other profile health check does not show the unknown cache')
+    respond = path => path === '/health'
+      ? { ok: true, contract: 4, version: 'test', db_present: true, store_id: STORE_A }
+      : original(path)
+    holds.set('/billing/summary', new Promise(resolve => { releaseBilling = resolve }))
+    await React.act(async () => { $testProfile.set('storeless') })
+    await flush()
+    assert.ok(!text().includes('48.50'), 'the first store id does not reveal the unknown cache')
+    assert.equal(queryClient.getQueryState(usageKey)?.data, undefined, 'the unknown usage report is dropped')
+  } finally {
+    releaseBilling?.()
+    holds.clear()
+    $testProfile.set('default')
     respond = original
   }
 })

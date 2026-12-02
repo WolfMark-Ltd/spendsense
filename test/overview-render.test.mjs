@@ -481,7 +481,9 @@ test('a mid-fetch identity change keeps the tagged result and never shows it els
   let release = null
   const gate = new Promise(resolve => { release = resolve })
   let calls = 0
+  const sameStore = 'a'.repeat(64)
   T.setRest(async path => {
+    if (path === '/health') return { ...await base(path), store_id: sameStore }
     if (path !== '/analytics?days=30') return base(path)
     calls += 1
     const n = calls

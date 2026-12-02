@@ -62,7 +62,7 @@ VERSION = "0.6.54"
 #: bundle can act on. Bump it in the same commit as any backend change the UI
 #: relies on, and raise
 #: ``REQUIRED_BACKEND_CONTRACT`` in ``desktop/plugin.js`` to match.
-API_CONTRACT = 4
+API_CONTRACT = 5
 
 _REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -294,6 +294,8 @@ def health() -> dict[str, Any]:
     paired with a backend from the same release: the contract level, the
     revision this module was imported from, and the digest of the Desktop half
     that release shipped. All three are optional and never raise.
+    ``store_id`` is the store fingerprint contract 5 requires. Desktop uses it
+    to decide whether a retained read still belongs to this backend.
     """
     db = default_db_path()
     event_db = store.event_db_path()

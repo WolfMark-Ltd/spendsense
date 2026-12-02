@@ -675,10 +675,12 @@ test('a rejected fee save keeps what the owner typed', async () => {
 test('A → B → A: the return trip shows A again and drops B\'s late reply', async () => {
   $testConnectionId.set('gateway-a'); $testProfile.set('default')
   const pendingB = deferred()
+  const sameStore = { ok: true, version: 'test', db_present: true, store_id: 'a'.repeat(64) }
+  const accountA = call => call.path === '/health' ? sameStore
+    : call.path.startsWith('/membership/plans') ? plansOk()
+    : { ok: true, accounts: [account('a:acct', { label: 'A account' })] }
   transportCtl.reset()
-  transportCtl.respond(call => call.path.startsWith('/membership/plans')
-    ? plansOk()
-    : { ok: true, accounts: [account('a:acct', { label: 'A account' })] })
+  transportCtl.respond(accountA)
   const { container } = await boot()
   await flush(2)
   assert.match(container.textContent, /A account/)
@@ -688,10 +690,9 @@ test('A → B → A: the return trip shows A again and drops B\'s late reply', a
   $testConnectionId.set('gateway-b')
   await flush(2)
 
-  // come back to A while B is still in flight
-  transportCtl.respond(call => call.path.startsWith('/membership/plans')
-    ? plansOk()
-    : { ok: true, accounts: [account('a:acct', { label: 'A account' })] })
+  // come back to A while B is still in flight. The same store id lets the
+  // retained rows show; a different id would drop them.
+  transportCtl.respond(accountA)
   $testConnectionId.set('gateway-a')
   await flush(3)
   assert.match(container.textContent, /A account/, 'A\'s rows are shown again on return')

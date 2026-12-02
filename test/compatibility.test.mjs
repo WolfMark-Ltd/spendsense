@@ -456,6 +456,9 @@ test('a backend at or above the required contract raises no pair verdict', () =>
   }
   assert.equal(T.backendPairState('conn-1', undefined), null)
   assert.equal(T.backendPairState('conn-1', { ok: true, version: '0.6.0', build: {} })?.found, 1)
+  assert.equal(T.backendPairState('conn-1', {
+    ok: true, version: '0.6.54', build: { contract: 4 }
+  })?.found, 4)
 })
 
 test('only a health payload can judge the pair', () => {
@@ -496,6 +499,9 @@ test('the halves shipped by one revision declare a compatible contract', () => {
   assert.ok(Number.isInteger(declared) && declared > 0,
     'dashboard/plugin_api.py must declare API_CONTRACT')
   assert.ok(T.DESKTOP_CONTRACT > 0 && T.REQUIRED_BACKEND_CONTRACT > 0)
+  assert.equal(declared, 5)
+  assert.equal(T.DESKTOP_CONTRACT, 5)
+  assert.equal(T.REQUIRED_BACKEND_CONTRACT, 5)
   // The release that ships this bundle must accept its own pair. Raising the
   // requirement without the backend, or the backend without the requirement,
   // is the mistake this catches.
