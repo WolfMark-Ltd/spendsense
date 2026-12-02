@@ -232,6 +232,8 @@ test('shared metric formatters never add coverage symbols in either locale', () 
  const offenders=source.split('\n').map((line,index)=>({line,index:index+1}))
   .filter(({line})=>!/^\s*(?:\/\/|\/\*|\*)/.test(line))
   .filter(({line})=>!line.includes("const icons = { usage: '↗'"))
+  // This expression removes legacy qualifiers from backend report strings.
+  .filter(({line})=>!line.includes("value.replace(/^[≥≈]"))
   .filter(({line})=>forbidden.test(line))
  assert.deepEqual(offenders,[], 'display strings must not introduce encoded or literal qualifiers')
  for (const language of ['en', 'zh']) {

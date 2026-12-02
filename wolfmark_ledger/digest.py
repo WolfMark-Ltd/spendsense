@@ -22,8 +22,8 @@ Model rules (each has a regression test):
    a partial note. Unpriced usage makes values lower bounds internally.
 5. Provider-reported allowance information is labelled as such; the digest
    never invents consumption, quotas or forecasts of its own.
-6. The report contains no prompts, responses, credentials or identifiers
-   beyond account labels already stored in the membership store.
+6. The report contains no prompts, responses or credentials. Project paths
+   are included when Hermes associates them with recorded usage.
 7. Window coverage and incomplete-evidence counts are
    stated once in the opening coverage summary; later sections keep only
    the limitations specific to their own figures.
@@ -57,6 +57,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "heading_usage": "Usage",
         "heading_models": "Top models by priced API-equivalent subtotal",
         "heading_providers": "Providers",
+        "heading_projects": "Projects",
+        "project_unattributed": "Unattributed",
+        "project_empty": "No projects recorded in this window.",
+        "project_repository": "Repository", "project_directory": "Directory",
+        "project_method": "Projects use session workspaces; missing associations remain unattributed. Shared membership fees are not assigned to projects. See Help & FAQ for details.",
         "heading_value": "Usage value (API-equivalent)",
         "heading_spending": "API expenditure and cash",
         "heading_fees": "Subscription fees",
@@ -189,6 +194,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "heading_usage": "用量",
         "heading_models": "按已定价 API 等值小计排名的模型",
         "heading_providers": "服务商",
+        "heading_projects": "项目",
+        "project_unattributed": "未归属",
+        "project_empty": "此时间段没有记录项目。",
+        "project_repository": "代码库", "project_directory": "目录",
+        "project_method": "项目按会话工作区关联；缺少关联的调用保持未归属，共享会员费用不分配给项目。详情请见帮助与常见问题。",
         "heading_value": "用量价值（API 等值）",
         "heading_spending": "API 支出与现金",
         "heading_fees": "订阅费用",
@@ -1066,7 +1076,8 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
     report = analytics.build_analytics_report(
         event_db_path, state_db_path=state_db_path, days=days, now=moment,
         catalogue=book, profiles_path=profiles_path,
-        route_arrangements=arrangements or None, route_kinds=kinds or None)
+        route_arrangements=arrangements or None, route_kinds=kinds or None,
+        project_data=True)
     econ = economics.build_economics_report(
         days=days, trend_months=0, now=moment, event_db_path=event_db_path,
         state_db_path=state_db_path, membership_path=membership_path,
@@ -1130,6 +1141,14 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
           "list_usd": r.get("list_usd"), "unpriced_tokens": r.get("unpriced_tokens"),
           "unpriced_calls": r.get("unpriced_calls")}
          for r in report.get("by_route", [])], S["note_no_providers"], covers, calls))
+    sections.append(_ranked_table(
+        S, "projects", S["heading_projects"], period_label,
+        [S["heading_projects"], S["col_calls"], S["col_tokens"], S["col_cost"]],
+        [{"name": (f"{r['path']} ({S['project_repository'] if r.get('kind') == 'repository' else S['project_directory']})"
+                  if r.get("path") else S["project_unattributed"]), "calls": r.get("calls"),
+          "tokens": r.get("tokens"), "list_usd": r.get("list_usd")}
+         for r in report.get("projects", [])], S["project_empty"], covers, calls,
+        limit=len(report.get("projects", []))))
     sections.append(_value_section(S, period_label, totals, report.get("pricing_coverage") or {},
                                    covers, calls))
     sections.append(_spending_section(S, period_label, report.get("billing") or {}, covers, calls))
@@ -1144,7 +1163,7 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
     sections.append({"id": "methodology", "heading": S["heading_methodology"],
                      "window": "", "kind": "notes", "lines": [],
                      "notes": [S["method_local"], S["method_windows"], S["method_value"],
-                               S["method_missing"]]})
+                               S["method_missing"], S["project_method"]]})
 
     return {
         "ok": True,

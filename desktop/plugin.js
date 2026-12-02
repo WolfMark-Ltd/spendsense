@@ -5371,6 +5371,7 @@ async function fxWrite(rates, rev, transport = rest) {
 async function invalidateEconomicsFor(identity) {
   try {
     await queryClient.invalidateQueries({ queryKey: [ID, 'economics-summary', membershipDataIdentity(identity)] })
+    await queryClient.invalidateQueries({ queryKey: [ID, 'projects', membershipDataIdentity(identity)] })
   } catch {
     /* the cached comparison simply stays until its stale time elapses */
   }
@@ -5911,13 +5912,14 @@ function econVerdict(headline, windowLines, t) {
 }
 
 const LEDGER_TABS = [['overview', 'Overview'], ['usage', 'Usage'], ['costs', 'Costs'],
-  ['memberships', 'Memberships'], ['reports', 'Reports'], ['news', 'Model News'],
+  ['projects', 'Projects'], ['memberships', 'Memberships'], ['reports', 'Reports'], ['news', 'Model News'],
   ['settings', 'Settings'], ['about', 'About & Support']]
 /** Tab ids to their I18N label keys. LEDGER_TABS keeps the canonical English labels. */
 const TAB_LABEL_KEYS = {
   overview: 'tabOverview',
   usage: 'tabUsage',
   costs: 'tabCosts',
+  projects: 'tabProjects',
   memberships: 'tabMemberships',
   reports: 'tabReports',
   news: 'tabNews',
@@ -8239,6 +8241,7 @@ function SettingsPage() {
       $settingsConfirmation.set(null)
       await queryClient.invalidateQueries({ queryKey: [ID, 'overview-analytics', membershipDataIdentity(captured)] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'analytics'] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'projects', membershipDataIdentity(captured)] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'session-summary'] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'billing-summary', membershipDataIdentity(captured)] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'digest-report'] })
@@ -8754,6 +8757,10 @@ function AboutPage() {
         jsxs('details', { id: 'about-faq-expenditure', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqExpenditureQ') }),
           jsx('p', { children: t('aboutFaqExpenditureA') })
+        ] }),
+        jsxs('details', { id: 'about-faq-projects', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqProjectsQ') }),
+          jsx('p', { children: t('aboutFaqProjectsA') })
         ] }),
         jsxs('details', { id: 'about-faq-cache', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqCacheQ') }),
@@ -12457,6 +12464,11 @@ function digestStatusCell(section, rowIndex, cell, t) {
   ].filter(Boolean) })
 }
 
+// Display qualifiers belong in coverage and methodology, not on figures.
+// Keep the original report and Markdown intact for export.
+function digestDisplayValue(value) {
+  return typeof value === 'string' ? value.replace(/^[≥≈]\s*(?=[£$€¥\d−-])/, '') : value
+}
 function digestTable(section, t) {
   return jsx('div', { className: 'wm-digest-table-wrap', role: 'region',
     'aria-label': section.heading, tabIndex: 0, children: jsxs('table', { children: [
@@ -12470,7 +12482,7 @@ function digestTable(section, t) {
           if (section.id === 'allowances' && cellIndex === row.length - 1) {
             return jsx('td', { children: digestStatusCell(section, index, cell, t) }, `c${cellIndex}`)
           }
-          return jsx('td', { children: cell }, `c${cellIndex}`)
+          return jsx('td', { children: digestDisplayValue(cell) }, `c${cellIndex}`)
         }) }, `r${index}`)) }),
   ] }) })
 }
@@ -12487,7 +12499,7 @@ function DigestPreview({ report }) {
   const usage = sections.find(section => section.id === 'usage')
   const value = sections.find(section => section.id === 'value')
   const summary = [usage?.lines?.[0], value?.lines?.[0]].filter(Boolean)
-  const icons = { usage: '↗', models: '◈', providers: '◎', value: '≈', spending: '$',
+  const icons = { usage: '↗', models: '◈', providers: '◎', value: '↗', spending: '$',
     fees: '¤', allowances: '◷', changes: '↕', coverage: '✓', methodology: 'i' }
   return jsxs('div', { className: 'wm-digest', children: [
     jsxs('section', { className: 'wm-digest-overview', 'aria-label': t('rpSummary'), children: [
@@ -12496,11 +12508,10 @@ function DigestPreview({ report }) {
         jsx('p', { className: 'wm-digest-period', children: report?.period?.label || '' }),
         jsx('p', { className: 'wm-digest-generated', children: fmtDay(report?.generated_at) }),
       ] }),
-      jsx('p', { className: 'wm-digest-evidence', children: t('rpEvidenceNote') }),
       summary.length ? jsxs('div', { className: 'wm-digest-summary', children: summary.map((line, index) =>
         jsxs('div', { className: 'wm-digest-stat', children: [
           jsx('span', { children: line.label }),
-          jsx('strong', { children: line.value }),
+          jsx('strong', { children: digestDisplayValue(line.value) }),
         ] }, `summary${index}`)) }) : null,
     ] }),
     ...sections.map(section => section.id === 'methodology'
@@ -12533,7 +12544,7 @@ function DigestPreview({ report }) {
         (section.lines || []).length ? jsxs('ul', { className: 'wm-digest-lines',
           children: section.lines.map((line, index) => jsxs('li', { children: [
             jsx('span', { children: line.label }),
-            jsx('span', { children: line.value }),
+            jsx('span', { children: digestDisplayValue(line.value) }),
           ] }, `l${index}`)) }) : null,
         section.notes_first ? null : digestNotesList(section),
       ] }, section.id)),
@@ -12554,7 +12565,159 @@ function ReportsPeriodSwitch({ days, onChange, t }) {
         onClick: () => onChange(optionValue) }, optionValue)) })
 }
 
+const $projectDays = atom(30)
+const $projectSelection = atom([])
+function projectsQuery(identity, days, selected = [], enabled = true) {
+  const ids = [...selected].sort()
+  const key = [ID, 'projects', membershipDataIdentity(identity), days, ...ids]
+  return { queryKey: key, enabled, retry: false, staleTime: 30000,
+    queryFn: async () => {
+      noteReadCapture(key, identity)
+      if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
+      const params = new URLSearchParams({ days: String(days) })
+      if (ids.length) params.set('selected', ids.join(','))
+      const result = await rest(`/projects?${params}`)
+      if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
+      if (!result || result.ok === false) throw new Error('Projects unavailable.')
+      return { ...result, identity }
+    } }
+}
+function projectName(row, t) {
+  if (row.kind === 'unattributed') return t('projectUnattributed')
+  const parts = String(row.path || '').replace(/\\/g, '/').split('/').filter(Boolean)
+  return `${parts[parts.length - 1] || row.path} · ${row.path} (${t(row.kind === 'repository' ? 'projectRepository' : 'projectDirectory')})`
+}
+function ProjectPicker({ rows, selected, onChange, t }) {
+  return jsxs('fieldset', { className: 'wm-project-picker', children: [
+    jsx('legend', { children: t('projectSelect') }),
+    jsx('button', { type: 'button', className: 'wm-button', onClick: () => onChange([]), children: t('projectAll') }),
+    ...rows.map(row => jsxs('label', { title: row.path || undefined, children: [
+      jsx('input', { type: 'checkbox', checked: selected.includes(row.id), onChange: e => onChange(e.target.checked
+        ? [...selected, row.id] : selected.filter(id => id !== row.id)) }),
+      jsx('span', { children: projectName(row, t) })
+    ] }, row.id))
+  ] })
+}
+const PROJECTS_CSS = `
+.wm-product .wm-project-picker{display:flex;gap:10px;flex-wrap:wrap;align-items:center;border:0;padding:0;margin:0;min-width:0}
+.wm-product .wm-project-picker legend{font-weight:600;margin-bottom:8px}.wm-product .wm-project-picker label{display:flex;align-items:center;gap:5px;max-width:100%;overflow-wrap:anywhere}
+.wm-product .wm-project-table{width:100%;border-collapse:collapse;font-size:12px}.wm-product .wm-project-table th,.wm-product .wm-project-table td{padding:9px;text-align:left;border-bottom:1px solid var(--wm-border)}
+.wm-product .wm-project-table th{color:var(--ui-text-secondary)}.wm-product .wm-project-scroll{overflow-x:auto}.wm-product .wm-project-grid{display:grid;gap:16px}
+`
+function projectExpenditure(row) {
+  const low = finiteValue(row?.api_expenditure_usd), high = finiteValue(row?.api_expenditure_usd_high)
+  if (low == null) return '—'
+  return high != null && high > low ? `${analyticMoney(low)}–${analyticMoney(high)}` : analyticMoney(low)
+}
+function projectCache(row) {
+  if (row.cache_read_state === 'unknown' && row.cache_write_state === 'unknown') return '—'
+  return fmtTokens(num(row.cache_read_tokens) + num(row.cache_write_tokens))
+}
+function downloadProjectsCsv(data, t) {
+  const head = [t('projectTitle'), t('projectCalls'), t('projectTokens'), t('projectApi'), t('projectSpend')]
+  const rows = (data.projects || []).map(row => [projectName(row,t), row.calls, row.tokens,
+    row.economics?.api_equivalent_basis === 'exact' ? row.list_usd : '',
+    row.api_expenditure_basis === 'exact' && !row.api_expenditure_usd_high && !row.api_expenditure_lower ? row.api_expenditure_usd : ''])
+  const csv = [head, ...rows].map(row => row.map(csvCell).join(',')).join('\n') + '\n'
+  const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}))
+  const a = document.createElement('a'); a.href = url; a.download = `spend-sense-projects-${dayKey()}.csv`
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000)
+}
+function projectTable(rows, columns, t) {
+  return jsx('div', { className: 'wm-project-scroll', role:'region', tabIndex:0, 'aria-label':t('projectTitle'), children: jsxs('table', { className: 'wm-project-table', children: [
+    jsx('thead', { children: jsx('tr', { children: columns.map(([label]) => jsx('th', { scope: 'col', children: label }, label)) }) }),
+    jsx('tbody', { children: rows.map((row, index) => jsx('tr', { children: columns.map(([label, value]) => jsx('td', { children: value(row) }, label)) }, index)) })
+  ] }) })
+}
+function ProjectsPage() {
+  const t = usePluginI18n(ID), identity = useValue($membershipIdentity)
+  useValue($retainedStore)
+  const days = useValue($projectDays), selected = useValue($projectSelection)
+  useEffect(() => { $projectSelection.set([]) }, [identity])
+  const all = useQuery(projectsQuery(identity, days))
+  const filtered = useQuery(projectsQuery(identity, days, selected, selected.length > 0))
+  const source = selected.length ? filtered : all
+  const data = membershipDataVisible(source.data?.identity, identity) ? source.data : null
+  const options = membershipDataVisible(all.data?.identity, identity) ? all.data.projects || [] : []
+  const [trend, setTrend] = useState({ trendMetric: 'tokens', trendIndex: null })
+  const dispatch = action => {
+    if (action.type === 'set') setTrend(v => ({ ...v, [action.key]: action.value }))
+    if (action.type === 'trend-step' && action.total) setTrend(v => ({ ...v, trendIndex: (action.index + action.direction + action.total) % action.total }))
+  }
+  const method = jsx(InfoTip, { id: 'project-method', label: t('infoLabel'), text: t('projectMethod'), wide: true })
+  const totals = data?.totals
+  return jsx(ProductShell, { pageStyles: PROJECTS_CSS, children: jsxs('main', { className: 'wm-shell wm-project-grid', children: [
+    jsx(ProductHeader, { title: t('projectTitle'), actions: jsxs('div', { className:'wm-topactions', children:[method, jsx(ProductButton, { type:'button', className:'wm-button', disabled:!data, onClick:()=>downloadProjectsCsv(data,t), children:t('projectCsv') })] }) }),
+    jsx(AnalyticsSegments, { label: t('projectPeriod'), value: String(days), options: [['1','1d'],['7','7d'],['30','30d'],['90','90d'],['365','365d']], onChange: v => $projectDays.set(Number(v)) }),
+    jsx(ProjectPicker, { rows: options, selected, onChange: value => $projectSelection.set(value), t }),
+    source.error ? jsx('p', { role: 'alert', children: t('projectError') }) : null,
+    !data && !source.error ? jsx('p', { role: 'status', children: t('usageLoading') }) : null,
+    totals ? jsxs('div', { className: 'wm-product-summary wm-usage-grid wm-usage-summary', children: [
+      jsx(AnalyticsKpiCard, { kpi: 'usage-api', icon: 'estimate', label: t('projectApi'), figure: analyticsListDisplay(totals, true) }),
+      jsx(AnalyticsKpiCard, { kpi: 'usage-benefit', icon: 'recorded', label: t('projectSpend'), figure: projectExpenditure(totals) }),
+      jsx(AnalyticsKpiCard, { kpi: 'usage-tokens', icon: 'models', label: t('projectTokens'), figure: fmtTokens(totals.tokens) }),
+      jsx(AnalyticsKpiCard, { kpi: 'usage-calls', icon: 'calls', label: t('projectCalls'), figure: exactTokens(totals.calls) })
+    ] }) : null,
+    data ? jsx(AnalyticsPanel, { number: '01', title: t('projectComparison'), children: projectTable(data.projects || [], [
+      [t('projectTitle'), r => projectName(r,t)], [t('projectApi'), r => analyticsListDisplay(r,true)],
+      [t('projectSpend'), r => projectExpenditure(r)], [t('projectCalls'), r => exactTokens(r.calls)],
+      [t('projectTokens'), r => fmtTokens(r.tokens)], [t('projectCache'), r => projectCache(r)]
+    ], t) }) : null,
+    data ? jsx(AnalyticsTrendChart, { data, state: trend, dispatch }) : null,
+    data ? jsx(AnalyticsPanel, { number: '03', title: t('projectModels'), children: projectTable(data.by_model || [], [
+      [t('projectModels'), r => modelDisplayName(r.model)], [t('projectProvider'), r => r.provider],
+      [t('projectCalls'), r => exactTokens(r.calls)], [t('projectApi'), r => analyticsListDisplay(r,true)]
+    ], t) }) : null
+  ].filter(Boolean) }) })
+}
+function projectReport(data, days, t) {
+  const names = new Map((data.projects || []).map(row => [row.id, projectName(row,t)]))
+  const columns = [t('projectTitle'), t('projectCalls'), t('projectTokens'), t('projectApi'), t('projectSpend'), t('projectCoverage')]
+  const rows = (data.projects || []).map(row => [names.get(row.id), exactTokens(row.calls), fmtTokens(row.tokens), analyticsListDisplay(row,true), projectExpenditure(row), `${row.expenditure_calls ?? 0}/${row.calls ?? 0}`])
+  const modelColumns = [t('projectModels'), t('projectProvider'), t('projectCalls'), t('projectApi')]
+  const modelRows = (data.by_model || []).map(row => [modelDisplayName(row.model), row.provider, exactTokens(row.calls), analyticsListDisplay(row,true)])
+  const monthColumns = [t('projectTitle'), t('projectMonth'), t('projectSpend'), t('projectCoverage')]
+  const monthRows = (data.project_months || []).map(row => [names.get(row.id), row.month, projectExpenditure(row), `${row.expenditure_calls ?? 0}/${row.calls ?? 0}`])
+  const table = (cols, values) => [cols.join(' | '), cols.map(() => '---').join(' | '), ...values.map(row => row.map(cell => String(cell ?? '').replace(/\|/g,'\\|').replace(/\n/g,' ')).join(' | '))].join('\n')
+  const markdown = `# ${t('projectReport')}\n\n${days}d\n\n## ${t('projectComparison')}\n\n${table(columns,rows)}\n\n## ${t('projectMonthly')}\n\n${table(monthColumns,monthRows)}\n\n## ${t('projectModels')}\n\n${table(modelColumns,modelRows)}\n\n## ${t('usageMethodologyTitle')}\n\n${t('projectMethod')}\n`
+  return { markdown, filename: `spend-sense-projects-${days}d.md`, generated_at: new Date().toISOString(), period: { label: `${days}d` }, sections: [
+    { id:'projects', heading:t('projectComparison'), kind:'table', columns, rows },
+    { id:'months', heading:t('projectMonthly'), kind:'table', columns:monthColumns, rows:monthRows },
+    { id:'project-models', heading:t('projectModels'), kind:'table', columns:modelColumns, rows:modelRows },
+    { id:'methodology', heading:t('usageMethodologyTitle'), kind:'notes', notes:[t('projectMethod')] }
+  ] }
+}
+function ProjectReportsPage({ onBack }) {
+  const t = usePluginI18n(ID), identity = useValue($membershipIdentity)
+  useValue($retainedStore)
+  const [days, setDays] = useState(30), [selected, setSelected] = useState([]), [generated, setGenerated] = useState(null), [feedback, setFeedback] = useState(null)
+  const optionsQuery = useQuery(projectsQuery(identity, days))
+  const query = useQuery(projectsQuery(identity, days, selected, false))
+  const options = membershipDataVisible(optionsQuery.data?.identity, identity) ? optionsQuery.data.projects || [] : []
+  const report = generated && generated.identity === identity && generated.days === days && generated.selection === [...selected].sort().join(',') ? generated.report : null
+  const generate = async () => {
+    setGenerated(null); setFeedback(null)
+    const result = await query.refetch()
+    if (result.data && membershipIdentityCurrent(identity)) setGenerated({ identity, days, selection:[...selected].sort().join(','), report:projectReport(result.data, days, t) })
+    else setFeedback({kind:'error', message:t('projectError')})
+  }
+  return jsx(ProductShell, { pageStyles:[REPORTS_CSS, PROJECTS_CSS], children: jsxs('main', { className:'wm-shell wm-reports wm-project-grid', children:[
+    jsxs('div', { className:'wm-reports-bar', children:[jsx('h2',{children:t('projectReport')}), jsx(ProductButton,{type:'button',className:'wm-button',onClick:onBack,children:t('projectDigest')}),
+      jsx(AnalyticsSegments,{label:t('projectPeriod'),value:String(days),options:[['7','7d'],['30','30d'],['90','90d'],['365','365d']],onChange:v=>{setDays(Number(v));setGenerated(null)}}),
+      jsx(AsyncButton,{type:'button',className:'wm-button wm-accent',status:query.isFetching?'pending':'idle',onClick:generate,children:t('rpGenerate')}),
+      jsx(ProductButton,{type:'button',className:'wm-button',disabled:!report,onClick:()=>digestCopy(report,t,setFeedback),children:t('rpCopy')}),
+      jsx(ProductButton,{type:'button',className:'wm-button',disabled:!report,onClick:()=>digestDownload(report,t,setFeedback),children:t('rpSave')})] }),
+    jsx(ProjectPicker,{rows:options,selected,onChange:v=>{setSelected(v);setGenerated(null)},t}),
+    feedback ? jsx('p',{role:feedback.kind==='error'?'alert':'status',children:feedback.message}) : null,
+    report ? jsx(DigestPreview,{report}) : null
+  ].filter(Boolean) }) })
+}
 function ReportsPage() {
+  const [project, setProject] = useState(false)
+  return project ? jsx(ProjectReportsPage,{onBack:()=>setProject(false)}) : jsx(DigestReportsPage,{onProjects:()=>setProject(true)})
+}
+
+function DigestReportsPage({ onProjects } = {}) {
   useValue($retainedStore)
   const t = usePluginI18n(ID)
   const [actionFeedback, setActionFeedback] = useState(null)
@@ -12605,6 +12768,7 @@ function ReportsPage() {
     jsxs('div', { className: 'wm-shell wm-reports', children: [
       jsxs('div', { className: 'wm-reports-bar', children: [
         jsx('h2', { children: t('reportsTitle') }),
+        jsx(ProductButton, { type:'button', className:'wm-button', onClick:onProjects, children:t('projectReport') }),
         jsx('div', { className: 'wm-reports-period', children: jsx(ReportsPeriodSwitch, {
           days, t,
           onChange: v => { clearActionFeedback(); $digestDays.set(Number(v) === 7 ? 7 : 30) },
@@ -16230,6 +16394,7 @@ function LedgerPage() {
   }
   if (view === VIEW_ALL) {
     if (tab === 'costs' || tab === 'billing') return jsx(CostsPage, {})
+    if (tab === 'projects') return jsx(ProjectsPage, {})
     if (tab === 'memberships') return jsx(MembershipsPage, {})
     if (tab === 'reports') return jsx(ReportsPage, {})
     if (tab === 'overview') return jsx(OverviewPage, {})
@@ -17590,6 +17755,9 @@ const I18N = {
     ledgerReadErrorBody: 'SpendSense could not safely read the saved Desktop ledger. The stored data was left unchanged. Restore a known-good backup before recording resumes.',
     ledgerHistoryUnavailable: 'Desktop ledger history is unavailable while recording is paused.',
     // Ledger tabs.
+    tabProjects: 'Projects', projectTitle: 'Projects', projectSelect: 'Select projects', projectAll: 'All projects', projectPeriod: 'Date range', projectCoverage: 'Expenditure coverage (calls)',
+    projectUnattributed: 'Unattributed', projectRepository: 'Repository', projectDirectory: 'Directory', projectApi: 'API Equivalent', projectSpend: 'API Expenditure', projectTokens: 'Tokens', projectCalls: 'Requests', projectCache: 'Cache tokens', projectProvider: 'Provider', projectModels: 'Models and providers', projectComparison: 'Project comparison', projectMonthly: 'Monthly expenditure', projectMonth: 'Month', projectReport: 'Project report', projectCsv: 'Download CSV', projectDigest: 'Usage report', projectError: 'Projects could not be loaded.',
+    projectMethod: 'Projects use session workspaces. Missing associations stay unattributed; membership fees are not allocated. See Help & FAQ for details.',
     tabOverview: 'Overview',
     tabUsage: 'Usage',
     tabCosts: 'Costs',
@@ -17923,6 +18091,8 @@ const I18N = {
     aboutActionsHelpGroup: 'Help resources',
     aboutActionsContributeGroup: 'Contribute',
     aboutActionsWolfmarkGroup: 'WolfMark',
+    aboutFaqProjectsQ: 'How are calls associated with projects?',
+    aboutFaqProjectsA: 'SpendSense records the session workspace observed when a call completes. Older calls use the current session workspace, which may have changed. Repositories and directories are labelled separately; worktrees with separate roots remain separate. Calls without an association are unattributed. Calls older than 180 days are pruned when a new call is recorded. Incomplete recording or prices produce subtotals, and shared membership fees are not assigned to projects.',
     aboutFaqHeading: 'Help & FAQ',
     aboutSupportHeading: 'Support WolfMark Development',
     aboutSupportBody: 'Enjoying SpendSense? A voluntary contribution helps WolfMark maintain and improve our independent tools and build more useful software.',
@@ -19461,6 +19631,9 @@ const I18N = {
     status_empty: '空',
     src_fallback: slug => `按 ${slug} 单价估算——该线路无精确单价`,
     // 标签页。
+    tabProjects: '项目', projectTitle: '项目', projectSelect: '选择项目', projectAll: '所有项目', projectPeriod: '日期范围', projectCoverage: '支出覆盖（调用）',
+    projectUnattributed: '未归属', projectRepository: '代码库', projectDirectory: '目录', projectApi: 'API 等价值', projectSpend: 'API 支出', projectTokens: '令牌', projectCalls: '请求', projectCache: '缓存令牌', projectProvider: '供应商', projectModels: '模型和供应商', projectComparison: '项目比较', projectMonthly: '每月支出', projectMonth: '月份', projectReport: '项目报告', projectCsv: '下载 CSV', projectDigest: '用量报告', projectError: '无法加载项目。',
+    projectMethod: '项目按会话工作区关联；缺少关联的调用保持未归属，会员费用不分摊。详情请见帮助与常见问题。',
     tabOverview: '总览',
     tabUsage: '用量',
     tabCosts: '费用',
@@ -19794,6 +19967,8 @@ const I18N = {
     aboutActionsHelpGroup: '帮助资源',
     aboutActionsContributeGroup: '参与贡献',
     aboutActionsWolfmarkGroup: 'WolfMark',
+    aboutFaqProjectsQ: '调用如何关联到项目？',
+    aboutFaqProjectsA: 'SpendSense 记录调用完成时观察到的会话工作区。旧调用使用当前会话工作区，可能已经改变。代码库和目录分别标注；根目录不同的工作树分别显示。没有关联的调用保持未归属。超过 180 天的调用会在记录新调用时清理。记录或价格不完整时显示小计，共享会员费用不分配给项目。',
     aboutFaqHeading: '帮助与常见问题',
     aboutSupportHeading: '支持 WolfMark 开发',
     aboutSupportBody: '喜欢 SpendSense？自愿赞助可以帮助 WolfMark 维护和改进我们的独立工具，并开发更多实用的软件。',
@@ -20269,7 +20444,7 @@ export const __test = {
   weatherQuery, invalidateWeatherFor, invalidateBillingDependentsFor,
   wxVerdictLabel, wxLimitLabel, wxCycleSummary, wxWindowRow, wxRuleRow,
   AllowanceWeather, WEATHER_CSS,
-  digestQuery, uiLocale, digestCopy, digestDownload, DigestPreview, ReportsPage,
+  digestQuery, uiLocale, digestCopy, digestDownload, DigestPreview, ReportsPage: DigestReportsPage, ReportsRoot: ReportsPage, ProjectsPage, ProjectReportsPage, projectReport, projectsQuery, $projectDays, $projectSelection,
   REPORTS_CSS, $digestDays,
   newsQuery, newsSettingsQuery, newsSaveSettings, invalidateNewsFor, newsFilter, newsCategoryLabel,
   newsImpactText, newsReasonLabel, newsAgeDays, newsFreshLabel, newsCentralAlert, newsIsRelevant, newsIsEligible, newsHasSignals, newsRelevanceReasons, newsRelevanceText, newsEmptyText, NEWS_RELEVANCE_ORDER, NewsPage, NewsCard, NewsRateTable, NEWS_CSS,

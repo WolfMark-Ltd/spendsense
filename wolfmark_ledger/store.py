@@ -171,6 +171,8 @@ _ADDITIVE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("cache_write_reported", "INTEGER"),
     ("call_class", "TEXT"),
     ("response_model", "TEXT"),
+    ("project_path", "TEXT"),
+    ("project_kind", "TEXT"),
 )
 
 
@@ -514,8 +516,8 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 api_call_count, input_tokens, output_tokens, cache_read_tokens,
                 cache_write_tokens, reasoning_tokens, prompt_tokens, total_tokens,
                 error_type, status_code, recorded_at,
-                cache_read_reported, cache_write_reported, call_class
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                cache_read_reported, cache_write_reported, call_class, project_path, project_kind
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 record["event_id"], record["ts"], record.get("started_at"),
@@ -533,7 +535,7 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 record.get("status_code"), record.get("recorded_at", time.time()),
                 _tri_value(record.get("cache_read_reported")),
                 _tri_value(record.get("cache_write_reported")),
-                record.get("call_class"),
+                record.get("call_class"), record.get("project_path"), record.get("project_kind"),
             ),
         )
         inserted = cur.rowcount > 0
@@ -556,7 +558,8 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     input_tokens=?, output_tokens=?, cache_read_tokens=?,
                     cache_write_tokens=?, reasoning_tokens=?, prompt_tokens=?,
                     total_tokens=?, error_type='', status_code=NULL, recorded_at=?,
-                    cache_read_reported=?, cache_write_reported=?, call_class=?
+                    cache_read_reported=?, cache_write_reported=?, call_class=?,
+                    project_path=COALESCE(project_path, ?), project_kind=COALESCE(project_kind, ?)
                  WHERE event_id=? AND outcome!='ok'
                 """,
                 (
@@ -574,7 +577,7 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     int(record.get("total_tokens") or 0), record.get("recorded_at", time.time()),
                     _tri_value(record.get("cache_read_reported")),
                     _tri_value(record.get("cache_write_reported")),
-                    record.get("call_class"),
+                    record.get("call_class"), record.get("project_path"), record.get("project_kind"),
                     record["event_id"],
                 ),
             )

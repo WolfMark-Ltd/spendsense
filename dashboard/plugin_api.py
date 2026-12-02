@@ -382,6 +382,28 @@ def analytics(
         raise HTTPException(status_code=500, detail="analytics report failed") from exc
 
 
+@router.get("/projects")
+def projects(days: int = Query(30, ge=1, le=365),
+             selected: str | None = Query(None, max_length=7000)) -> dict[str, Any]:
+    """Project-associated timestamped calls, using the shared analytics rules."""
+    ids = None
+    if selected is not None:
+        ids = set(selected.split(","))
+        if not ids or any(not re.fullmatch(r"[0-9a-f]{64}|unattributed", item) for item in ids):
+            raise HTTPException(status_code=422, detail="invalid project selection")
+    try:
+        arrangements = members.route_arrangements_payload()
+        kinds = members.route_kinds_payload()
+        return build_analytics_report(days=days, project_data=True, project_ids=ids,
+            include_previous=False, route_arrangements=arrangements or None,
+            route_kinds=kinds or None)
+    except LedgerUnavailable as exc:
+        raise HTTPException(status_code=503, detail="analytics call store unavailable") from exc
+    except Exception as exc:
+        log.error("spend-sense: project report failed")
+        raise HTTPException(status_code=500, detail="project report failed") from exc
+
+
 @router.get("/session/summary")
 def session_summary(
     session_id: str = Query(..., min_length=1, max_length=200,

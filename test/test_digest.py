@@ -221,7 +221,7 @@ class DigestShapeTests(DigestCase):
         self.assertRegex(result["filename"], r"^spend-sense-digest-2026-10-31-7d-en\.md$")
         self.assertFalse(result["empty"])
         self.assertEqual([s["id"] for s in result["sections"]],
-                         ["report_coverage", "usage", "models", "providers",
+                         ["report_coverage", "usage", "models", "providers", "projects",
                           "value", "spending", "fees", "allowances", "changes",
                           "coverage", "methodology"])
         for section in result["sections"]:
@@ -231,6 +231,21 @@ class DigestShapeTests(DigestCase):
             else:
                 self.assertTrue(section["window"], section["id"])
             self.assertIn(section["kind"], ("lines", "table", "notes"))
+
+    def test_project_section_reconciles_to_captured_usage_and_markdown(self):
+        self.standard_fixture()
+        with sqlite3.connect(self.state) as conn:
+            conn.execute("CREATE TABLE sessions (id TEXT, parent_session_id TEXT, model_config TEXT, cwd TEXT, git_repo_root TEXT)")
+            conn.execute("INSERT INTO sessions VALUES ('s', NULL, NULL, '/synthetic/project', '/synthetic/project')")
+        with sqlite3.connect(self.events) as conn:
+            conn.execute("UPDATE calls SET session_id='s' WHERE event_id='event-0'")
+        result = self.report()
+        project = self.section(result, 'projects')
+        self.assertEqual(sum(int(row[1]) for row in project['rows']), 3)
+        self.assertTrue(any(row[0] == '/synthetic/project (Repository)' for row in project['rows']))
+        self.assertTrue(any(row[0] == 'Unattributed' for row in project['rows']))
+        self.assertIn('/synthetic/project', result['markdown'])
+        self.assertIn('Unattributed', result['markdown'])
 
     def test_usage_figures_match_analytics(self):
         self.standard_fixture()

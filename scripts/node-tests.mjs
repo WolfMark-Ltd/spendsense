@@ -15,7 +15,7 @@ const suites = {
     ['news-editorial', 51], ['news-groups', 52], ['news-layout.chromium', 16],
     ['news-layout.harness', 4],
     ['news-render', 61, true], ['node-runner', 5], ['plugin', 70], ['query-retention', 21, true], ['recount', 16],
-    ['overview-render', 11, true],
+    ['overview-render', 11, true], ['projects-render', 4, true],
     ['overview-scheduling', 6, true],
     ['reports-layout.chromium', { posix: 19, win32: 17 }], ['reports-layout.devtools', 11],
     ['sidebar', 62, true], ['ui-labels', 58], ['connection-status', 9, true],
@@ -28,7 +28,7 @@ const suites = {
     ['budgets-layout', 1], ['costs-layout', 1], ['memberships-cards', 1],
     ['memberships-clarity', 1], ['memberships-disclosure', 1],
     ['memberships-layout', 1], ['memberships-polish', 1], ['memberships-visibility', 1],
-    ['news-layout', 7], ['overview-layout', 1], ['reports-layout', 1],
+    ['news-layout', 7], ['projects-layout', 1], ['overview-layout', 1], ['reports-layout', 1],
     ['settings-layout', 1], ['sidebar-layout', 1], ['tooltip-layout', 1], ['usage-layout', 1],
   ],
 }

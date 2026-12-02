@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import sqlite3
 import time
 from bisect import bisect_right
@@ -36,7 +37,7 @@ _TOTAL_FIELDS = (
     "priced_calls", "unpriced_calls", "coverage", "billed_usd", "billed_complete", "billing_mix",
     "failures", "missing_usage",
     "api_expenditure_usd", "expenditure_calls", "expenditure_tokens", "api_expenditure_basis",
-    "api_expenditure_usd_high",
+    "api_expenditure_usd_high", "api_expenditure_lower",
 )
 
 
@@ -506,8 +507,7 @@ class _AnalyticsAcc:
             base["api_expenditure_usd_high"] = round(self.expenditure_high_usd, 6)
         else:
             base["api_expenditure_usd_high"] = None
-        if exp_covered and write_state != "reported":
-            base["api_expenditure_lower"] = True
+        base["api_expenditure_lower"] = bool(exp_covered and write_state != "reported")
         basis, bound_reason, premium = _savings_basis(
             self.bounds, self.premiums, self.bound_causes, self.covered_calls)
         low = round(self.savings_low_usd, 6) if self.covered_calls else None
@@ -680,6 +680,47 @@ def _session_graph(state_db_path: Path | str | None) -> dict[str, Any]:
     return graph
 
 
+def _project_sessions(state_db_path: Path | str | None) -> dict[str, tuple[str, str]]:
+    """Read current workspace associations from this profile's Hermes store."""
+    path = Path(state_db_path) if state_db_path else default_db_path()
+    if not path.exists():
+        return {}
+    try:
+        conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=5)
+        try:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+            if not {"cwd", "git_repo_root"} & columns:
+                return {}
+            root = "git_repo_root" if "git_repo_root" in columns else "NULL"
+            cwd = "cwd" if "cwd" in columns else "NULL"
+            rows = conn.execute(f"SELECT id, {root}, {cwd} FROM sessions").fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}
+    result = {}
+    for sid, root, cwd in rows:
+        root = str(root or "").strip()
+        value = root or str(cwd or "").strip()
+        if sid and value:
+            result[str(sid)] = (value, "repository" if root else "directory")
+    return result
+
+
+def _project_identity(raw: dict[str, Any], sessions: dict[str, tuple[str, str]]) -> tuple[str, str, str, str]:
+    path = str(raw.get("project_path") or "").strip()
+    kind = str(raw.get("project_kind") or "")
+    source = "snapshot"
+    if not path or kind not in ("repository", "directory"):
+        path, kind = sessions.get(str(raw.get("session_id") or ""), ("", ""))
+        source = "session"
+    if not path:
+        return "unattributed", "", "unattributed", "unattributed"
+    # The kind is part of the identity: a directory is not proof of a repository.
+    key = hashlib.sha256((kind + "\0" + path).encode("utf-8")).hexdigest()
+    return key, path, kind, source
+
+
 def _cycle_count(child_of: dict[str, str]) -> int:
     seen_bad: set[str] = set()
     total = 0
@@ -778,6 +819,7 @@ def build_analytics_report(
     profiles_path: Path | str | None = None,
     rate_memo: Optional[RateMemo] = None,
     include_previous: bool = True,
+    project_data: bool = False, project_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Aggregate only recorded calls in the local-calendar, half-open window."""
     now = time.time() if now is None else now
@@ -839,6 +881,9 @@ def build_analytics_report(
     known: set[str] = graph["known"]
     scope_accs: dict[str, _AnalyticsAcc] = {}
     results_kept: list[dict] = []
+    project_sessions = _project_sessions(state_db_path) if project_data else {}
+    projects: dict[str, dict[str, Any]] = {}
+    months: dict[tuple[str, str], _AnalyticsAcc] = {}
     operations: Counter = Counter()
     unattributed_calls = 0
     for raw in rows:
@@ -853,6 +898,9 @@ def build_analytics_report(
         row_scope = _scope_of(session_id, row["_task"], child_of, known)
         row["_scope"] = row_scope
         row["_root"] = _root_of(session_id, child_of) if session_id else ""
+        project_id, project_path, project_kind, project_source = _project_identity(raw, project_sessions) if project_data else ("", "", "", "")
+        if project_ids is not None and project_id not in project_ids:
+            continue
         if any(value is not None and row[key] != value for key, value in filters.items()):
             continue
         if parent and row["_root"] != parent:
@@ -864,6 +912,18 @@ def build_analytics_report(
             rate_memo=memo)
         results_kept.append(row)
         total_acc.add(row)
+        if project_data:
+            item = projects.get(project_id)
+            if item is None:
+                item = projects[project_id] = {"id": project_id, "path": project_path,
+                    "kind": project_kind, "sources": Counter(), "acc": _AnalyticsAcc()}
+            item["sources"][project_source] += 1
+            item["acc"].add(row)
+            month = datetime.fromtimestamp(raw["ts"]).astimezone().strftime("%Y-%m")
+            month_acc = months.get((project_id, month))
+            if month_acc is None:
+                month_acc = months[(project_id, month)] = _AnalyticsAcc()
+            month_acc.add(row)
         # NB: setdefault() evaluates its default eagerly, so
         # setdefault(key, _AnalyticsAcc()) would construct (and discard) a
         # fresh accumulator per row. get-or-create builds one per key.
@@ -898,6 +958,8 @@ def build_analytics_report(
         prow_scope = _scope_of(prow["_session_id"], prow["_task"], child_of, known)
         prow["_scope"] = prow_scope
         prow["_root"] = _root_of(prow["_session_id"], child_of) if prow["_session_id"] else ""
+        if project_ids is not None and _project_identity(raw, project_sessions)[0] not in project_ids:
+            continue
         if any(value is not None and prow[key] != value for key, value in filters.items()):
             continue
         if parent and prow["_root"] != parent:
@@ -994,6 +1056,11 @@ def build_analytics_report(
             "operation_root": parent or None,
             "complete": unattributed_calls == 0 and graph["cycles"] == 0,
         },
+        **({"projects": [{"id": item["id"], "path": item["path"], "kind": item["kind"],
+                           "sources": dict(item["sources"]), **item["acc"].as_dict()}
+                          for item in projects.values()],
+            "project_months": [{"id": key[0], "month": key[1], **acc.as_dict()}
+                               for key, acc in sorted(months.items())]} if project_data else {}),
         "by_scope": by_scope,
         "pricing_coverage": pricing_coverage,
         "valuation": {
