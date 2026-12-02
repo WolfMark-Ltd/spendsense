@@ -203,7 +203,27 @@ NOTES = {
 }
 
 
-def build(plans_doc: dict) -> dict:
+#: Reviewed corrections that ``plans.json`` (an unapproved, active catalogue)
+#: must not be edited to carry. The generator applies them after deriving every
+#: row, so regeneration reproduces the committed register exactly. Whitelisted:
+#: a correction cannot change identity, adapter, evidence kind or the complete
+#: flag, which decide what the check may claim.
+OVERRIDES = CATALOGUE / "source-overrides.json"
+OVERRIDE_FIELDS = ("url", "fetched_url", "status", "retrieved_at", "http_status", "notes")
+
+
+def load_overrides() -> dict:
+    if not OVERRIDES.is_file():
+        return {"sources": {}}
+    data = json.loads(OVERRIDES.read_text(encoding="utf-8"))
+    if not isinstance(data.get("sources"), dict):
+        raise SystemExit("source-overrides.json: 'sources' must be an object")
+    return data
+
+
+def build(plans_doc: dict, overrides: dict | None = None) -> dict:
+    overrides = overrides if overrides is not None else load_overrides()
+    corrections = overrides.get("sources") or {}
     cited: dict[str, set[str]] = {}
     for plan in plans_doc["plans"]:
         for sid in (plan["verification"].get("source_id"),
@@ -241,15 +261,29 @@ def build(plans_doc: dict) -> dict:
             row["custom_quote_plans"] = list(CUSTOM_QUOTE[sid])
         if alias:
             row["alias_of"] = alias[0]
+            # A citation belongs to the canonical row, so coverage is counted
+            # once and an alias cannot become a second evidence path.
+            row["cited_by"] = []
             row["notes"] = f"{row['notes']} Alias of {alias[0]}: {alias[1]}.".strip()
+        if sid in corrections:
+            unknown = sorted(set(corrections[sid]) - set(OVERRIDE_FIELDS))
+            if unknown:
+                raise SystemExit(f"{sid}: override fields not allowed: {', '.join(unknown)}")
+            for field in OVERRIDE_FIELDS:
+                if field in corrections[sid]:
+                    row[field] = corrections[sid][field]
         if row["evidence_kind"] not in KINDS:
             raise SystemExit(f"{sid}: unknown evidence kind {row['evidence_kind']!r}")
         rows.append(row)
 
+    known = {source["id"] for source in plans_doc["sources"]}
+    unknown_ids = sorted(set(corrections) - known)
+    if unknown_ids:
+        raise SystemExit("source-overrides.json names unknown sources: " + ", ".join(unknown_ids))
     rows.sort(key=lambda r: r["id"])
     return {
         "version": 2,
-        "generated_at": "2026-11-04T10:59:31Z",
+        "generated_at": overrides.get("generated_at") or "2026-11-04T10:59:31Z",
         "notes": [
             "One row per source the catalogue cites. A row is evidence provenance, not coverage: "
             "'parsed' is true only where an adapter exists.",
@@ -259,6 +293,7 @@ def build(plans_doc: dict) -> dict:
             "of removal; otherwise a missing plan is ambiguous.",
             "retrieved_at is null when the page was not read in this pass. It is never back-dated "
             "or forward-dated to look tidier.",
+            *(overrides.get("notes") or []),
         ],
         "sources": rows,
     }

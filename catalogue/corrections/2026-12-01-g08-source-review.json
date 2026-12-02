@@ -1,0 +1,930 @@
+{
+  "corrections": [
+    {
+      "checked_at": "2026-12-01",
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "commandcode-pricing",
+        "url": "https://commandcode.ai/docs/provider"
+      },
+      "field": "verification_status",
+      "plan_id": "commandcode.provider",
+      "value": "retired",
+      "why": "The Provider API is sold on credits, not as a monthly plan. On 1 Dec 2026 docs/provider states 'Pay as you go from credits ... requests bill at the underlying API rates, no markup' and the plan table lists Go, GOAT, Pro, Max 10x, Max 20x, MOAT, Team Pro and Enterprise — no Provider tier and no $15/$1.01 offer anywhere. The row is retired rather than deleted so existing selections keep their declared fee and history."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "commandcode-pricing",
+        "url": "https://commandcode.ai/docs/resources/pricing-limits"
+      },
+      "field": "verification_note",
+      "plan_id": "commandcode.provider",
+      "value": "Retired 2026-12-01: the $15/month Provider plan is no longer published on any Command Code page. The provider route still exists but is metered on purchased credits, so no subscription plan describes it. Kept for historical fees and existing selections; not offered for selection.",
+      "why": "Record the retirement, its date, and why the row is kept: existing selections keep their declared fee."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "anthropic-claude-pricing",
+        "url": "https://claude.com/pricing"
+      },
+      "field": "name",
+      "plan_id": "anthropic.claude-max-5x",
+      "value": "Claude Max",
+      "why": "claude.com/pricing on 1 Dec 2026 lists the $100 tier as 'Max' (5x Pro usage); 'Max 5x' is the old label. Ultra ($200) is already recorded as Claude Ultra. The plan id is unchanged so memberships and overrides still resolve."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "anthropic-claude-pricing",
+        "url": "https://claude.com/pricing"
+      },
+      "field": "verification_note",
+      "plan_id": "anthropic.claude-max-5x",
+      "value": "Official page checked on 2026-12-01: Max is $100/month (5x Pro usage, $100 a month in Claude Platform API credits). Billed monthly; annual pricing is not modelled.",
+      "why": "Refresh the verification note to the 1 Dec 2026 check and the published credit grant."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "anthropic-claude-pricing",
+        "url": "https://claude.com/pricing"
+      },
+      "field": "windows",
+      "plan_id": "anthropic.claude-max-5x",
+      "value": [
+        {
+          "amount": null,
+          "currency": null,
+          "detail": "",
+          "duration_minutes": 300,
+          "id": "current-session",
+          "kind": "rolling",
+          "label": "Current session",
+          "limit": "percent",
+          "scope": "account"
+        },
+        {
+          "amount": null,
+          "currency": null,
+          "detail": "",
+          "duration_minutes": 10080,
+          "id": "current-week",
+          "kind": "rolling",
+          "label": "Current week",
+          "limit": "percent",
+          "scope": "account"
+        },
+        {
+          "amount": null,
+          "currency": null,
+          "detail": "",
+          "duration_minutes": 10080,
+          "id": "opus-week",
+          "kind": "rolling",
+          "label": "Opus week",
+          "limit": "percent",
+          "scope": "model"
+        },
+        {
+          "amount": null,
+          "currency": null,
+          "detail": "",
+          "duration_minutes": 10080,
+          "id": "sonnet-week",
+          "kind": "rolling",
+          "label": "Sonnet week",
+          "limit": "percent",
+          "scope": "model"
+        },
+        {
+          "amount": 100.0,
+          "currency": "USD",
+          "detail": "$100 a month in Claude Platform API credits, included with Max. A credit grant for building on the API, not a subscription usage allowance.",
+          "duration_minutes": null,
+          "id": "api-credits-month",
+          "kind": "monthly",
+          "label": "Claude Platform API credits",
+          "limit": "credit_value_usd",
+          "scope": "account"
+        }
+      ],
+      "why": "The included API credit grant is published on claude.com/pricing ('$100 a month in API credits to build on the Claude Platform') and was not recorded."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "anthropic-claude-pricing",
+        "url": "https://claude.com/pricing"
+      },
+      "field": "windows",
+      "plan_id": "anthropic.claude-max-20x",
+      "value": [
+        {
+          "amount": null,
+          "currency": null,
+          "detail": "",
+          "duration_minutes": 10080,
+          "id": "current-week",
+          "kind": "rolling",
+          "label": "Current week",
+          "limit": "percent",
+          "scope": "account"
+        },
+        {
+          "amount": 200.0,
+          "currency": "USD",
+          "detail": "$200 a month in Claude Platform API credits, up from $100 on Max. A credit grant for building on the API, not a subscription usage allowance.",
+          "duration_minutes": null,
+          "id": "api-credits-month",
+          "kind": "monthly",
+          "label": "Claude Platform API credits",
+          "limit": "credit_value_usd",
+          "scope": "account"
+        }
+      ],
+      "why": "Ultra's included API credit grant is published ('$200 a month in API credits, up from $100 on Max') and was not recorded."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "anthropic-claude-pricing",
+        "url": "https://claude.com/pricing"
+      },
+      "field": "verification_note",
+      "plan_id": "anthropic.claude-max-20x",
+      "value": "Official page checked on 2026-12-01. The $200/month tier is named Ultra (10x Pro weekly, no 5-hour limit, $200 a month in API credits); the upgrade link still carries plan=max_20x, tying it to this entry.",
+      "why": "Refresh the verification note to the 1 Dec 2026 check and the published credit grant."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "x-subscription-pricing",
+        "url": "https://docs.grok.com/x-subscription/pricing"
+      },
+      "field": "name",
+      "plan_id": "x-subscription.teams",
+      "value": "X Subscription Teams (Premium seat)",
+      "why": "Teams is sold per seat with a tier per member (Premium $30, Super $100, Ultra $200 per seat, plus Free seats). The entry row becomes the Premium seat so the three tiers are distinct rows instead of one $30 plan standing in for all three. Id unchanged."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "x-subscription-pricing",
+        "url": "https://docs.grok.com/x-subscription/team-plans"
+      },
+      "field": "seat_pricing",
+      "plan_id": "x-subscription.teams",
+      "value": {
+        "prices": {
+          "month": {
+            "amount": 30.0,
+            "currency": "USD",
+            "period": "month"
+          }
+        },
+        "usual_minimum": 1
+      },
+      "why": "Team plans are priced per seat, and a team plan can hold one person, so the minimum is one seat. Annual team seat prices are not published, so only the monthly seat price is recorded."
+    },
+    {
+      "checked_at": "2026-12-01",
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "x-subscription-pricing",
+        "url": "https://docs.grok.com/x-subscription/pricing"
+      },
+      "field": "verification_status",
+      "plan_id": "x-subscription.teams",
+      "value": "verified",
+      "why": "The per-seat prices are published list prices (docs.grok.com/x-subscription/pricing, last updated 11 Oct 2026) and corroborated on grok.com/pricing, so the row no longer needs provisional status."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "x-subscription-pricing",
+        "url": "https://docs.grok.com/x-subscription/team-plans"
+      },
+      "field": "verification_note",
+      "plan_id": "x-subscription.teams",
+      "value": "Checked 2026-12-01: teams are priced per seat at Premium $30, Super $100 and Ultra $200, each seat carrying the matching individual tier's usage; Free seats exist; Plus is not available for teams; a team plan can have one person.",
+      "why": "Record the per-seat structure and the absence of Plus seats against the 1 Dec 2026 check."
+    },
+    {
+      "add_plan": {
+        "access": {
+          "cli": null,
+          "provider_api": null
+        },
+        "billing_arrangement": "recurring_subscription",
+        "billing_cycle": {
+          "anchor_day": null,
+          "period": "month"
+        },
+        "effective_from": null,
+        "effective_to": null,
+        "entitlements": {
+          "models": {},
+          "reset_policy": {
+            "notes": "Shared weekly usage pool per seat across Grok and Cursor; top-ups extend usage. Third-party models in Cursor bill separately from the first use.",
+            "type": "rolling_windows"
+          },
+          "verification": {
+            "checked_at": "2026-12-01",
+            "notes": "Per-seat price and seat behaviour published 1 Dec 2026.",
+            "source_id": "x-subscription-pricing",
+            "status": "verified"
+          },
+          "windows": []
+        },
+        "id": "x-subscription.teams-super",
+        "kind": "subscription",
+        "model_restrictions": [],
+        "name": "X Subscription Teams (Super seat)",
+        "notes": "Per-seat tier Super seat at $100/seat/month with 15x Plus usage. Team members can hold different seat tiers on one workspace.",
+        "price": {
+          "amount": 100.0,
+          "currency": "USD",
+          "period": "month"
+        },
+        "provider_family": "x-subscription",
+        "route_slugs": [
+          "x-subscription"
+        ],
+        "seat_pricing": {
+          "prices": {
+            "month": {
+              "amount": 100.0,
+              "currency": "USD",
+              "period": "month"
+            }
+          },
+          "usual_minimum": 1
+        },
+        "verification": {
+          "checked_at": "2026-12-01",
+          "notes": "Per seat, 15x Plus usage. Checked 2026-12-01 on docs.grok.com/x-subscription/pricing and grok.com/pricing.",
+          "source_id": "x-subscription-pricing",
+          "status": "verified"
+        }
+      },
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "x-subscription-pricing",
+        "url": "https://docs.grok.com/x-subscription/pricing"
+      },
+      "why": "The Super seat tier is published at $100 per seat per month and had no catalogue row; one $30 row cannot describe three seat prices."
+    },
+    {
+      "add_plan": {
+        "access": {
+          "cli": null,
+          "provider_api": null
+        },
+        "billing_arrangement": "recurring_subscription",
+        "billing_cycle": {
+          "anchor_day": null,
+          "period": "month"
+        },
+        "effective_from": null,
+        "effective_to": null,
+        "entitlements": {
+          "models": {},
+          "reset_policy": {
+            "notes": "Shared weekly usage pool per seat across Grok and Cursor; top-ups extend usage. Third-party models in Cursor bill separately from the first use.",
+            "type": "rolling_windows"
+          },
+          "verification": {
+            "checked_at": "2026-12-01",
+            "notes": "Per-seat price and seat behaviour published 1 Dec 2026.",
+            "source_id": "x-subscription-pricing",
+            "status": "verified"
+          },
+          "windows": []
+        },
+        "id": "x-subscription.teams-ultra",
+        "kind": "subscription",
+        "model_restrictions": [],
+        "name": "X Subscription Teams (Ultra seat)",
+        "notes": "Per-seat tier Ultra seat at $200/seat/month with 50x Plus usage. Team members can hold different seat tiers on one workspace.",
+        "price": {
+          "amount": 200.0,
+          "currency": "USD",
+          "period": "month"
+        },
+        "provider_family": "x-subscription",
+        "route_slugs": [
+          "x-subscription"
+        ],
+        "seat_pricing": {
+          "prices": {
+            "month": {
+              "amount": 200.0,
+              "currency": "USD",
+              "period": "month"
+            }
+          },
+          "usual_minimum": 1
+        },
+        "verification": {
+          "checked_at": "2026-12-01",
+          "notes": "Per seat, 50x Plus usage. Checked 2026-12-01 on docs.grok.com/x-subscription/pricing and grok.com/pricing.",
+          "source_id": "x-subscription-pricing",
+          "status": "verified"
+        }
+      },
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "x-subscription-pricing",
+        "url": "https://docs.grok.com/x-subscription/pricing"
+      },
+      "why": "The Ultra seat tier is published at $200 per seat per month and had no catalogue row; one $30 row cannot describe three seat prices."
+    },
+    {
+      "add_plan": {
+        "access": {
+          "cli": null,
+          "provider_api": null
+        },
+        "billing_arrangement": "recurring_subscription",
+        "billing_cycle": {
+          "anchor_day": null,
+          "period": "month"
+        },
+        "effective_from": null,
+        "effective_to": null,
+        "entitlements": {
+          "models": {},
+          "reset_policy": {
+            "notes": "Compute credits are granted monthly and applied before pay-as-you-go usage.",
+            "type": "calendar_month"
+          },
+          "windows": [
+            {
+              "amount": 2.0,
+              "currency": "USD",
+              "detail": "Pooled $2 per seat per month, shared across the organisation; spendable on Inference Providers, Inference Endpoints, Spaces upgrades and Jobs, and applied before pay-as-you-go billing.",
+              "duration_minutes": null,
+              "id": "compute-credits-month",
+              "kind": "monthly",
+              "label": "Compute credits (per seat)",
+              "limit": "credit_value_usd",
+              "scope": "account"
+            }
+          ]
+        },
+        "id": "huggingface.team",
+        "kind": "subscription",
+        "model_restrictions": [],
+        "name": "Team",
+        "notes": "Per-user organisation plan. Checked 2026-12-02: $20/user/month on huggingface.co/enterprise and docs/hub/en/enterprise; includes $2/seat/month pooled compute credits shared across compute (PRO-only credit claim corrected).",
+        "price": {
+          "amount": 20.0,
+          "currency": "USD",
+          "period": "month"
+        },
+        "provider_family": "huggingface",
+        "route_slugs": [
+          "huggingface"
+        ],
+        "seat_pricing": {
+          "prices": {
+            "month": {
+              "amount": 20.0,
+              "currency": "USD",
+              "period": "month"
+            }
+          },
+          "usual_minimum": null
+        },
+        "verification": {
+          "checked_at": "2026-12-02",
+          "notes": "Per-user organisation plan. Re-read 2026-12-02: $20/user/month on huggingface.co/enterprise and docs/hub/en/enterprise. Includes $2 per seat per month of pooled compute credits shared across the organisation (Inference Providers pricing, 2026-12-02); the $2 grant described for PRO is a separate individual benefit.",
+          "source_id": "huggingface-pricing",
+          "status": "verified"
+        }
+      },
+      "evidence": {
+        "retrieved_at": "2026-12-02",
+        "source_id": "huggingface-pricing",
+        "supporting": [
+          {
+            "retrieved_at": "2026-12-02",
+            "source_id": "huggingface-inference-pricing",
+            "url": "https://huggingface.co/docs/inference-providers/main/pricing"
+          },
+          {
+            "retrieved_at": "2026-12-02",
+            "source_id": "huggingface-pricing",
+            "url": "https://huggingface.co/pricing"
+          }
+        ],
+        "url": "https://huggingface.co/docs/hub/en/enterprise"
+      },
+      "why": "Team is $20 per user per month and was absent from the catalogue; the organisation plans also carry pooled compute credits, not PRO-only inference credits."
+    },
+    {
+      "add_plan": {
+        "access": {
+          "cli": null,
+          "provider_api": null
+        },
+        "billing_arrangement": "recurring_subscription",
+        "billing_cycle": {
+          "anchor_day": null,
+          "period": "month"
+        },
+        "effective_from": null,
+        "effective_to": null,
+        "entitlements": {
+          "models": {},
+          "reset_policy": {
+            "notes": "Compute credits are granted monthly and applied before pay-as-you-go usage.",
+            "type": "calendar_month"
+          },
+          "windows": [
+            {
+              "amount": 2.0,
+              "currency": "USD",
+              "detail": "Pooled $2 per seat per month, shared across the organisation; spendable on Inference Providers, Inference Endpoints, Spaces upgrades and Jobs, and applied before pay-as-you-go billing.",
+              "duration_minutes": null,
+              "id": "compute-credits-month",
+              "kind": "monthly",
+              "label": "Compute credits (per seat)",
+              "limit": "credit_value_usd",
+              "scope": "account"
+            }
+          ]
+        },
+        "id": "huggingface.enterprise",
+        "kind": "subscription",
+        "model_restrictions": [],
+        "name": "Enterprise",
+        "notes": "Enterprise is sold at custom pricing: huggingface.co/enterprise and docs/hub/en/enterprise list 'Custom pricing', while huggingface.co/pricing shows '$500/month per user'. The two official pages conflict, so no amount is recorded. Includes the same pooled $2/seat/month compute credits as Team; Enterprise Plus adds 5% of ACV in credits and is not modelled.",
+        "price": {
+          "amount": null,
+          "currency": null,
+          "period": "month"
+        },
+        "provider_family": "huggingface",
+        "route_slugs": [
+          "huggingface"
+        ],
+        "verification": {
+          "checked_at": "2026-12-02",
+          "notes": "Custom pricing: huggingface.co/enterprise and docs/hub/en/enterprise list 'Custom pricing', while huggingface.co/pricing shows '$500/month per user' (both re-read 2026-12-02). The two official pages conflict, so no amount is recorded. Includes the same pooled $2/seat/month compute credits as Team; Enterprise Plus adds 5% of ACV in credits and is not modelled.",
+          "source_id": "huggingface-pricing",
+          "status": "verified"
+        }
+      },
+      "evidence": {
+        "retrieved_at": "2026-12-02",
+        "source_id": "huggingface-pricing",
+        "supporting": [
+          {
+            "retrieved_at": "2026-12-02",
+            "source_id": "huggingface-enterprise",
+            "url": "https://huggingface.co/enterprise"
+          },
+          {
+            "retrieved_at": "2026-12-02",
+            "source_id": "huggingface-inference-pricing",
+            "url": "https://huggingface.co/docs/inference-providers/main/pricing"
+          }
+        ],
+        "url": "https://huggingface.co/pricing"
+      },
+      "why": "Enterprise is a real plan with no settled list price (custom pricing on two official pages, $500/user/month on the pricing page). Recorded unpriced with the conflict stated rather than hardcoding a disputed fee."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-02",
+        "source_id": "openai-business-help",
+        "url": "https://help.openai.com/en/articles/20001624-chatgpt-business-single-seat-configuration"
+      },
+      "field": "verification_note",
+      "plan_id": "openai-codex.chatgpt-business",
+      "value": "Seat guidance: usual_minimum 2 is the value recorded when structured seat pricing was merged on 6 Nov 2026 and is retained as the historical record. OpenAI now documents a conditional single-seat configuration: some customers can create a new workspace with 1 paid Standard or Premium seat, availability is limited, and existing workspaces may keep a different minimum (help.openai.com article updated 2026-12-02). One seat is conditional eligibility, not a new list price or a new default.",
+      "why": "Official OpenAI documentation distinguishes an eligible single-seat configuration from the historical two-seat default; the catalogue records the condition without rewriting the earlier evidence."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-02",
+        "source_id": "openai-business-help",
+        "url": "https://help.openai.com/en/articles/20001624-chatgpt-business-single-seat-configuration"
+      },
+      "field": "verification_note",
+      "plan_id": "openai-codex.chatgpt-business-premium",
+      "value": "Seat guidance: usual_minimum 2 is the value recorded when structured seat pricing was merged on 6 Nov 2026 and is retained as the historical record. OpenAI now documents a conditional single-seat configuration: some customers can create a new workspace with 1 paid Standard or Premium seat, availability is limited, and existing workspaces may keep a different minimum (help.openai.com article updated 2026-12-02). One seat is conditional eligibility, not a new list price or a new default.",
+      "why": "Official OpenAI documentation distinguishes an eligible single-seat configuration from the historical two-seat default; the catalogue records the condition without rewriting the earlier evidence."
+    },
+    {
+      "add_plan": {
+        "access": {
+          "cli": null,
+          "provider_api": null
+        },
+        "billing_arrangement": "recurring_subscription",
+        "billing_cycle": {
+          "anchor_day": null,
+          "period": "year"
+        },
+        "effective_from": null,
+        "effective_to": null,
+        "entitlements": {
+          "models": {},
+          "reset_policy": {
+            "notes": "Each tier has a 5-hour and a weekly usage limit scaled from Go (1x); image and video models are subject only to the weekly limit. No numeric limit is published.",
+            "type": "rolling_windows"
+          },
+          "verification": {
+            "checked_at": "2026-12-01",
+            "notes": "Annual list price read on minimax.io/m-plan on 2026-12-01; the monthly toggle was not machine-readable, so the monthly price stays unrecorded.",
+            "source_id": "minimax-m-plan",
+            "status": "verified"
+          },
+          "windows": []
+        },
+        "id": "minimax-m-plan.go",
+        "kind": "subscription",
+        "model_restrictions": [],
+        "name": "M Plan Go",
+        "notes": "1x Go usage. Billed yearly: $220/yr (list $264, i.e. two months free); the monthly list price ($22/mo equivalent) was not captured and is not asserted here.",
+        "price": {
+          "amount": 220.0,
+          "currency": "USD",
+          "period": "year"
+        },
+        "provider_family": "minimax-coding-plan",
+        "route_slugs": [
+          "minimax-coding-plan"
+        ],
+        "seat_pricing": null,
+        "verification": {
+          "checked_at": "2026-12-01",
+          "notes": "Annual list price read on minimax.io/m-plan on 2026-12-01; the monthly toggle was not machine-readable, so the monthly price stays unrecorded.",
+          "source_id": "minimax-m-plan",
+          "status": "verified"
+        }
+      },
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "minimax-m-plan",
+        "url": "https://www.minimax.io/m-plan"
+      },
+      "why": "M Plan Go is sold at $220/year and the catalogue held one unpriced 'M Plan' row, so no tier price was recorded."
+    },
+    {
+      "add_plan": {
+        "access": {
+          "cli": null,
+          "provider_api": null
+        },
+        "billing_arrangement": "recurring_subscription",
+        "billing_cycle": {
+          "anchor_day": null,
+          "period": "year"
+        },
+        "effective_from": null,
+        "effective_to": null,
+        "entitlements": {
+          "models": {},
+          "reset_policy": {
+            "notes": "Each tier has a 5-hour and a weekly usage limit scaled from Go (1x); image and video models are subject only to the weekly limit. No numeric limit is published.",
+            "type": "rolling_windows"
+          },
+          "verification": {
+            "checked_at": "2026-12-01",
+            "notes": "Annual list price read on minimax.io/m-plan on 2026-12-01; the monthly toggle was not machine-readable, so the monthly price stays unrecorded.",
+            "source_id": "minimax-m-plan",
+            "status": "verified"
+          },
+          "windows": []
+        },
+        "id": "minimax-m-plan.explore",
+        "kind": "subscription",
+        "model_restrictions": [],
+        "name": "M Plan Explore",
+        "notes": "3x Go usage. Billed yearly: $550/yr (list $660, i.e. two months free); the monthly list price ($55/mo equivalent) was not captured and is not asserted here.",
+        "price": {
+          "amount": 550.0,
+          "currency": "USD",
+          "period": "year"
+        },
+        "provider_family": "minimax-coding-plan",
+        "route_slugs": [
+          "minimax-coding-plan"
+        ],
+        "seat_pricing": null,
+        "verification": {
+          "checked_at": "2026-12-01",
+          "notes": "Annual list price read on minimax.io/m-plan on 2026-12-01; the monthly toggle was not machine-readable, so the monthly price stays unrecorded.",
+          "source_id": "minimax-m-plan",
+          "status": "verified"
+        }
+      },
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "minimax-m-plan",
+        "url": "https://www.minimax.io/m-plan"
+      },
+      "why": "M Plan Explore is sold at $550/year and the catalogue held one unpriced 'M Plan' row, so no tier price was recorded."
+    },
+    {
+      "add_plan": {
+        "access": {
+          "cli": null,
+          "provider_api": null
+        },
+        "billing_arrangement": "recurring_subscription",
+        "billing_cycle": {
+          "anchor_day": null,
+          "period": "year"
+        },
+        "effective_from": null,
+        "effective_to": null,
+        "entitlements": {
+          "models": {},
+          "reset_policy": {
+            "notes": "Each tier has a 5-hour and a weekly usage limit scaled from Go (1x); image and video models are subject only to the weekly limit. No numeric limit is published.",
+            "type": "rolling_windows"
+          },
+          "verification": {
+            "checked_at": "2026-12-01",
+            "notes": "Annual list price read on minimax.io/m-plan on 2026-12-01; the monthly toggle was not machine-readable, so the monthly price stays unrecorded.",
+            "source_id": "minimax-m-plan",
+            "status": "verified"
+          },
+          "windows": []
+        },
+        "id": "minimax-m-plan.build",
+        "kind": "subscription",
+        "model_restrictions": [],
+        "name": "M Plan Build",
+        "notes": "7.5x Go usage. Billed yearly: $1,320/yr (list $1,584, i.e. two months free); the monthly list price ($132/mo equivalent) was not captured and is not asserted here.",
+        "price": {
+          "amount": 1320.0,
+          "currency": "USD",
+          "period": "year"
+        },
+        "provider_family": "minimax-coding-plan",
+        "route_slugs": [
+          "minimax-coding-plan"
+        ],
+        "seat_pricing": null,
+        "verification": {
+          "checked_at": "2026-12-01",
+          "notes": "Annual list price read on minimax.io/m-plan on 2026-12-01; the monthly toggle was not machine-readable, so the monthly price stays unrecorded.",
+          "source_id": "minimax-m-plan",
+          "status": "verified"
+        }
+      },
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "minimax-m-plan",
+        "url": "https://www.minimax.io/m-plan"
+      },
+      "why": "M Plan Build is sold at $1,320/year and the catalogue held one unpriced 'M Plan' row, so no tier price was recorded."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "minimax-m-plan",
+        "url": "https://platform.minimax.io/docs/m-plan/intro.md"
+      },
+      "field": "verification_note",
+      "plan_id": "minimax-coding-plan.standard",
+      "value": "Retained for existing selections. The family is now priced per tier in minimax-m-plan.go/.explore/.build from minimax.io/m-plan (annual prices read 2026-12-01); this generic row carries no price of its own.",
+      "why": "This row keeps its id for existing selections, but its note must not claim the family is unpriced now that tier rows carry prices."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "zai-coding-plan",
+        "url": "https://docs.z.ai/devpack/overview"
+      },
+      "field": "windows",
+      "plan_id": "zai-coding-plan.lite",
+      "value": [
+        {
+          "amount": 10000.0,
+          "currency": null,
+          "detail": "1x the Lite allowance.",
+          "duration_minutes": 10080,
+          "id": "weekly-credits",
+          "kind": "rolling",
+          "label": "Weekly credits",
+          "limit": "credits",
+          "scope": "account"
+        },
+        {
+          "amount": 2000.0,
+          "currency": null,
+          "detail": "2,000 credits per rolling 5 hours; quota releases five hours after consumption.",
+          "duration_minutes": 300,
+          "id": "five-hour-credits",
+          "kind": "rolling",
+          "label": "5-hour credits",
+          "limit": "credits",
+          "scope": "account"
+        }
+      ],
+      "why": "Each plan carries a 5-hour credit limit as well as the weekly one (2,000 per 5 hours against 10,000 weekly). Only the weekly window was recorded."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "zai-coding-plan",
+        "url": "https://docs.z.ai/devpack/overview"
+      },
+      "field": "windows",
+      "plan_id": "zai-coding-plan.pro",
+      "value": [
+        {
+          "amount": 60000.0,
+          "currency": null,
+          "detail": "6x the Lite allowance.",
+          "duration_minutes": 10080,
+          "id": "weekly-credits",
+          "kind": "rolling",
+          "label": "Weekly credits",
+          "limit": "credits",
+          "scope": "account"
+        },
+        {
+          "amount": 12000.0,
+          "currency": null,
+          "detail": "12,000 credits per rolling 5 hours; quota releases five hours after consumption.",
+          "duration_minutes": 300,
+          "id": "five-hour-credits",
+          "kind": "rolling",
+          "label": "5-hour credits",
+          "limit": "credits",
+          "scope": "account"
+        }
+      ],
+      "why": "Each plan carries a 5-hour credit limit as well as the weekly one (12,000 per 5 hours against 60,000 weekly). Only the weekly window was recorded."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "zai-coding-plan",
+        "url": "https://docs.z.ai/devpack/overview"
+      },
+      "field": "windows",
+      "plan_id": "zai-coding-plan.max",
+      "value": [
+        {
+          "amount": 140000.0,
+          "currency": null,
+          "detail": "14x the Lite allowance.",
+          "duration_minutes": 10080,
+          "id": "weekly-credits",
+          "kind": "rolling",
+          "label": "Weekly credits",
+          "limit": "credits",
+          "scope": "account"
+        },
+        {
+          "amount": 28000.0,
+          "currency": null,
+          "detail": "28,000 credits per rolling 5 hours; quota releases five hours after consumption.",
+          "duration_minutes": 300,
+          "id": "five-hour-credits",
+          "kind": "rolling",
+          "label": "5-hour credits",
+          "limit": "credits",
+          "scope": "account"
+        }
+      ],
+      "why": "Each plan carries a 5-hour credit limit as well as the weekly one (28,000 per 5 hours against 140,000 weekly). Only the weekly window was recorded."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "zai-coding-plan",
+        "url": "https://z.ai/subscribe"
+      },
+      "field": "verification_note",
+      "plan_id": "zai-coding-plan.lite",
+      "value": "Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.",
+      "why": "Refresh the verification note to the 1 Dec 2026 check of price and allowance."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "zai-coding-plan",
+        "url": "https://z.ai/subscribe"
+      },
+      "field": "verification_note",
+      "plan_id": "zai-coding-plan.pro",
+      "value": "Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.",
+      "why": "Refresh the verification note to the 1 Dec 2026 check of price and allowance."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "zai-coding-plan",
+        "url": "https://z.ai/subscribe"
+      },
+      "field": "verification_note",
+      "plan_id": "zai-coding-plan.max",
+      "value": "Checked 2026-12-01: list price unchanged on z.ai/subscribe (quarterly discounts of 20% and yearly 30% are promotional). Credit allowances from docs.z.ai/devpack/overview.",
+      "why": "Refresh the verification note to the 1 Dec 2026 check of price and allowance."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "opencode-go-plan",
+        "url": "https://opencode.ai/docs/console/go"
+      },
+      "field": "seat_pricing",
+      "plan_id": "opencode-go.go-teams",
+      "value": {
+        "prices": {
+          "month": {
+            "amount": 20.0,
+            "currency": "USD",
+            "period": "month"
+          }
+        },
+        "usual_minimum": 2
+      },
+      "why": "Go Teams is $20 per member per month with a two-member minimum, so the fee is a seat price with a floor, not a flat plan price."
+    },
+    {
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "opencode-go-plan",
+        "url": "https://opencode.ai/docs/console/go"
+      },
+      "field": "verification_note",
+      "plan_id": "opencode-go.go-teams",
+      "value": "Checked 2026-12-01: $20 per member per month, two-member minimum, every member gets their own limits ($5/month higher than Go on every model).",
+      "why": "Record the seat minimum and per-member behaviour verified on 1 Dec 2026."
+    },
+    {
+      "checked_at": "2026-12-01",
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "anthropic-claude-pricing",
+        "url": "https://claude.com/pricing"
+      },
+      "field": "verification_status",
+      "plan_id": "anthropic.claude-max-5x",
+      "value": "verified",
+      "why": "Max list price re-read on 1 Dec 2026: $100/month unchanged. Moving checked_at forward records the fresh check without changing the status."
+    },
+    {
+      "checked_at": "2026-12-01",
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "anthropic-claude-pricing",
+        "url": "https://claude.com/pricing"
+      },
+      "field": "verification_status",
+      "plan_id": "anthropic.claude-max-20x",
+      "value": "verified",
+      "why": "Ultra list price re-read on 1 Dec 2026: $200/month unchanged. Moving checked_at forward records the fresh check without changing the status."
+    },
+    {
+      "checked_at": "2026-12-01",
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "zai-coding-plan",
+        "url": "https://z.ai/subscribe"
+      },
+      "field": "verification_status",
+      "plan_id": "zai-coding-plan.lite",
+      "value": "verified",
+      "why": "Lite list price re-read on 1 Dec 2026: $18/month unchanged. Moving checked_at forward records the fresh check without changing the status."
+    },
+    {
+      "checked_at": "2026-12-01",
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "zai-coding-plan",
+        "url": "https://z.ai/subscribe"
+      },
+      "field": "verification_status",
+      "plan_id": "zai-coding-plan.pro",
+      "value": "verified",
+      "why": "Pro list price re-read on 1 Dec 2026: $80/month unchanged. Moving checked_at forward records the fresh check without changing the status."
+    },
+    {
+      "checked_at": "2026-12-01",
+      "evidence": {
+        "retrieved_at": "2026-12-01",
+        "source_id": "zai-coding-plan",
+        "url": "https://z.ai/subscribe"
+      },
+      "field": "verification_status",
+      "plan_id": "zai-coding-plan.max",
+      "value": "verified",
+      "why": "Max list price re-read on 1 Dec 2026: $168/month unchanged. Moving checked_at forward records the fresh check without changing the status."
+    }
+  ],
+  "corrections_version": "2026-12-01.1",
+  "note": "Consolidated G08 source review, 1 December 2026. Corrections grouped by intent: A retire the CommandCode Provider plan; B correct the Anthropic Max name and record the published API credit grants; D add the X Subscription team seat tiers; E add the Hugging Face organisation plans after confirming inference eligibility; F record MiniMax M Plan annual tier prices; G add the Z.ai 5-hour credit windows (Tencent credits, Z.ai weekly credits and Copilot monthly credits were already recorded); I record the OpenCode Go Teams seat minimum. Each item carries its own evidence and reason. Nothing here is approved: every material change needs an owner decision before activation."
+}

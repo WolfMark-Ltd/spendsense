@@ -1,0 +1,56 @@
+{
+  "corrections": [
+    {
+      "add_plan": {
+        "access": {
+          "cli": null,
+          "provider_api": true
+        },
+        "billing_arrangement": "prepaid_metered_wallet",
+        "billing_cycle": {
+          "anchor_day": null,
+          "period": "month"
+        },
+        "effective_from": null,
+        "effective_to": null,
+        "entitlements": {
+          "models": {},
+          "reset_policy": {
+            "notes": "A wallet is drawn down, not reset. Credits never expire and roll over.",
+            "type": "none"
+          },
+          "windows": []
+        },
+        "id": "commandcode.provider-credits",
+        "kind": "prepaid",
+        "model_restrictions": [],
+        "name": "Command Code Provider API (credits)",
+        "notes": "OpenAI- and Anthropic-compatible endpoints under /provider/v1/. No monthly fee. Extra credits are never capped. Depends on the separate retirement of the historical $15/month provider plan; do not activate alone.",
+        "price": {
+          "amount": null,
+          "currency": null,
+          "period": "month"
+        },
+        "provider_family": "commandcode",
+        "route_slugs": [
+          "commandcode-provider"
+        ],
+        "seat_pricing": null,
+        "verification": {
+          "checked_at": "2026-12-02",
+          "notes": "Pay as you go from credits bought in Studio > Billing; requests bill at the underlying API rates with no markup; unused credit rolls over. GOAT and above pay API usage from plan allowance; Go needs purchased credits and gets 403 upgrade_required at zero balance.",
+          "source_id": "commandcode-provider-api",
+          "status": "verified"
+        }
+      },
+      "evidence": {
+        "retrieved_at": "2026-12-02",
+        "source_id": "commandcode-provider-api",
+        "url": "https://commandcode.ai/docs/provider"
+      },
+      "why": "The Provider API is a prepaid credit wallet with no monthly fee, so it needs its own row rather than reviving the retired $15 subscription."
+    }
+  ],
+  "corrections_version": "2026-12-02.1",
+  "note": "CommandCode Provider API as a prepaid credit wallet. Separate from the December source review revision and dependent on its retirement of commandcode.provider: activation refuses until that revision is active, and refuses this base once it lands. After the retirement activates at 2026-12-02.1, re-stage the wallet against that catalogue and keep requires; approval must be recorded on the new record. No monthly fee is asserted and no credit-to-USD rate is invented; disputed Go allowance values are untouched."
+}

@@ -16,9 +16,14 @@ and are never read or written by this tool.
     python3 scripts/catalogue-maintain.py approve rev-… --by mark \
         --accept price_changed:opencode-go.go --reject plan_removed:commandcode.team-pro
 
-    # Promote, or roll back a version
+    # Promote, or roll back a version. Activation needs an approved revision
+    # (a complete named approval) and an explicitly approved base catalogue.
     python3 scripts/catalogue-maintain.py activate rev-… --by mark [--dry-run]
     python3 scripts/catalogue-maintain.py rollback 2026-10-30.3 --by mark [--dry-run]
+
+    # After an activation that adds a plan, rebuild the source register and
+    # commit it with plans.json:
+    python3 scripts/register-sources.py --write
 
 Without ``--fixtures`` the sources are fetched over the network; a source the
 register marks ``not_fetched`` is skipped and reported, never guessed at.
@@ -74,6 +79,29 @@ def _print_diff(report: dict) -> None:
         print("\nNothing blocking: only additions or cosmetic changes.")
 
 
+def require_tokens(entries: list[str]) -> list[str]:
+    """Split repeated/comma-separated --requires values, rejecting blanks."""
+    raw = [part for entry in entries for part in entry.split(",")]
+    if any(not part.strip() for part in raw):
+        raise ValueError("--requires contains a blank revision id")
+    return [part.strip() for part in raw]
+
+
+def state_value(text: str):
+    """Type a --require-state value the way the catalogue stores it.
+
+    Numbers and booleans are JSON scalars; anything else stays text. Lists and
+    objects are refused because a field requirement is a single value.
+    """
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return text
+    if isinstance(parsed, (list, dict)):
+        raise ValueError("a required field value must be a scalar")
+    return parsed
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--catalogue-dir", help="catalogue directory (default: ./catalogue)")
@@ -92,6 +120,13 @@ def main(argv: list[str] | None = None) -> int:
     stage_p.add_argument("--with-observations", action="store_true",
                          help="with --corrections, also include the live source diff")
     stage_p.add_argument("--version", help="proposed version (default: next counter)")
+    stage_p.add_argument("--requires", action="append", default=[], metavar="REVISION_ID",
+                         help="a revision that must be activated before this one (repeatable or comma-separated)")
+    stage_p.add_argument("--require-decision", action="append", default=[], metavar="REVISION_ID:KEY",
+                         help="a decision the required revision must have accepted")
+    stage_p.add_argument("--require-state", action="append", default=[], metavar="PLAN_ID:FIELD=VALUE",
+                         help="a plan field the active catalogue must hold, e.g. "
+                              "commandcode.provider:verification.status=retired")
     sub.add_parser("status", help="active version, revisions and archives")
 
     review_p = sub.add_parser("review", help="print a revision's diff")
@@ -172,8 +207,35 @@ def main(argv: list[str] | None = None) -> int:
         if not any(o.get("usable") for o in observations) and not corrections:
             print("No usable observation and no corrections: nothing to stage.", file=sys.stderr)
             return 2
+        try:
+            required = require_tokens(args.requires)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        preconditions = []
+        for entry in args.require_decision:
+            revision_ref, sep, key = entry.partition(":")
+            if not sep or not revision_ref.strip() or not key.strip():
+                print(f"--require-decision expects REVISION_ID:KEY, got {entry!r}", file=sys.stderr)
+                return 2
+            preconditions.append({"kind": "decision", "revision_id": revision_ref.strip(),
+                                  "key": key.strip()})
+        for entry in args.require_state:
+            plan_id, sep, rest = entry.partition(":")
+            field, sep2, value = rest.partition("=")
+            if not sep or not sep2 or not plan_id.strip() or not field.strip():
+                print(f"--require-state expects PLAN_ID:FIELD=VALUE, got {entry!r}", file=sys.stderr)
+                return 2
+            try:
+                typed = state_value(value)
+            except ValueError as exc:
+                print(f"--require-state {entry!r}: {exc}", file=sys.stderr)
+                return 2
+            preconditions.append({"kind": "plan_field", "plan_id": plan_id.strip(),
+                                  "field": field.strip(), "value": typed})
         revision = revisions.stage(cdir, active, observations, snapshots, note=args.note,
-                                   version=args.version, corrections=corrections)
+                                   version=args.version, corrections=corrections,
+                                   requires=required, preconditions=preconditions)
         if args.json:
             print(json.dumps(revisions.review(revision), indent=2, default=str))
         else:
@@ -194,6 +256,14 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print(f"{payload['revision_id']} · {payload['status']} · "
               f"{payload['base_version']} → {payload['proposed_version']}")
+        if payload.get("requires"):
+            print("requires: " + ", ".join(payload["requires"]) + " (activated first)")
+        for requirement in payload.get("preconditions") or []:
+            if requirement["kind"] == "decision":
+                print(f"  needs {requirement['revision_id']} to accept {requirement['key']}")
+            else:
+                print(f"  needs {requirement['plan_id']}.{requirement['field']}"
+                      f" = {requirement['value']!r}")
         print(f"{len(payload['changes'])} change(s): " +
               ", ".join(f"{k}={v}" for k, v in (payload.get('counts') or {}).items()))
         for change in payload["changes"]:
@@ -207,7 +277,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "validate":
         revision = revisions.load_revision(cdir, args.revision_id)
-        problems = revisions.validate(revision, active)
+        if revision.get("status") == "reconciled":
+            problems = revisions.validate(revision, active, catalogue_dir=cdir)
+        else:
+            # The same prerequisites activation enforces, including the approval
+            # record, approved ancestry and hash-bound dependencies.
+            problems = revisions.activation_problems(revision, active, cdir)
         if not problems and revision.get("status") == "reconciled":
             try:
                 publication = revisions.publishable_revision(cdir)

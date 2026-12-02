@@ -59,7 +59,22 @@ CORRECTION_FIELDS = {
     "price": "material",
     "access": "material",
     "model_restrictions": "material",
+    # An authored correction can also record the three plan properties the
+    # parser diff cannot produce: a lifecycle status (retirement), per-seat
+    # pricing, and a published allowance window. Each is validated by the
+    # catalogue loader like any other value.
+    "verification_status": "material",
+    "seat_pricing": "material",
+    "windows": "material",
 }
+
+#: Correction field -> diff action. Default is ``<field>_changed``.
+CORRECTION_ACTIONS = {
+    "verification_status": "verification_changed",
+}
+
+#: Actions in ``build_candidate`` that copy the authored value straight in.
+AUTHORED_FIELD_ACTIONS = ("verification", "seat_pricing", "windows")
 
 
 def now_iso() -> str:
@@ -230,6 +245,15 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
     families = {str(o.get("family")): o for o in observations}
     accepted = {k for k, v in (decisions or {}).items() if str(v).lower() == "accept"}
     price_checks: dict[str, dict[str, Any]] = {}
+    # An explicit, accepted verification status (above all a retirement) is a
+    # lifecycle decision. Price corroboration must not overwrite it.
+    explicit_verification: dict[str, dict[str, Any]] = {}
+    # A retirement note describes the retirement. If the retirement is not
+    # accepted, the note must not be installed over the existing wording.
+    retirement_keys = {str(item.get("plan_id")): str(item.get("key"))
+                       for item in report.get("changes") or []
+                       if item.get("action") == "verification_changed"
+                       and (item.get("after") or {}).get("status") == "retired"}
     changes_by_plan: dict[str, list[dict[str, Any]]] = {}
     for item in report.get("changes") or []:
         changes_by_plan.setdefault(str(item.get("plan_id")), []).append(item)
@@ -245,6 +269,27 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
         if action == "plan_removed":
             plans.pop(pid, None)
         elif action == "plan_added":
+            authored = (change.get("after") or {}).get("plan")
+            if isinstance(authored, Mapping):
+                # An authored row carries its own price, seats and allowances;
+                # the loader below is the authority on whether it is valid.
+                row = json.loads(json.dumps(dict(authored)))
+                row.setdefault("provider_family", change["family"])
+                row.setdefault("kind", "subscription")
+                row.setdefault("billing_cycle", {"anchor_day": None,
+                                                 "period": (row.get("price") or {}).get("period") or "month"})
+                row.setdefault("entitlements", {"models": {}, "reset_policy": {}, "windows": [], "verification": {}})
+                row.setdefault("verification", {"status": "unverified", "checked_at": None,
+                                                "source_id": evidence_source,
+                                                "notes": "Added by a reviewed correction."})
+                row.setdefault("access", {"cli": None, "provider_api": None})
+                row.setdefault("effective_from", None)
+                row.setdefault("effective_to", None)
+                row.setdefault("model_restrictions", [])
+                row.setdefault("notes", "")
+                row.setdefault("route_slugs", [change["family"]])
+                plans[pid] = row
+                continue
             observed = next((r for r in families.get(change["family"], {}).get("plans") or []
                              if r.get("id") == pid), None)
             if observed:
@@ -263,6 +308,14 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
                     "effective_from": None, "effective_to": None, "model_restrictions": [],
                     "notes": "New plan observed by the catalogue check.",
                 }
+        elif action == "verification_refreshed" and pid in plans:
+            # A refresh advances only the date it was checked. Copying the whole
+            # block could restore a stale status over an accepted promotion.
+            after = change.get("after") or {}
+            verification = dict(plans[pid].get("verification") or {})
+            if "checked_at" in after:
+                verification["checked_at"] = after["checked_at"]
+            plans[pid]["verification"] = verification
         elif action.endswith("_changed") and pid in plans and action not in ("price_changed", "currency_changed", "period_changed"):
             row = plans[pid]
             field = action[:-len("_changed")]
@@ -280,10 +333,22 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
             elif field == "verification":
                 row["verification"] = {**(row.get("verification") or {}),
                                        **(change.get("after") or {})}
+                explicit_verification[pid] = dict(change.get("after") or {})
             elif field == "verification_note":
+                retirement_key = retirement_keys.get(pid)
+                if retirement_key and retirement_key not in accepted:
+                    # The note says the plan is retired; without that decision
+                    # the existing status and description must stay together.
+                    continue
                 row["verification"] = {**row.get("verification", {}), "notes": change.get("after")}
             elif field in ("access", "model_restrictions"):
                 row[field] = change.get("after")
+            elif field == "seat_pricing":
+                row["seat_pricing"] = change.get("after")
+            elif field == "windows":
+                entitlements = dict(row.get("entitlements") or {})
+                entitlements["windows"] = change.get("after") or []
+                row["entitlements"] = entitlements
         elif pid in plans:
             row = plans[pid]
             if action == "price_changed":
@@ -311,6 +376,14 @@ def build_candidate(catalogue: Mapping[str, Any], observations: Iterable[Mapping
     for pid, change in price_checks.items():
         row = plans.get(pid)
         if row is None:
+            continue
+        if pid in explicit_verification:
+            # The accepted lifecycle state (for example a retirement) stands;
+            # the price itself was already applied above.
+            continue
+        if (row.get("verification") or {}).get("status") == "retired":
+            # A retirement persists until an accepted verification change says
+            # otherwise; a price-only revision must not revive the plan.
             continue
         observation = families.get(str(change.get("family")))
         observed_row = next((item for item in (observation or {}).get("plans") or []
@@ -423,7 +496,42 @@ def correction_report(catalogue: Mapping[str, Any], corrections: list[dict[str, 
     """Diff authored corrections against the approved catalogue."""
     plans = {p["id"]: p for p in catalogue.get("plans") or []}
     changes = []
+    authored_additions: set[str] = set()
     for correction in corrections:
+        why = str(correction.get("why") or "").strip()
+        evidence = dict(correction.get("evidence") or {})
+        added = correction.get("add_plan")
+        if added is not None:
+            # A plan the vendor sells but no adapter observes: an authored row.
+            # It is material, not merely "review", because an author — not a
+            # parser — is asserting a price.
+            if not isinstance(added, Mapping):
+                raise ValueError("add_plan must be a plan object")
+            plan_id = str(added.get("id") or "").strip()
+            if not plan_id:
+                raise ValueError("add_plan needs a plan id")
+            if plan_id in plans:
+                raise ValueError(f"add_plan targets existing plan {plan_id!r}")
+            if plan_id in authored_additions:
+                raise ValueError(f"add_plan proposes {plan_id!r} more than once")
+            authored_additions.add(plan_id)
+            for required in ("provider_family", "name", "price"):
+                if not added.get(required):
+                    raise ValueError(f"{plan_id}: add_plan needs {required}")
+            if not why:
+                raise ValueError(f"{plan_id}: an added plan needs a reason")
+            if not evidence.get("source_id"):
+                raise ValueError(f"{plan_id}: an added plan needs source evidence")
+            authored_change = _change(
+                plan_id, str(added.get("provider_family")), "plan_added",
+                after={"plan": dict(added)},
+                evidence=evidence,
+                summary=(f"New plan {added.get('name')} at "
+                         f"{_price_text(added.get('price'))} — {why}"),
+                materiality="material")
+            authored_change["authored"] = True
+            changes.append(authored_change)
+            continue
         plan_id = str(correction.get("plan_id") or "")
         field = str(correction.get("field") or "")
         if field not in CORRECTION_FIELDS:
@@ -431,20 +539,38 @@ def correction_report(catalogue: Mapping[str, Any], corrections: list[dict[str, 
         plan = plans.get(plan_id)
         if plan is None:
             raise ValueError(f"correction targets unknown plan {plan_id!r}")
-        if not str(correction.get("why") or "").strip():
+        if not why:
             raise ValueError(f"{plan_id}.{field}: a correction needs a reason")
         before = _field_value(plan, field)
-        after = correction.get("value")
+        value = correction.get("value")
+        # ``verification_status`` is the one field whose stored shape is a dict:
+        # the loader keeps status, checked_at, source_id and notes together.
+        if field == "verification_status":
+            after = {"status": value,
+                     "checked_at": correction.get("checked_at",
+                                                  (plan.get("verification") or {}).get("checked_at"))}
+        elif field == "windows":
+            after = _normalise_windows(value)
+        else:
+            after = value
         if before == after:
             continue
-        evidence = dict(correction.get("evidence") or {})
         if not evidence.get("source_id"):
             evidence["source_id"] = (plan.get("verification") or {}).get("source_id")
+        action = CORRECTION_ACTIONS.get(field, f"{field}_changed")
+        materiality = CORRECTION_FIELDS[field]
+        if field == "verification_status" and isinstance(before, Mapping) \
+                and isinstance(after, Mapping) and before.get("status") == after.get("status"):
+            # The status did not move; only the date it was checked did. A
+            # re-read is not a subscription change: it must never block
+            # activation and must never become a news event.
+            action = "verification_refreshed"
+            materiality = "cosmetic"
         authored_change = _change(
-            plan_id, str(plan.get("provider_family")), f"{field}_changed",
+            plan_id, str(plan.get("provider_family")), action,
             before=before, after=after, evidence=evidence,
-            summary=f"{plan.get('name') or plan_id}: {field} {before!r} → {after!r} — {correction['why']}",
-            materiality=CORRECTION_FIELDS[field])
+            summary=f"{plan.get('name') or plan_id}: {field} {before!r} → {after!r} — {why}",
+            materiality=materiality)
         authored_change["authored"] = True
         changes.append(authored_change)
     changes.sort(key=lambda c: (c["family"], c["plan_id"], c["action"]))
@@ -454,6 +580,21 @@ def correction_report(catalogue: Mapping[str, Any], corrections: list[dict[str, 
     blocking = [c["key"] for c in changes if c["materiality"] in ("material", "ambiguous")]
     return {"changes": changes, "counts": counts, "blocking": blocking,
             "requires_owner": bool(blocking)}
+
+
+def _normalise_windows(windows: Any) -> list[dict[str, Any]]:
+    """Structural window shape, in the loader's id order.
+
+    The loader sorts windows by id and derives scope_explicit. Comparing or
+    storing the authored order would re-report the same windows as a change on
+    every re-stage.
+    """
+    entries = list(windows or [])
+    if any(not isinstance(window, Mapping) for window in entries):
+        raise ValueError("windows must be objects, not malformed entries")
+    cleaned = [{k: v for k, v in window.items() if k != "scope_explicit"}
+               for window in entries]
+    return sorted(cleaned, key=lambda window: str(window.get("id") or ""))
 
 
 def _field_value(plan: Mapping[str, Any], field: str) -> Any:
@@ -469,12 +610,93 @@ def _field_value(plan: Mapping[str, Any], field: str) -> Any:
         return (plan.get("verification") or {}).get("notes") or ""
     if field == "price":
         return {k: (plan.get("price") or {}).get(k) for k in ("amount", "currency", "period")}
+    if field == "verification_status":
+        verification = plan.get("verification") or {}
+        return {"status": verification.get("status"),
+                "checked_at": verification.get("checked_at")}
+    if field == "seat_pricing":
+        return plan.get("seat_pricing")
+    if field == "windows":
+        # The loader derives ``scope_explicit`` from ``scope``; compare and store
+        # the authored shape rather than the derived one.
+        return _normalise_windows((plan.get("entitlements") or {}).get("windows"))
     return plan.get(field)
+
+
+_REVISION_ID_RE = re.compile(r"rev-[A-Za-z0-9._-]{1,100}")
+
+
+def _normalise_requires(catalogue_dir: Path | str, requires: Optional[Iterable[str]],
+                        *, revision_id: Optional[str] = None) -> list[str]:
+    """Validate the revisions this one depends on.
+
+    The dependency is a hard activation precondition, not a note: a dependent
+    revision must not be applied on its own. Ids are stored in order and
+    de-duplicated; an id that does not name a staged revision is an error, so a
+    typo cannot become a silently unenforced dependency.
+    """
+    cleaned: list[str] = []
+    for entry in requires or []:
+        revision = str(entry or "").strip()
+        if not revision:
+            raise ValueError("required revision id is blank")
+        if not _REVISION_ID_RE.fullmatch(revision):
+            raise ValueError(f"required revision id is invalid: {revision!r}")
+        if revision_id and revision == revision_id:
+            raise ValueError("a revision cannot require itself")
+        if revision in cleaned:
+            continue
+        try:
+            load_revision(catalogue_dir, revision)
+        except KeyError as exc:
+            raise ValueError(f"required revision {revision} does not exist") from exc
+        cleaned.append(revision)
+    return cleaned
+
+
+def _normalise_preconditions(requires: Iterable[str],
+                             preconditions: Optional[Iterable[Mapping[str, Any]]],
+                             *, revision_id: str) -> list[dict[str, Any]]:
+    """Validate preconditions on a dependency's decisions and resulting state.
+
+    Activating the predecessor is not enough: it may have accepted other changes
+    while rejecting the one a dependent revision actually needs. A precondition
+    names either an accepted decision on a required revision or a plan field the
+    active catalogue must hold after that revision lands.
+    """
+    required_ids = list(requires)
+    cleaned: list[dict[str, Any]] = []
+    for entry in preconditions or []:
+        if not isinstance(entry, Mapping):
+            raise ValueError("a precondition must be an object")
+        kind = str(entry.get("kind") or "")
+        if kind == "decision":
+            required = str(entry.get("revision_id") or "").strip()
+            key = str(entry.get("key") or "").strip()
+            if required not in required_ids:
+                raise ValueError(f"precondition decision names {required or 'no revision'} outside requires")
+            if not key:
+                raise ValueError("precondition decision needs a decision key")
+            cleaned.append({"kind": "decision", "revision_id": required, "key": key})
+        elif kind == "plan_field":
+            plan_id = str(entry.get("plan_id") or "").strip()
+            field = str(entry.get("field") or "").strip()
+            if not plan_id or not field or "value" not in entry:
+                raise ValueError("precondition plan_field needs plan_id, field and value")
+            if isinstance(entry.get("value"), (list, dict)):
+                raise ValueError("precondition plan_field value must be a scalar")
+            cleaned.append({"kind": "plan_field", "plan_id": plan_id, "field": field,
+                            "value": entry.get("value")})
+        else:
+            raise ValueError(f"unknown precondition kind {kind!r}")
+    return cleaned
 
 
 def stage(catalogue_dir: Path | str, catalogue: Mapping[str, Any], observations: list[dict[str, Any]],
           snapshots: list[dict[str, Any]], *, note: str = "", version: Optional[str] = None,
-          corrections: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
+          corrections: Optional[list[dict[str, Any]]] = None,
+          requires: Optional[Iterable[str]] = None,
+          preconditions: Optional[Iterable[Mapping[str, Any]]] = None) -> dict[str, Any]:
     """Write a staged revision. Never touches the active catalogue."""
     corrections = list(corrections or [])
     if corrections:
@@ -494,6 +716,9 @@ def stage(catalogue_dir: Path | str, catalogue: Mapping[str, Any], observations:
     base_version = str(catalogue.get("catalogue_version") or "")
     next_version = version or next_catalogue_version(base_version, catalogue_dir)
     revision_id = f"rev-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{_sha(json.dumps(report['changes'], sort_keys=True, default=str))}"
+    required = _normalise_requires(catalogue_dir, requires, revision_id=revision_id)
+    required_preconditions = _normalise_preconditions(
+        required, preconditions, revision_id=revision_id)
     revision = {
         "revision_id": revision_id,
         "created_at": now_iso(),
@@ -511,6 +736,12 @@ def stage(catalogue_dir: Path | str, catalogue: Mapping[str, Any], observations:
         "applied_version": None,
         "history": [],
     }
+    if required:
+        # A revision that only makes sense on top of another one (the prepaid
+        # wallet after the retirement) names it, and activation enforces it.
+        revision["requires"] = required
+    if required_preconditions:
+        revision["preconditions"] = required_preconditions
     _write_json(revisions_dir(catalogue_dir) / f"{revision_id}.json", revision)
     return revision
 
@@ -575,7 +806,8 @@ def next_catalogue_version(version: str, catalogue_dir: Any = None,
 # ---------------------------------------------------------------------------
 
 def validate(revision: Mapping[str, Any], catalogue: Mapping[str, Any],
-             decisions: Mapping[str, str] | None = None) -> list[str]:
+             decisions: Mapping[str, str] | None = None,
+             *, catalogue_dir: Path | str | None = None) -> list[str]:
     """Everything that must hold before a revision may be activated."""
     problems: list[str] = []
     decisions = {str(k): str(v).lower() for k, v in (decisions if decisions is not None
@@ -603,6 +835,29 @@ def validate(revision: Mapping[str, Any], catalogue: Mapping[str, Any],
     for change in report.get("changes") or []:
         if not (change.get("evidence") or {}).get("source_id"):
             problems.append(f"{change['key']}: change has no source evidence")
+    if revision.get("requires"):
+        if catalogue_dir is None:
+            # Shape only: existence is proved where the directory is known
+            # (staging, the CLI and activation itself).
+            for entry in revision.get("requires") or []:
+                revision_ref = str(entry or "").strip()
+                if not _REVISION_ID_RE.fullmatch(revision_ref):
+                    problems.append(f"dependency: required revision id is invalid: {revision_ref!r}")
+                elif revision_ref == str(revision.get("revision_id") or ""):
+                    problems.append("dependency: a revision cannot require itself")
+        else:
+            try:
+                _normalise_requires(catalogue_dir, revision.get("requires"),
+                                    revision_id=str(revision.get("revision_id") or ""))
+            except (ValueError, OSError) as exc:
+                problems.append(f"dependency: {exc}")
+    if revision.get("preconditions"):
+        try:
+            _normalise_preconditions(revision.get("requires") or [],
+                                     revision.get("preconditions"),
+                                     revision_id=str(revision.get("revision_id") or ""))
+        except (ValueError, TypeError) as exc:
+            problems.append(f"precondition: {exc}")
     try:
         candidate = build_candidate(catalogue, revision.get("observations") or [], report,
                                     decisions, version=str(revision.get("proposed_version")))
@@ -654,6 +909,8 @@ def review(revision: Mapping[str, Any]) -> dict[str, Any]:
         "blocking": report.get("blocking") or [],
         "changes": changes,
         "sources": revision.get("sources") or [],
+        "requires": revision.get("requires") or [],
+        "preconditions": revision.get("preconditions") or [],
         "decisions": revision.get("decisions") or {},
         "approvals": revision.get("approvals") or [],
         "requires_owner": bool(report.get("blocking")) or revision.get("status") == "reconciled",
@@ -695,7 +952,7 @@ def approve(catalogue_dir: Path | str, revision_id: str, decisions: Mapping[str,
         outstanding = [str(change.get("key") or "") for change in changes
                        if revision["decisions"].get(str(change.get("key") or ""))
                        not in ("accept", "reject")]
-        problems = validate(revision, active)
+        problems = validate(revision, active, catalogue_dir=catalogue_dir)
         revision["approvals"] = [*(revision.get("approvals") or []),
                                  {"by": by, "at": now_iso(), "note": note,
                                   "kind": "owner_review", "complete": not outstanding,
@@ -710,7 +967,7 @@ def approve(catalogue_dir: Path | str, revision_id: str, decisions: Mapping[str,
                                  {"by": by, "at": now_iso(), "note": note,
                                   "complete": not outstanding, "outstanding": outstanding}]
         active = catalogue if catalogue is not None else _load_active(catalogue_dir)
-        problems = validate(revision, active)
+        problems = validate(revision, active, catalogue_dir=catalogue_dir)
         revision["validation"] = {"ok": not problems, "problems": problems}
     _write_json(revisions_dir(catalogue_dir) / f"{revision_id}.json", revision)
     return revision
@@ -722,6 +979,116 @@ def approve(catalogue_dir: Path | str, revision_id: str, decisions: Mapping[str,
 
 def _load_active(catalogue_dir: Path | str) -> dict[str, Any]:
     return mem.load_plan_catalogue(Path(catalogue_dir) / "plans.json")
+
+
+def _has_named_approval(revision: Mapping[str, Any]) -> bool:
+    return any(isinstance(item, Mapping)
+               and item.get("complete") is True
+               and isinstance(item.get("by"), str)
+               and item["by"].strip()
+               for item in revision.get("approvals") or [])
+
+
+def activation_problems(revision: Mapping[str, Any], catalogue: Mapping[str, Any],
+                        catalogue_dir: Path | str, *,
+                        raw_bytes: Optional[bytes] = None,
+                        decisions: Mapping[str, str] | None = None) -> list[str]:
+    """Every prerequisite for activation, in one place.
+
+    ``validate`` proves the revision's content; this adds the financial gates:
+    approved status, a complete named approval, approved ancestry and
+    hash-bound dependencies. ``activate`` and the CLI ``validate`` both call
+    this, so the command cannot report PASS for something activation refuses.
+    """
+    problems = validate(revision, catalogue, decisions, catalogue_dir=catalogue_dir)
+    base = str(revision.get("base_version") or "")
+    active_version = str(catalogue.get("catalogue_version") or "")
+    if active_version != base:
+        problems.append(
+            f"revision base {base or 'unknown'} does not match the active catalogue "
+            f"{active_version or 'unknown'}; re-stage against the current version")
+    status = str(revision.get("status") or "")
+    if status != "approved":
+        problems.append(f"revision is {status or 'unknown'}, not approved")
+    if not _has_named_approval(revision):
+        problems.append("no complete named approval is recorded")
+    if raw_bytes is None:
+        raw_bytes = (Path(catalogue_dir) / "plans.json").read_bytes()
+    evidence = ancestry_evidence(catalogue_dir, raw_bytes=raw_bytes)
+    if evidence["state"] != "approved":
+        problems.append(
+            f"catalogue ancestry is not explicitly approved ({evidence['state']}): "
+            f"{evidence['catalogue_version'] or 'unknown'} SHA-256 "
+            f"{evidence['catalogue_sha256'][:12]}… needs exactly one hash-bound approved record")
+    digest = evidence["catalogue_sha256"]
+    dependencies: dict[str, Mapping[str, Any]] = {}
+    for entry in revision.get("requires") or []:
+        try:
+            required_id = _normalise_requires(catalogue_dir, [entry],
+                                              revision_id=str(revision.get("revision_id") or ""))[0]
+        except (ValueError, OSError) as exc:
+            problems.append(f"dependency: {exc}")
+            continue
+        try:
+            dependency = load_revision(catalogue_dir, required_id)
+        except KeyError:
+            problems.append(f"required revision {required_id} is missing")
+            continue
+        dependencies[required_id] = dependency
+        dep_status = str(dependency.get("status") or "")
+        if dep_status != "activated":
+            problems.append(f"required revision {required_id} is {dep_status!r}; activate it first")
+            continue
+        landed = str(dependency.get("applied_version") or "")
+        if landed != base:
+            problems.append(
+                f"required revision {required_id} landed at {landed or 'unknown'}, not {base}; "
+                f"re-stage this revision against {landed}")
+        if dependency.get("active_catalogue_sha256") != digest:
+            problems.append(
+                f"required revision {required_id} did not produce the active catalogue bytes")
+        if not _has_named_approval(dependency):
+            problems.append(f"required revision {required_id} has no complete named approval")
+    try:
+        requirements = _normalise_preconditions(
+            revision.get("requires") or [], revision.get("preconditions"),
+            revision_id=str(revision.get("revision_id") or ""))
+    except (ValueError, TypeError) as exc:
+        problems.append(f"precondition: {exc}")
+        requirements = []
+    for requirement in requirements:
+        kind = str(requirement.get("kind") or "")
+        if kind == "decision":
+            required_id = str(requirement.get("revision_id") or "")
+            key = str(requirement.get("key") or "")
+            dependency = dependencies.get(required_id)
+            if dependency is None:
+                continue
+            if (dependency.get("decisions") or {}).get(key) != "accept":
+                problems.append(
+                    f"required decision {key} on {required_id} was not accepted")
+        elif kind == "plan_field":
+            plan_id = str(requirement.get("plan_id") or "")
+            field = str(requirement.get("field") or "")
+            expected = requirement.get("value")
+            plan = next((item for item in catalogue.get("plans") or []
+                         if item.get("id") == plan_id), None)
+            if plan is None:
+                problems.append(f"required plan {plan_id} is missing from the active catalogue")
+                continue
+            actual: Any = plan
+            present = True
+            for part in field.split("."):
+                if not isinstance(actual, Mapping) or part not in actual:
+                    present = False
+                    break
+                actual = actual[part]
+            if not present:
+                problems.append(f"required plan state {plan_id}.{field} does not exist")
+            elif actual != expected:
+                problems.append(
+                    f"required plan state {plan_id}.{field} is {actual!r}, not {expected!r}")
+    return problems
 
 
 def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
@@ -743,17 +1110,9 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
     with _locked(target):
         raw_bytes, raw = _read_raw(target)
         active = mem.load_plan_catalogue(raw)
-        base = str(revision.get("base_version") or "")
-        current = str(raw.get("catalogue_version") or "")
-        if current != base:
-            raise ValueError(
-                f"revision base {base or 'unknown'} does not match the active catalogue "
-                f"{current or 'unknown'}; re-stage against the current version")
-        problems = validate(revision, active)
+        problems = activation_problems(revision, active, catalogue_dir, raw_bytes=raw_bytes)
         if problems:
             raise ValueError("revision cannot be activated: " + "; ".join(problems[:6]))
-        if str(revision.get("status")) not in ("approved", "staged"):
-            raise ValueError(f"revision status is {revision.get('status')!r}")
         candidate = build_candidate(raw, revision.get("observations") or [], revision.get("diff") or {},
                                     revision.get("decisions") or {},
                                     version=str(revision.get("proposed_version")))
@@ -892,61 +1251,121 @@ def reconcile(catalogue_dir: Path | str, revision_id: str, *, base_version: str,
             "reconciled": True, "approval_required": True}
 
 
+def _approved_record(revision: Mapping[str, Any], version: str, digest: str) -> bool:
+    """Whether one revision record is explicit, hash-bound approval of ``version``.
+
+    This is the single definition used by both publication and ancestry: status
+    activated or reconciled, the applied version, the exact catalogue SHA-256, a
+    clean validation, a named complete approval, decided blocking changes, and
+    the matching history/provenance entries. A record that agrees on version but
+    not on bytes is not evidence.
+    """
+    status = str(revision.get("status") or "")
+    if status not in ("activated", "reconciled"):
+        return False
+    if revision.get("proposed_version") != version or revision.get("applied_version") != version:
+        return False
+    if revision.get("active_catalogue_sha256") != digest:
+        return False
+    if not (revision.get("validation") or {}).get("ok"):
+        return False
+    approvals = revision.get("approvals") or []
+    named_complete = [item for item in approvals
+                      if isinstance(item, Mapping)
+                      and item.get("complete") is True
+                      and isinstance(item.get("by"), str)
+                      and item["by"].strip()]
+    if not named_complete:
+        return False
+    decisions = revision.get("decisions") or {}
+    blocking = (revision.get("diff") or {}).get("blocking") or []
+    if any(decisions.get(key) not in ("accept", "reject") for key in blocking):
+        return False
+    history = revision.get("history") or []
+    if status == "activated":
+        if not any(item.get("action") == "activated" and item.get("version") == version
+                   for item in history):
+            return False
+    else:
+        provenance = revision.get("reconciliation") or {}
+        change_keys = {str(item.get("key") or "")
+                       for item in (revision.get("diff") or {}).get("changes") or []}
+        if (provenance.get("kind") != "github_merge_provenance"
+                or not str(provenance.get("source_ref") or "").startswith(
+                    "https://github.com/WolfMark-Ltd/spendsense/pull/")
+                or not re.fullmatch(r"[0-9a-f]{40}", str(provenance.get("source_commit") or ""))
+                or provenance.get("active_catalogue_sha256") != digest
+                or any(decisions.get(key) != "accept" for key in change_keys)
+                or not any(item.get("action") == "reconciled" for item in history)
+                or not any(item.get("kind") == "owner_review"
+                           and item.get("complete") is True
+                           and isinstance(item.get("by"), str)
+                           and item["by"].strip() for item in named_complete)):
+            return False
+    return True
+
+
+def ancestry_evidence(catalogue_dir: Path | str, *,
+                      raw_bytes: Optional[bytes] = None) -> dict[str, Any]:
+    """Explicit, hash-bound approval of the catalogue a revision builds on.
+
+    Zero matching records is ``unapproved``; two or more is ``ambiguous`` and is
+    never resolved by picking one. Activating a later revision is allowed only
+    from ``approved``: a revision's own approval must not launder the ancestry
+    it was staged against.
+    """
+    target = Path(catalogue_dir) / "plans.json"
+    data = raw_bytes if raw_bytes is not None else target.read_bytes()
+    raw = json.loads(data.decode("utf-8-sig"))
+    version = str(raw.get("catalogue_version") or "")
+    digest = hashlib.sha256(data).hexdigest()
+    matches = []
+    for revision in list_revisions(catalogue_dir):
+        if not _approved_record(revision, version, digest):
+            continue
+        approvals = revision.get("approvals") or []
+        named = [item for item in approvals
+                 if isinstance(item, Mapping) and item.get("complete") is True
+                 and isinstance(item.get("by"), str) and item["by"].strip()]
+        matches.append({
+            "revision_id": revision.get("revision_id"),
+            "status": revision.get("status"),
+            "approved_by": named[-1].get("by") if named else None,
+            "approved_at": named[-1].get("at") if named else None,
+            "active_catalogue_sha256": digest,
+        })
+    state = ("approved" if len(matches) == 1 else
+             "ambiguous" if len(matches) > 1 else "unapproved")
+    return {"state": state, "catalogue_version": version, "catalogue_sha256": digest,
+            "matches": matches}
+
+
 def publishable_revision(catalogue_dir: Path | str) -> dict[str, Any]:
     target = Path(catalogue_dir) / "plans.json"
     raw_bytes, raw = _read_raw(target)
     active = mem.load_plan_catalogue(raw)
     active_version = str(active.get("catalogue_version") or "")
     digest = hashlib.sha256(raw_bytes).hexdigest()
-    matches = []
-    for revision in list_revisions(catalogue_dir):
-        status = str(revision.get("status") or "")
-        if status not in ("activated", "reconciled"):
-            continue
-        if revision.get("proposed_version") != active_version or revision.get("applied_version") != active_version:
-            continue
-        if revision.get("active_catalogue_sha256") != digest:
-            continue
-        if not (revision.get("validation") or {}).get("ok"):
-            continue
-        approvals = revision.get("approvals") or []
-        named_complete = [item for item in approvals
-                          if isinstance(item, Mapping)
-                          and item.get("complete") is True
-                          and isinstance(item.get("by"), str)
-                          and item["by"].strip()]
-        if not named_complete:
-            continue
-        decisions = revision.get("decisions") or {}
-        blocking = (revision.get("diff") or {}).get("blocking") or []
-        if any(decisions.get(key) not in ("accept", "reject") for key in blocking):
-            continue
-        history = revision.get("history") or []
-        if status == "activated":
-            if not any(item.get("action") == "activated" and item.get("version") == active_version
-                       for item in history):
-                continue
-        else:
-            provenance = revision.get("reconciliation") or {}
-            change_keys = {str(item.get("key") or "")
-                           for item in (revision.get("diff") or {}).get("changes") or []}
-            if (provenance.get("kind") != "github_merge_provenance"
-                    or not str(provenance.get("source_ref") or "").startswith(
-                        "https://github.com/WolfMark-Ltd/spendsense/pull/")
-                    or not re.fullmatch(r"[0-9a-f]{40}", str(provenance.get("source_commit") or ""))
-                    or provenance.get("active_catalogue_sha256") != digest
-                    or any(decisions.get(key) != "accept" for key in change_keys)
-                    or not any(item.get("action") == "reconciled" for item in history)
-                    or not any(item.get("kind") == "owner_review"
-                               and item.get("complete") is True
-                               and isinstance(item.get("by"), str)
-                               and item["by"].strip() for item in named_complete)):
-                continue
-        matches.append(revision)
+    matches = [revision for revision in list_revisions(catalogue_dir)
+               if _approved_record(revision, active_version, digest)]
     if len(matches) != 1:
         raise ValueError(f"active catalogue {active_version or 'unknown'} has {len(matches)} unique approved revision records")
     return matches[0]
 
+
+def publishable_changes(revision: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Changes a subscription-news bridge may publish.
+
+    A change must be ``material`` *and* explicitly accepted. Rejected material
+    changes preserve the old catalogue value, so publishing them would announce
+    something that was not applied. A verification-only re-read is
+    ``verification_refreshed`` with ``cosmetic`` materiality and is excluded by
+    construction, so it can never become a subscription event.
+    """
+    decisions = revision.get("decisions") or {}
+    return [dict(change) for change in (revision.get("diff") or {}).get("changes") or []
+            if change.get("materiality") == "material"
+            and str(decisions.get(change.get("key"), "")).lower() == "accept"]
 
 def rollback(catalogue_dir: Path | str, version: str, *, by: str, dry_run: bool = False,
              reason: str = "") -> dict[str, Any]:
@@ -996,6 +1415,7 @@ def status(catalogue_dir: Path | str) -> dict[str, Any]:
         "archived": archived,
         "revisions": [{"revision_id": r.get("revision_id"), "status": r.get("status"),
                        "created_at": r.get("created_at"),
+                       "requires": r.get("requires") or [],
                        "applied_version": r.get("applied_version"),
                        "active_catalogue_sha256": r.get("active_catalogue_sha256"),
                        "changes": len((r.get("diff") or {}).get("changes") or []),
