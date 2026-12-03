@@ -236,9 +236,10 @@ python3 -m venv .venv
 
 With [uv](https://docs.astral.sh/uv/) instead: `uv venv .venv && uv pip install --python .venv/bin/python fastapi httpx`, then run the tests as above.
 
-Use Node.js 22.13 or later on the 22.x line, or Node.js 24 or later. Install the
-UI test dependencies with `npm ci --prefix test/harness`, then run the browserless
-JavaScript checks during development:
+The UI test harness requires Node.js 22.22.2 or later on the 22.x line, 24.15.0
+or later on the 24.x line, or 26.0.0 or later. These minimums come from jsdom 31
+and are enforced by npm during `npm ci --prefix test/harness`. Then run the
+browserless JavaScript checks during development:
 
 ```bash
 bash scripts/node-tests.sh browserless
