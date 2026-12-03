@@ -334,7 +334,15 @@ def plans_payload(catalogue: Optional[Mapping[str, Any]] = None, *,
                             if p["price"]["amount"] is not None and p["verification"]["status"] == "verified"),
             "provisional": sum(1 for p in book.get("plans") or []
                                if p["price"]["amount"] is not None and p["verification"]["status"] == "provisional"),
-            "placeholders": sum(1 for p in book.get("plans") or [] if p["price"]["amount"] is None),
+            # A retired plan is kept for existing memberships but is no longer
+            # sold. Without its own bucket a priced retired plan is counted in
+            # "plans" and in no other total, so the headline numbers silently
+            # fail to add up.
+            "retired": sum(1 for p in book.get("plans") or []
+                           if p["verification"]["status"] == "retired"),
+            "placeholders": sum(1 for p in book.get("plans") or []
+                                if p["price"]["amount"] is None
+                                and p["verification"]["status"] != "retired"),
         },
     }
 

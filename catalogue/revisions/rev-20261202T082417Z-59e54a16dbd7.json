@@ -1,6 +1,17 @@
 {
-  "applied_version": null,
-  "approvals": [],
+  "activated_at": "2026-12-03T20:18:35+00:00",
+  "activated_by": "Mark",
+  "active_catalogue_sha256": "867553567227451a48dfd3a53b63687e65eaf3d84c871036ecf1857baf36ca25",
+  "applied_version": "2026-12-02.1",
+  "approvals": [
+    {
+      "at": "2026-12-03T20:18:09+00:00",
+      "by": "Mark",
+      "complete": true,
+      "note": "Owner instruction 2026-12-03 (WP63): accept all 16 material changes, having confirmed MiniMax tier-price pairing (Go 1x $220, Explore 3x $550, Build 7.5x $1320), HF Team single-fee seat maths, and Claude API credit semantics (credit grant, not usage allowance). Scale tier and MiniMax legacy row deferred to a follow-up revision.",
+      "outstanding": []
+    }
+  ],
   "base_version": "2026-11-06.1",
   "corrections": [
     {
@@ -929,7 +940,24 @@
     }
   ],
   "created_at": "2026-12-02T08:24:17+00:00",
-  "decisions": {},
+  "decisions": {
+    "plan_added:huggingface.enterprise": "accept",
+    "plan_added:huggingface.team": "accept",
+    "plan_added:minimax-m-plan.build": "accept",
+    "plan_added:minimax-m-plan.explore": "accept",
+    "plan_added:minimax-m-plan.go": "accept",
+    "plan_added:x-subscription.teams-super": "accept",
+    "plan_added:x-subscription.teams-ultra": "accept",
+    "seat_pricing_changed:opencode-go.go-teams": "accept",
+    "seat_pricing_changed:x-subscription.teams": "accept",
+    "verification_changed:commandcode.provider": "accept",
+    "verification_changed:x-subscription.teams": "accept",
+    "windows_changed:anthropic.claude-max-20x": "accept",
+    "windows_changed:anthropic.claude-max-5x": "accept",
+    "windows_changed:zai-coding-plan.lite": "accept",
+    "windows_changed:zai-coding-plan.max": "accept",
+    "windows_changed:zai-coding-plan.pro": "accept"
+  },
   "diff": {
     "blocking": [
       "windows_changed:anthropic.claude-max-20x",
@@ -2209,11 +2237,46 @@
     },
     "requires_owner": true
   },
-  "history": [],
+  "history": [
+    {
+      "action": "decided",
+      "at": "2026-12-03T20:18:09+00:00",
+      "by": "Mark",
+      "decisions": {
+        "plan_added:huggingface.enterprise": "accept",
+        "plan_added:huggingface.team": "accept",
+        "plan_added:minimax-m-plan.build": "accept",
+        "plan_added:minimax-m-plan.explore": "accept",
+        "plan_added:minimax-m-plan.go": "accept",
+        "plan_added:x-subscription.teams-super": "accept",
+        "plan_added:x-subscription.teams-ultra": "accept",
+        "seat_pricing_changed:opencode-go.go-teams": "accept",
+        "seat_pricing_changed:x-subscription.teams": "accept",
+        "verification_changed:commandcode.provider": "accept",
+        "verification_changed:x-subscription.teams": "accept",
+        "windows_changed:anthropic.claude-max-20x": "accept",
+        "windows_changed:anthropic.claude-max-5x": "accept",
+        "windows_changed:zai-coding-plan.lite": "accept",
+        "windows_changed:zai-coding-plan.max": "accept",
+        "windows_changed:zai-coding-plan.pro": "accept"
+      },
+      "note": "Owner instruction 2026-12-03 (WP63): accept all 16 material changes, having confirmed MiniMax tier-price pairing (Go 1x $220, Explore 3x $550, Build 7.5x $1320), HF Team single-fee seat maths, and Claude API credit semantics (credit grant, not usage allowance). Scale tier and MiniMax legacy row deferred to a follow-up revision."
+    },
+    {
+      "action": "activated",
+      "at": "2026-12-03T20:18:35+00:00",
+      "by": "Mark",
+      "version": "2026-12-02.1"
+    }
+  ],
   "note": "G08 consolidated source review, restaged 2 Dec 2026 after the PR #143 review round. Corrections: retire CommandCode Provider (note tied to the retirement decision); Claude Max + API credits; HF Team/Enterprise (Enterprise custom-priced with the $500 conflict stated; pooled $2/seat/month compute credits separated from the PRO grant); ChatGPT Business conditional single-seat guidance; X team seat tiers; MiniMax annual prices; Z.ai 5-hour credits; OpenCode Teams minimum. Activation requires explicit hash-bound approval of 2026-11-06.1.",
   "observations": [],
   "proposed_version": "2026-12-02.1",
   "revision_id": "rev-20261202T082417Z-59e54a16dbd7",
   "sources": [],
-  "status": "staged"
+  "status": "activated",
+  "validation": {
+    "ok": true,
+    "problems": []
+  }
 }

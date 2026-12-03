@@ -1,12 +1,13 @@
 {
-  "generated_at": "2026-12-02T00:05:00Z",
+  "generated_at": "2026-12-03T21:30:00Z",
   "notes": [
     "One row per source the catalogue cites. A row is evidence provenance, not coverage: 'parsed' is true only where an adapter exists.",
     "evidence_kind is closed: price_page, token_price_page, product_page, docs_only, balance_api, aggregator, cannot_price.",
     "'complete' means the page enumerates the whole family, so a missing plan is evidence of removal; otherwise a missing plan is ambiguous.",
     "retrieved_at is null when the page was not read in this pass. It is never back-dated or forward-dated to look tidier.",
     "Register hand-corrected on 2026-12-01/02 by the G08 source review: four URL problems fixed (kimi/moonshot, minimax, volcengine, xai-grok), one duplicate marked as an alias, and retrieved_at moved forward only on rows that were actually re-read. No family, adapter, evidence_kind, complete flag or cited_by entry changed.",
-    "Alias rows carry no cited_by: a citation belongs to the canonical row so coverage is counted once. Aliases retained: minimax-coding-plan, moonshot-coding-plan, ollama-cloud-pricing, xai-grok-pricing."
+    "Alias rows carry no cited_by: a citation belongs to the canonical row so coverage is counted once. Aliases retained: minimax-coding-plan, moonshot-coding-plan, ollama-cloud-pricing, xai-grok-pricing.",
+    "2026-12-03 (WP63): minimax-m-plan repointed to the M Plan product page and reclassified docs_only -> price_page, because the annual tier prices are stated there and were read there on 2026-12-01. plans.json still records the docs URL, so the correction lives here."
   ],
   "sources": [
     {
@@ -154,7 +155,9 @@
     {
       "adapter": "huggingface_pricing",
       "cited_by": [
-        "huggingface.pro"
+        "huggingface.enterprise",
+        "huggingface.pro",
+        "huggingface.team"
       ],
       "complete": false,
       "evidence_kind": "price_page",
@@ -221,19 +224,22 @@
     {
       "adapter": "manual",
       "cited_by": [
-        "minimax-coding-plan.standard"
+        "minimax-coding-plan.standard",
+        "minimax-m-plan.build",
+        "minimax-m-plan.explore",
+        "minimax-m-plan.go"
       ],
       "complete": false,
-      "evidence_kind": "docs_only",
+      "evidence_kind": "price_page",
       "family": "minimax-coding-plan",
-      "fetched_url": "https://platform.minimax.io/docs/m-plan/intro.md",
+      "fetched_url": "https://www.minimax.io/m-plan",
       "http_status": 200,
       "id": "minimax-m-plan",
-      "notes": "M Plan intro: individual subscription with Go/Explore/Build tiers (1x/3x/7.5x), usable in coding tools via MiniMax Code or an M Plan API key. No price on any fetchable page; checkout is a JS shell.",
+      "notes": "M Plan product page states Go $220/yr (list $264), Explore $550/yr (list $660) and Build $1,320/yr (list $1,584) behind a Monthly/Yearly toggle; four tiers are offered (Go, Explore, Build, Scale) and Scale publishes no price. The monthly figures are not machine-readable. Checked 2026-12-01.",
       "parsed": false,
-      "retrieved_at": "2026-11-04T04:20:20Z",
+      "retrieved_at": "2026-12-01T23:20:00Z",
       "status": "fetched",
-      "url": "https://platform.minimax.io/docs/m-plan/intro.md"
+      "url": "https://www.minimax.io/m-plan"
     },
     {
       "adapter": "manual",
@@ -503,6 +509,8 @@
         "x-subscription.premium",
         "x-subscription.super",
         "x-subscription.teams",
+        "x-subscription.teams-super",
+        "x-subscription.teams-ultra",
         "x-subscription.ultra"
       ],
       "complete": false,

@@ -1,11 +1,29 @@
 {
   "adapter": "huggingface_pricing",
-  "catalogue_version": "2026-11-06.1",
+  "catalogue_version": "2026-12-02.1",
   "complete": false,
-  "derived_at": "2026-11-03T18:55:26Z",
+  "derived_at": "2026-12-03T21:15:08Z",
   "family": "huggingface",
   "note": "Reviewed baseline: family slice of catalogue/plans.json. Changes only in a reviewed commit.",
   "plans": [
+    {
+      "billing_arrangement": "recurring_subscription",
+      "id": "huggingface.enterprise",
+      "kind": "subscription",
+      "name": "Enterprise",
+      "price": {
+        "amount": null,
+        "currency": null,
+        "period": "month"
+      },
+      "provider_family": "huggingface",
+      "verification": {
+        "checked_at": "2026-12-02",
+        "notes": "Custom pricing: huggingface.co/enterprise and docs/hub/en/enterprise list 'Custom pricing', while huggingface.co/pricing shows '$500/month per user' (both re-read 2026-12-02). The two official pages conflict, so no amount is recorded. Includes the same pooled $2/seat/month compute credits as Team; Enterprise Plus adds 5% of ACV in credits and is not modelled.",
+        "source_id": "huggingface-pricing",
+        "status": "verified"
+      }
+    },
     {
       "billing_arrangement": "recurring_subscription",
       "id": "huggingface.pro",
@@ -23,9 +41,27 @@
         "source_id": "huggingface-pricing",
         "status": "verified"
       }
+    },
+    {
+      "billing_arrangement": "recurring_subscription",
+      "id": "huggingface.team",
+      "kind": "subscription",
+      "name": "Team",
+      "price": {
+        "amount": 20.0,
+        "currency": "USD",
+        "period": "month"
+      },
+      "provider_family": "huggingface",
+      "verification": {
+        "checked_at": "2026-12-02",
+        "notes": "Per-user organisation plan. Re-read 2026-12-02: $20/user/month on huggingface.co/enterprise and docs/hub/en/enterprise. Includes $2 per seat per month of pooled compute credits shared across the organisation (Inference Providers pricing, 2026-12-02); the $2 grant described for PRO is a separate individual benefit.",
+        "source_id": "huggingface-pricing",
+        "status": "verified"
+      }
     }
   ],
   "source_id": "huggingface-pricing",
-  "source_retrieved_at": "2026-10-30T12:22:52Z",
+  "source_retrieved_at": "2026-12-01T23:20:00Z",
   "status": "reviewed"
 }

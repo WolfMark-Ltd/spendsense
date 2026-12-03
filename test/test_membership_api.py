@@ -698,7 +698,8 @@ class PlansEndpointContract(TempStore):
         payload = api.plans_payload()
         totals = payload["totals"]
         self.assertEqual(totals["plans"], len(payload_family_plans(payload)))
-        self.assertEqual(totals["verified"] + totals["provisional"] + totals["placeholders"], totals["plans"])
+        self.assertEqual(totals["verified"] + totals["provisional"] + totals["retired"]
+                         + totals["placeholders"], totals["plans"])
         sources = {s["id"] for s in payload["sources"]}
         for family in payload["families"]:
             for plan in family["plans"]:
