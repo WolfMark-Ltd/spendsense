@@ -178,6 +178,35 @@ class RetentionTests(StoreLifecycleCase):
             blocker.close()
         self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 1)
 
+    def test_prune_existing_skips_while_local_erasure_lock_is_held(self) -> None:
+        now = time.time()
+        store.bootstrap(state_db_path=self.dir / "missing-state.db", path=self.db)
+        with sqlite3.connect(self.db) as conn:
+            conn.execute(
+                "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
+                ("expired", now - 181 * 86_400, "ok", now - 181 * 86_400),
+            )
+        self.assertTrue(store._WRITE_LOCK.acquire(blocking=False))
+        try:
+            self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 0)
+        finally:
+            store._WRITE_LOCK.release()
+        self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 1)
+
+    def test_prune_existing_fences_a_generation_change_while_opening_store(self) -> None:
+        now = time.time()
+        store.bootstrap(state_db_path=self.dir / "missing-state.db", path=self.db)
+        with sqlite3.connect(self.db) as conn:
+            conn.execute(
+                "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
+                ("expired", now - 181 * 86_400, "ok", now - 181 * 86_400),
+            )
+        generation = store._read_generation(self.db)
+        with patch.object(store, "_read_generation", side_effect=[generation, generation + 1]):
+            self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 0)
+        with sqlite3.connect(self.db) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+
     def test_prune_existing_is_profile_scoped_and_batches_large_expiry(self) -> None:
         now = 2_000_000_000.0
         first = self.db

@@ -484,6 +484,11 @@ def prune_existing(
     except (TypeError, ValueError):
         raise ValueError("batch_size must be a positive integer") from None
 
+    generation = _read_generation(target)
+    try:
+        initial_stat = target.stat()
+    except FileNotFoundError:
+        return 0
     uri = target.resolve().as_uri() + "?mode=rw"
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=0)
@@ -506,7 +511,17 @@ def prune_existing(
             return 0
 
         while time.monotonic() < deadline:
+            if not _WRITE_LOCK.acquire(blocking=False):
+                break
             try:
+                try:
+                    current_stat = target.stat()
+                except FileNotFoundError:
+                    break
+                if ((current_stat.st_dev, current_stat.st_ino) !=
+                        (initial_stat.st_dev, initial_stat.st_ino) or
+                        _read_generation(target) != generation):
+                    break
                 conn.execute("BEGIN IMMEDIATE")
                 result = conn.execute(
                     "DELETE FROM calls WHERE event_id IN ("
@@ -522,6 +537,8 @@ def prune_existing(
                 if "locked" in message or "busy" in message:
                     break
                 raise
+            finally:
+                _WRITE_LOCK.release()
             if batch_deleted == 0:
                 break
             deleted += batch_deleted
