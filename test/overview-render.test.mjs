@@ -156,6 +156,10 @@ test('Overview separates the four evidence kinds and their scopes, in both langu
 
     // Nothing may present the two usage amounts as additive.
     const scopeNote = flat(container.querySelector('.wm-scope-note')?.textContent)
+    assert.match(scopeNote, locale === 'en'
+      ? /unpriced activity is excluded from priced subtotals\./
+      : /未定价活动不计入已定价小计。/,
+      `${locale}: the scope note states the standing unpriced-exclusion policy`)
     assert.match(scopeNote, locale === 'en' ? /do not add them together/i : /请勿相加/,
       `${locale}: the page explains that the two usage amounts do not add`)
     assert.match(scopeNote, locale === 'en'
