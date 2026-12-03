@@ -2481,7 +2481,6 @@ test('PR-C: window exhaustion form opens inline under its button and takes focus
   await flush(4)
   const card = container.querySelector('[data-account="openai-codex:default"]')
   await openCard(card)
-  await toggleGroup(card, 'allowances')
   const li = card.querySelector('li[data-window="win-2"]')
   const button = [...li.querySelectorAll('button')].find(b => b.textContent === 'Mark exhausted')
   await React.act(async () => { button.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
@@ -2493,6 +2492,7 @@ test('PR-C: window exhaustion form opens inline under its button and takes focus
   assert.ok(li.querySelector('.wm-quota-actions').nextElementSibling === forms[0],
     'the form sits immediately beneath the clicked button')
   assert.equal(button.getAttribute('aria-expanded'), 'true', 'the opener announces the open form')
+  await focusSettles(() => forms[0].querySelector('input[type="datetime-local"]'))
   assert.ok(document.activeElement === forms[0].querySelector('input[type="datetime-local"]'),
     'the first field takes focus so the response is visible')
   await clickByText(card, 'Cancel')
@@ -2517,7 +2517,6 @@ test('PR-C: account exhaustion form opens under the account button; cancel retur
   await flush(4)
   const card = container.querySelector('[data-account="openai-codex:default"]')
   await openCard(card)
-  await toggleGroup(card, 'allowances')
   const button = [...card.querySelectorAll('button')].find(b => b.textContent === 'Mark account exhausted')
   await React.act(async () => { button.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
   await flush(2)
@@ -2525,11 +2524,13 @@ test('PR-C: account exhaustion form opens under the account button; cancel retur
   assert.ok(form, 'the exhaustion form opens')
   assert.ok(form.closest('.wm-quota-empty'), 'the form renders under the account button')
   assert.ok(button.nextElementSibling === form, 'nothing sits between the button and its form')
+  await focusSettles(() => form.querySelector('input[type="datetime-local"]'))
   assert.ok(document.activeElement === form.querySelector('input[type="datetime-local"]'),
     'the first field takes focus')
   await clickByText(card, 'Cancel')
   await flush(2)
   assert.equal(card.querySelector('form.wm-exhaustion-form'), null, 'cancel closes the form')
+  await focusSettles(button)
   assert.ok(document.activeElement === button, 'cancel returns focus to the opener')
 })
 
