@@ -138,7 +138,9 @@ def _tri_value(value: Any) -> Optional[int]:
         return None
     if isinstance(value, bool):
         return 1 if value else 0
-    return 1 if bool(value) else 0
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return int(value)
+    return None
 
 
 #: Public within the package: the collector and the store share one coercion.
