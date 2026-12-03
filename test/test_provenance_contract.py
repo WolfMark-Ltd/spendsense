@@ -171,6 +171,36 @@ class ProvenanceContractTests(unittest.TestCase):
         self.assertEqual(record["cache_write_reported"], 0)
         self.assertEqual(record["call_class"], "main")
 
+    def test_invalid_presence_flags_remain_unknown_not_reported(self):
+        for flag in ([], {}, [1], {"reported": True}, 2, -1, 0.5):
+            with self.subTest(flag=flag):
+                record = collector._base_record("main", {
+                    "usage": {"input_tokens": 10, "output_tokens": 2,
+                              "cache_read_tokens": 0, "cache_write_tokens": 0,
+                              "cache_read_reported": flag,
+                              "cache_write_reported": flag},
+                })
+                self.assertIsNone(record["cache_read_reported"])
+                self.assertIsNone(record["cache_write_reported"])
+        for flag, expected in ((True, 1), (False, 0), (1, 1), (0, 0),
+                               ("true", 1), ("false", 0)):
+            with self.subTest(flag=flag):
+                self.assertEqual(store.tri_flag(flag), expected)
+
+    def test_invalid_flag_does_not_make_zero_cache_usage_exact(self):
+        record = collector._base_record("main", {
+            "api_request_id": "invalid-presence", "session_id": "s1",
+            "model": "m", "provider": "premium", "ended_at": NOW - 60,
+            "usage": {"input_tokens": 1000, "output_tokens": 100,
+                      "cache_read_tokens": 0, "cache_write_tokens": 0,
+                      "cache_read_reported": [1], "cache_write_reported": True},
+        })
+        record["outcome"] = "ok"
+        store.record(record, path=self.events, state_db_path=self.state)
+        valuation = self.summary(session_id="s1")["valuation"]
+        self.assertEqual(valuation["api_equivalent_basis"], "lower_bound")
+        self.assertEqual(valuation["api_equivalent_bound_reason"], "read_not_reported")
+
     def test_store_round_trips_the_tri_state(self):
         record = collector._base_record("main", {
             "session_id": "s1", "task_id": "t", "turn_id": "u", "api_call_count": 1,
