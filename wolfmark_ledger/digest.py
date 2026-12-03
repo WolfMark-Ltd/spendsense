@@ -1123,7 +1123,7 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
     if not covers:
         conn = ustore.connect_reader(event_db_path)
         try:
-            recording = ustore.recording_info(conn)
+            recording = ustore.recording_info(conn, now=moment)
         finally:
             if conn is not None:
                 conn.close()

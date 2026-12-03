@@ -88,8 +88,6 @@ class EconomicsCase(unittest.TestCase):
             profiles_path=self.profiles, **kwargs)
 
     def anchor_coverage(self):
-        # A long-past call proves the window was fully observed without
-        # landing in the trend query range.
         self.create_events([{"event_id": "anchor", "ts": NOW - 200 * 86400,
                              "input_tokens": 10}])
 
@@ -1294,9 +1292,9 @@ class EconomicsWindowScanTests(EconomicsCase):
         seen = []
         real = store.query_calls
 
-        def wrapped(conn, *, since, until):
+        def wrapped(conn, *, since, until, now=None):
             seen.append((since, until))
-            return real(conn, since=since, until=until)
+            return real(conn, since=since, until=until, now=now)
 
         with patch.object(store, "query_calls", wrapped):
             result = self.report(days=30, trend_months=0)

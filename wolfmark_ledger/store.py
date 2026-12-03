@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -453,6 +454,87 @@ def prune(conn: sqlite3.Connection, *, now: Optional[float] = None) -> int:
         return _prune_locked(conn, now)
 
 
+def prune_existing(
+    path: Optional[Path | str] = None,
+    *,
+    now: Optional[float] = None,
+    batch_size: int = 1_000,
+    max_seconds: float = 3.0,
+) -> int:
+    target = Path(path) if path is not None else event_db_path()
+    try:
+        if target.is_symlink():
+            raise OSError("cannot safely prune a symbolic-link usage store")
+        if not target.is_file():
+            return 0
+    except FileNotFoundError:
+        return 0
+    except OSError as exc:
+        raise LedgerUnavailable(f"could not access usage database: {exc}") from exc
+
+    try:
+        budget = float(max_seconds)
+    except (TypeError, ValueError):
+        raise ValueError("max_seconds must be a finite positive number") from None
+    if not math.isfinite(budget) or budget <= 0:
+        raise ValueError("max_seconds must be a finite positive number")
+    budget = min(budget, 10.0)
+    try:
+        limit = min(max(1, int(batch_size)), 1_000)
+    except (TypeError, ValueError):
+        raise ValueError("batch_size must be a positive integer") from None
+
+    uri = target.resolve().as_uri() + "?mode=rw"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=0)
+    except sqlite3.Error as exc:
+        if not target.exists():
+            return 0
+        raise LedgerUnavailable("could not open usage database for retention maintenance") from exc
+
+    deleted = 0
+    cutoff = _retention_cutoff(now if now is not None else time.time())
+    deadline = time.monotonic() + budget
+    try:
+        tables = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='calls'"
+        ).fetchone()
+        if tables is None:
+            return 0
+        columns = {row[1] for row in conn.execute('PRAGMA table_info("calls")').fetchall()}
+        if not {"event_id", "ts"}.issubset(columns):
+            return 0
+
+        while time.monotonic() < deadline:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                result = conn.execute(
+                    "DELETE FROM calls WHERE event_id IN ("
+                    "SELECT event_id FROM calls WHERE ts < ? ORDER BY ts LIMIT ?)",
+                    (cutoff, limit),
+                )
+                batch_deleted = int(result.rowcount or 0)
+                conn.commit()
+            except sqlite3.OperationalError as exc:
+                if conn.in_transaction:
+                    conn.rollback()
+                message = str(exc).lower()
+                if "locked" in message or "busy" in message:
+                    break
+                raise
+            if batch_deleted == 0:
+                break
+            deleted += batch_deleted
+            if batch_deleted < limit:
+                break
+    finally:
+        conn.close()
+
+    if deleted and target.exists():
+        _secure_paths(target)
+    return deleted
+
+
 class EraseBusy(Exception):
     """The store is busy; the caller should ask the user to retry."""
 
@@ -624,45 +706,56 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
         elif _oldest_predates_retention(conn, time.time()):
             # Retention is time-based, not insert-count-based: a single new
             # call prunes rows past RETENTION_DAYS — no 500-insert wait.
-            # Reads never prune (the report path stays read-only), so a
-            # fully idle store keeps rows at rest, owner-only on POSIX,
-            # until its next write or an explicit erasure.
             _prune_locked(conn)
         _secure_paths(Path(path) if path else event_db_path())
         return inserted
 
 
-def query_calls(conn: sqlite3.Connection, *, since: float, until: float) -> list[dict[str, Any]]:
+def query_calls(
+    conn: sqlite3.Connection,
+    *,
+    since: float,
+    until: float,
+    now: Optional[float] = None,
+) -> list[dict[str, Any]]:
+    retained_since = max(float(since), _retention_cutoff(time.time() if now is None else float(now)))
+    if retained_since >= until:
+        return []
     try:
         rows = conn.execute(
             "SELECT * FROM calls WHERE ts >= ? AND ts < ? ORDER BY ts ASC",
-            (since, until),
+            (retained_since, until),
         ).fetchall()
     except sqlite3.Error as exc:
         raise LedgerUnavailable(f"could not query usage calls: {exc}") from exc
     return [dict(row) for row in rows]
 
 
-def recording_info(conn: Optional[sqlite3.Connection]) -> dict[str, Any]:
+def recording_info(conn: Optional[sqlite3.Connection], *, now: Optional[float] = None) -> dict[str, Any]:
     if conn is None:
         return {"calls": 0, "since": None, "last": None, "baseline_at": None}
+    cutoff = _retention_cutoff(time.time() if now is None else float(now))
     try:
         row = conn.execute(
-            "SELECT COUNT(*) AS calls, MIN(ts) AS since, MAX(ts) AS last FROM calls"
+            "SELECT COUNT(*) AS calls, MIN(ts) AS since, MAX(ts) AS last FROM calls WHERE ts >= ?",
+            (cutoff,),
         ).fetchone()
+        first_seen = conn.execute("SELECT MIN(ts) FROM calls").fetchone()[0]
         base = conn.execute("SELECT captured_at FROM baseline WHERE id=1").fetchone()
     except sqlite3.Error as exc:
         raise LedgerUnavailable(f"could not read usage recording state: {exc}") from exc
+    baseline_at = base["captured_at"] if base else None
     return {
         "calls": int(row["calls"] or 0),
-        "since": row["since"],
+        "since": first_seen,
         "last": row["last"],
-        "baseline_at": base["captured_at"] if base else None,
+        "baseline_at": baseline_at,
     }
 
 
 def reconciliation(conn: Optional[sqlite3.Connection],
-                   state_db_path: Optional[Path | str] = None) -> dict[str, Any]:
+                   state_db_path: Optional[Path | str] = None,
+                   *, now: Optional[float] = None) -> dict[str, Any]:
     """Compare state.db's growth since baseline with captured call tokens.
 
     This is a diagnostic only. Period costs come from call rows; the baseline
@@ -705,13 +798,15 @@ def reconciliation(conn: Optional[sqlite3.Connection],
         return {**empty, "status": "state_db_unavailable",
                 "baseline_at": base["captured_at"], "baseline_tokens": int(base["total_tokens"])}
 
+    moment = time.time() if now is None else float(now)
+    cutoff = _retention_cutoff(moment)
     try:
         captured_row = conn.execute(
             "SELECT COUNT(*) AS calls, COALESCE(SUM(total_tokens),0) AS tokens "
-            "FROM calls WHERE recorded_at >= ?",
+            "FROM calls WHERE recorded_at >= ? AND ts >= ?",
             # The first callback can be recorded a moment before the baseline
             # insert completes; a 2s tolerance keeps that first call in the count.
-            (base["captured_at"] - 2.0,),
+            (base["captured_at"] - 2.0, cutoff),
         ).fetchone()
     except sqlite3.Error as exc:
         raise LedgerUnavailable(f"could not read captured usage: {exc}") from exc
@@ -723,6 +818,12 @@ def reconciliation(conn: Optional[sqlite3.Connection],
         trigger = conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' "
                                "AND name='calls_retention_reconciliation'").fetchone()
         history_complete = bool(evidence and evidence[0] == 1 and trigger)
+        expired_captured = conn.execute(
+            "SELECT 1 FROM calls WHERE ts < ? AND recorded_at >= ? LIMIT 1",
+            (cutoff, base["captured_at"] - 2.0),
+        ).fetchone()
+        if expired_captured:
+            history_complete = False
     except sqlite3.OperationalError as exc:
         if "no such table: retention_reconciliation" not in str(exc):
             raise LedgerUnavailable(f"could not read retention evidence: {exc}") from exc

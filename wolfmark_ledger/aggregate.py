@@ -920,8 +920,8 @@ def build_event_period(
     since, until, tz = _local_window(days, now)
 
     conn = store.connect_reader(event_db_path)
-    rows = store.query_calls(conn, since=since, until=until) if conn else []
-    recording = store.recording_info(conn)
+    rows = store.query_calls(conn, since=since, until=until, now=now) if conn else []
+    recording = store.recording_info(conn, now=now)
     if conn is not None:
         conn.close()
 
@@ -1036,8 +1036,8 @@ def build_ledger_report(
         }
 
     conn = store.connect_reader(event_db_path)
-    recon = store.reconciliation(conn, state_db_path)
-    recording = store.recording_info(conn)
+    recon = store.reconciliation(conn, state_db_path, now=now)
+    recording = store.recording_info(conn, now=now)
     if conn is not None:
         conn.close()
     if isinstance(recon.get("baseline_at"), (int, float)):

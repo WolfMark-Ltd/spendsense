@@ -233,7 +233,7 @@ class AnalyticsTests(unittest.TestCase):
             ])
             report = self.report(days=365)
         previous = report["previous"]
-        self.assertEqual(previous["totals"]["calls"], 1, "history is kept")
+        self.assertEqual(previous["totals"]["calls"], 0, "expired history is not returned")
         self.assertFalse(previous["comparable"], "pruned days cannot anchor a comparison")
         self.assertIsNone(previous["deltas"]["tokens"])
 

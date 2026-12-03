@@ -1226,7 +1226,7 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
     if months:
         conn = ustore.connect_reader(event_db_path)
         try:
-            rows = ustore.query_calls(conn, since=months[0]["start_ts"], until=moment) \
+            rows = ustore.query_calls(conn, since=months[0]["start_ts"], until=moment, now=moment) \
                 if conn is not None else []
         finally:
             if conn is not None:

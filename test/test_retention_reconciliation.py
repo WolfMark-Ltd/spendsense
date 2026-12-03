@@ -31,10 +31,10 @@ class RetentionReconciliationTests(unittest.TestCase):
                          "VALUES (?, ?, ?, 'ok', ?)", (event_id, ts, recorded_at, tokens))
             conn.commit()
 
-    def recon(self):
+    def recon(self, now=None):
         conn = store.connect_reader(self.db)
         try:
-            return store.reconciliation(conn, self.state)
+            return store.reconciliation(conn, self.state, now=now)
         finally:
             conn.close()
 
@@ -87,6 +87,33 @@ class RetentionReconciliationTests(unittest.TestCase):
                 store._WRITER = store._WRITER_PATH = store._WRITER_GENERATION = None
         result = self.recon()
         self.assertEqual(result["status"], "retention_limited")
+        self.assertIsNone(result["gap_tokens"])
+
+    def test_idle_pruning_preserves_retention_limited_reconciliation(self):
+        self.add_call("late", self.baseline - 181 * 86400, self.baseline - 1, 100)
+        self.add_call("recent", self.baseline + 1, self.baseline + 1, 100)
+        with closing(sqlite3.connect(self.state)) as conn:
+            conn.execute("UPDATE session_model_usage SET input_tokens=200")
+            conn.commit()
+
+        self.assertEqual(self.recon()["status"], "ok")
+        self.assertEqual(
+            store.prune_existing(path=self.db, now=self.baseline + 180 * 86400), 1
+        )
+        result = self.recon()
+        self.assertEqual(result["status"], "retention_limited")
+        self.assertEqual(result["captured_tokens"], 100)
+        self.assertIsNone(result["delta_tokens"])
+        self.assertIsNone(result["gap_tokens"])
+        self.assertIsNone(result["captured_ratio"])
+
+    def test_pending_expiry_is_retention_limited_before_idle_pruning(self):
+        self.add_call("expired", self.baseline, self.baseline + 1, 100)
+        moment = self.baseline + 181 * 86400
+        result = self.recon(now=moment)
+        self.assertEqual(result["status"], "retention_limited")
+        self.assertEqual(result["captured_tokens"], 0)
+        self.assertIsNone(result["delta_tokens"])
         self.assertIsNone(result["gap_tokens"])
 
     def test_marker_install_failure_leaves_legacy_schema_and_rows_intact(self):
