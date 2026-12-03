@@ -348,6 +348,35 @@ test('an empty period states that no projects were recorded, in both languages',
   }
 })
 
+test('a project report copy that finishes after navigation and a connection change leaves the new page quiet',async()=>{
+  const originalNotify = host.notify
+  const notices = []
+  host.notify = notice => notices.push(notice)
+  let resolveWrite
+  os.writeClipboard = () => new Promise(resolve => { resolveWrite = resolve })
+  try {
+    const el = await boot('en',T.ProjectReportsPage)
+    const generate = () => [...el.querySelectorAll('button')].find(n=>n.textContent==='Generate report')
+    await React.act(async()=>generate().click());await flush(6)
+    assert.match(el.textContent,/Monthly expenditure/)
+    await React.act(async()=>[...el.querySelectorAll('button')].find(n=>n.textContent==='Copy Markdown').click());await flush(2)
+    assert.equal(typeof resolveWrite,'function','the copy is still in flight')
+    // Navigate away (unmount), then mount a fresh page and switch it to a
+    // new connection before the stale write lands.
+    await React.act(async()=>root.unmount());root=null;el.remove()
+    const fresh = await boot('en',T.ProjectReportsPage)
+    await React.act(async()=>{ $testConnectionId.set('gateway-b') });await flush(4)
+    await React.act(async()=>{ resolveWrite(true) });await flush(4)
+    assert.equal(fresh.querySelector('.wm-report-feedback'),null,
+      'the stale completion cannot announce against the new connection')
+    assert.deepEqual(notices,[{kind:'success',message:'Markdown report copied to the clipboard.'}],
+      'the unscoped completion toast still fires: the copy genuinely succeeded')
+  } finally {
+    host.notify = originalNotify
+    delete os.writeClipboard
+  }
+})
+
 test('a failed Projects refresh keeps the retained export with the error visible',async()=>{
   const el=await boot('en')
   const download=[...el.querySelectorAll('button')].find(node=>node.textContent==='Download CSV')
