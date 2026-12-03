@@ -1304,6 +1304,8 @@ test('Overview renders its settled Desktop cost summary without a React render e
   await flush(3)
   assert.match(summary.textContent, /USD 30\.00\/mo/)
   assert.match(summary.textContent, /2 of 2 plans confirmed/)
+  assert.doesNotMatch(summary.textContent, /Excludes unknown fee amounts/,
+    'fully known fees stay quiet')
   // Fee-basis honesty without routine pills: the subtotal and plan count
   // stay on the card; each account's basis lives in Memberships.
   assert.equal(summary.querySelectorAll('.wm-certainty').length, 0,
@@ -1348,7 +1350,7 @@ test('Overview labels the cross-profile API-equivalent month total', async () =>
   assert.match(recorded.textContent, /API-equivalent/)
   assert.match(recorded.textContent, /all profiles/i)
   assert.match(recorded.textContent, /not charges/i)
-  assert.doesNotMatch(recorded.textContent, /Excludes unpriced or incomplete activity/,
+  assert.doesNotMatch(recorded.textContent, /Some activity has incomplete coverage/,
     'a fully priced month stays quiet')
   await React.act(async () => T.$ledger.set(T.emptyLedger()))
 })
@@ -1405,7 +1407,7 @@ test('Overview keeps the subtotal visible and explains unknown legacy coverage',
   assert.match(recorded.textContent, /\$0\.42/, 'the measured subtotal remains visible')
   assert.doesNotMatch(recorded.textContent, /At least/i, 'the amount stays prominent without a qualifier prefix')
   assert.equal(recorded.querySelector('.wm-certainty'), null, 'unknown legacy coverage adds no footer pill')
-  assert.match(recorded.querySelector('.wm-kpi-prov').textContent, /Excludes unpriced or incomplete activity/,
+  assert.match(recorded.querySelector('.wm-kpi-prov').textContent, /Some activity has incomplete coverage/,
     'unknown legacy coverage is stated in the provenance line')
   const scopeNote = container.querySelector('.wm-scope-note').textContent
   assert.match(scopeNote, /incomplete activity is excluded from priced subtotals/i)
@@ -1602,7 +1604,7 @@ test('Overview shows a partly priced Desktop month bare, with coverage in the sc
   assert.match(recorded.textContent, /\$0\.42/, 'the priced subtotal is shown')
   assert.doesNotMatch(recorded.textContent, /At least/i, 'the figure stays prominent without a qualifier prefix')
   assert.equal(recorded.querySelector('.wm-certainty'), null, 'a partly priced month carries no Partial pill')
-  assert.match(recorded.querySelector('.wm-kpi-prov').textContent, /Excludes unpriced or incomplete activity/,
+  assert.match(recorded.querySelector('.wm-kpi-prov').textContent, /Some activity has incomplete coverage/,
     'the provenance line states the exclusion')
   assert.match(container.querySelector('.wm-scope-note').textContent, /incomplete activity is excluded from priced subtotals/i,
     'the scope note carries the coverage caveat once')
@@ -1640,7 +1642,7 @@ test('Overview shows a known subtotal bare when a call has missing usage data', 
   assert.match(recorded.textContent, /\$0\.42/, 'the priced subtotal is shown')
   assert.doesNotMatch(recorded.textContent, /At least/i, 'the figure stays prominent without a qualifier prefix')
   assert.equal(recorded.querySelector('.wm-certainty'), null, 'the subtotal carries no Partial pill')
-  assert.match(recorded.querySelector('.wm-kpi-prov').textContent, /Excludes unpriced or incomplete activity/,
+  assert.match(recorded.querySelector('.wm-kpi-prov').textContent, /Some activity has incomplete coverage/,
     'missing usage data is stated in the provenance line')
   assert.match(container.querySelector('.wm-scope-note').textContent, /incomplete activity is excluded from priced subtotals/i,
     'the scope note carries the coverage caveat once')
@@ -1749,6 +1751,8 @@ test('Overview shows a known fee subtotal bare when some fees are unknown', asyn
   const card = container.querySelector('[data-kpi="saved-fees"]')
   assert.match(card.textContent, /USD 20\.00\/mo/, 'the known subtotal keeps its amount, currency and period')
   assert.equal(card.querySelector('.wm-certainty'), null, 'no Partial pill on the fee card')
+  assert.match(card.querySelector('.wm-kpi-prov').textContent, /Excludes unknown fee amounts/,
+    'the provenance line states the exclusion')
   assert.doesNotMatch(card.textContent, /fee unknown; excluded/i, 'the card avoids a repeated exclusion sentence')
   assert.match(container.querySelector('.wm-overview-attention').textContent, /No fee set for the chosen plan\./,
     'the unknown fee keeps an actionable attention row instead')

@@ -112,8 +112,8 @@ test('Overview separates the four evidence kinds and their scopes, in both langu
     assert.match(recorded.provenance, locale === 'en' ? /Desktop ledger.*not charges/i : /桌面账本.*并非服务商费用/,
       `${locale}: recorded usage is a ledger price, not a charge`)
     assert.match(recorded.provenance, locale === 'en'
-      ? /Excludes unpriced or incomplete activity/
-      : /不含未定价或证据不完整的活动/,
+      ? /Some activity has incomplete coverage/
+      : /部分活动的覆盖不完整/,
       `${locale}: ledger-level gaps are stated in the provenance line, not a pill`)
     assert.equal(recorded.card.querySelector('.wm-certainty'), null,
       `${locale}: the recorded card carries no routine pills`)
@@ -149,8 +149,8 @@ test('Overview separates the four evidence kinds and their scopes, in both langu
     const fees = cardOf(container, 'saved-fees')
     assert.match(fees.figure, /GBP 20\.00\/(mo|月)/,
       `${locale}: the fee card keeps the currency and billing period (${fees.figure})`)
-    assert.equal(fees.provenance, T.I18N[locale].ovPlansConfirmed(1, 2),
-      `${locale}: the fee card counts confirmed plans`)
+    assert.equal(fees.provenance, T.I18N[locale].ovPlansConfirmedPartial(1, 2),
+      `${locale}: the fee card counts confirmed plans and states the unknown-fee exclusion`)
     assert.equal(fees.card.querySelector('.wm-certainty'), null,
       `${locale}: the fee card carries no routine pills`)
 

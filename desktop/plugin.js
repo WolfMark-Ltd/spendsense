@@ -7886,6 +7886,11 @@ function OverviewPage() {
     !['api_only', 'prepaid'].includes(account.effective_arrangement)
     && (account.fee?.effective?.amount === null || account.fee?.effective?.amount === undefined)).length
   const feeEntries = Object.keys(fees.byCurrencyPeriod || {}).length
+  // Mixed known/unknown fees read as a complete total without a marker, and
+  // the unknown-fee attention row can sit behind the "N more" action — so the
+  // provenance line states the exclusion. Complete and fee-free cards stay
+  // quiet; no pill.
+  const feesPartial = feeEntries > 0 && unknownFeeCount > 0
   const items = accountsReady ? needsAttention(currentAccounts, weatherById, t) : []
   const attentionItems = items.slice(0, unpriced ? 2 : 3)
   const remainingAttention = items.length - attentionItems.length
@@ -7964,6 +7969,7 @@ function OverviewPage() {
             : unknownFeeCount ? t('ovUnknown') : t('ovNoFees') }),
           jsx('p', { className: 'wm-kpi-prov', children: !accountsReady
             ? accounts.error ? t('ovFeesError') : t('ovFeesLoading')
+            : feesPartial ? t('ovPlansConfirmedPartial', fees.withPlan, fees.total)
             : t('ovPlansConfirmed', fees.withPlan, fees.total) })
         ] })
       ] }),
@@ -16938,7 +16944,7 @@ const I18N = {
     ovRecordedLabel: 'Recorded usage',
     ovRecordedScope: 'All profiles · calendar month to date',
     ovRecordedProv: 'Desktop ledger · API-equivalent; not charges.',
-    ovRecordedProvPartial: 'Desktop ledger · API-equivalent; not charges. Excludes unpriced or incomplete activity.',
+    ovRecordedProvPartial: 'Desktop ledger · API-equivalent; not charges. Some activity has incomplete coverage.',
     ovUnknown: 'Unknown',
     ovEstimatedLabel: 'API-equivalent estimate',
     ovBackendScope: 'Active profile · rolling 30 days',
@@ -16955,6 +16961,7 @@ const I18N = {
     ovFeesLabel: 'Saved account fees',
     ovFeesScope: 'Saved entries · original currencies and billing periods',
     ovPlansConfirmed: (w, t) => `${w} of ${t} plans confirmed`,
+    ovPlansConfirmedPartial: (w, t) => `${w} of ${t} plans confirmed. Excludes unknown fee amounts.`,
     ovNoFees: 'No saved recurring fees',
     ovModelsTitle: 'Most-used models · 30 days',
     ovModelsSubtitle: 'Recorded backend calls only; this ranking does not compare spend.',
@@ -18816,7 +18823,7 @@ const I18N = {
     ovRecordedLabel: '已记录用量',
     ovRecordedScope: '所有配置文件 · 本日历月至今',
     ovRecordedProv: '桌面账本 · API 等值；并非服务商费用。',
-    ovRecordedProvPartial: '桌面账本 · API 等值；并非服务商费用。不含未定价或证据不完整的活动。',
+    ovRecordedProvPartial: '桌面账本 · API 等值；并非服务商费用。部分活动的覆盖不完整。',
     ovUnknown: '未知',
     ovEstimatedLabel: 'API 等值估算',
     ovBackendScope: '当前配置文件 · 滚动 30 天',
@@ -18833,6 +18840,7 @@ const I18N = {
     ovFeesLabel: '已保存账户费用',
     ovFeesScope: '已保存条目 · 保留原币种和账单周期',
     ovPlansConfirmed: (w, t) => `${t} 个账户中 ${w} 个方案已确认`,
+    ovPlansConfirmedPartial: (w, t) => `${t} 个账户中 ${w} 个方案已确认。不含未知费用金额。`,
     ovNoFees: '没有已保存的周期性费用',
     ovModelsTitle: '使用最多的模型 · 30 天',
     ovModelsSubtitle: '仅统计已记录的后端调用；此排名不比较费用。',
