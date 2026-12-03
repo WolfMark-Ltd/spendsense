@@ -280,7 +280,10 @@ def _pool_row(*, profile: Mapping[str, Any], scope: str, pool: str, label: str,
             "gap_tokens": recon.get("gap_tokens"),
         },
     }
-    if not coverage_ok:
+    if not coverage_ok and recon.get("status") != "retention_limited":
+        # retention_limited fences lifetime reconciliation, not necessarily this
+        # cycle's retained rows; _forecast already explains that state. Keep
+        # fail-closed remaining/verdict via coverage_ok above.
         notes = ["Recording coverage for this cycle is incomplete, so consumption "
                  "may be understated: reassuring verdicts and exact remaining "
                  "figures are withheld."]
