@@ -35,6 +35,10 @@ class CatalogueCase(unittest.TestCase):
         self.catalogue_dir = self.dir / "catalogue"
         shutil.copytree(ROOT / "catalogue", self.catalogue_dir,
                         ignore=shutil.ignore_patterns("revisions", "history", "__pycache__"))
+        # Pin the revision workflow to the same fixed anchor the ancestry suite
+        # uses: activating the live catalogue must not change what these tests
+        # mean, only what they would be measuring by accident.
+        shutil.copyfile(FIXTURES / "anchor" / "plans.json", self.catalogue_dir / "plans.json")
         self.register = S.load_sources(self.catalogue_dir / "sources.json")
         self.active = M.load_plan_catalogue(self.catalogue_dir / "plans.json")
 

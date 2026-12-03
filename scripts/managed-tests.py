@@ -25,6 +25,25 @@ async def run(args, directory):
     if journal.exists():
         raise RunFailed(f'previous cleanup was not verified; inspect {journal} before removing it')
 
+    # A managed run must not read the host's Hermes profile. The live
+    # models.dev cache and fx rates change which rates exist, so "missing rate"
+    # and provider-pricing expectations differ between CI (no profile) and a
+    # machine that has one. Isolate to a scratch home unless the caller asks
+    # for the live profile explicitly.
+    if not os.environ.get('SPENDSENSE_TEST_LIVE_HOME'):
+        home = directory / 'home'
+        home.mkdir(exist_ok=True)
+        os.environ['HERMES_HOME'] = str(home)
+        os.environ['HERMES_MODELS_DEV_CACHE'] = str(home / 'models-dev-cache.json')
+
+    if args.suite in ('python', 'all'):
+        try:
+            import fastapi  # noqa: F401
+            import httpx  # noqa: F401
+            import jsonschema  # noqa: F401
+        except ImportError as error:
+            raise RunFailed(f'missing test dependency {error.name}; install requirements-ci.txt')
+
     async def execute(command, **options):
         return await supervise(command, cwd=ROOT, journal=journal, cancelled=cancelled, **options)
 
