@@ -3,6 +3,9 @@
   "private": true,
   "description": "Dev-only: real TanStack Query for the membership scope regressions. Not shipped.",
   "type": "module",
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
   "dependencies": {
     "@tanstack/react-query": "5.101.2",
     "esbuild": "0.28.2",
