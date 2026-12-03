@@ -7835,6 +7835,11 @@ function OverviewPage() {
   // same identity-guarded pattern as Memberships.
   const weatherStale = weatherById.size > 0 && !!(weather.error && membershipIdentityCurrent(identity))
   const local = settledDesktopMonth(ledger)
+  // Ledger-level gaps have no backend attention row (those read backend
+  // counters), so the recorded card states its own exclusion in the
+  // provenance line. Complete months stay quiet; no pill.
+  const recordedPartial = !ledgerPaused && (local.unpricedTokens || local.unpricedCalls
+    || local.missingUsageCalls || local.coverageUnknown)
   const analyticsCurrent = membershipDataVisible(analytics.data?.identity, identity)
   const result = analyticsCurrent ? analytics.data?.totals || {} : {}
   // Actual-charges card: recorded provider debits when the provider reports
@@ -7925,7 +7930,7 @@ function OverviewPage() {
           jsx('p', { className: 'wm-kpi-scope', children: t('ovRecordedScope') }),
           jsx('div', { className: 'wm-kpi-figure', children: ledgerPaused ? t('ledgerHistoryUnavailable') : !local.known ? t('ovUnknown')
           : fmtUsd(local.cost) }),
-          jsx('p', { className: 'wm-kpi-prov', children: t('ovRecordedProv') })
+          jsx('p', { className: 'wm-kpi-prov', children: recordedPartial ? t('ovRecordedProvPartial') : t('ovRecordedProv') })
         ] }),
         jsxs(ProductCard, { as: 'article', className: 'wm-product-stat wm-kpi', 'data-kpi': 'actual-charges', 'aria-label': chargesRecorded != null ? t('ovChargesLabel') : t('ovExpenditureLabel'), children: [
           jsxs('div', { className: 'wm-kpi-eyebrow', children: [
@@ -16933,6 +16938,7 @@ const I18N = {
     ovRecordedLabel: 'Recorded usage',
     ovRecordedScope: 'All profiles · calendar month to date',
     ovRecordedProv: 'Desktop ledger · API-equivalent; not charges.',
+    ovRecordedProvPartial: 'Desktop ledger · API-equivalent; not charges. Excludes unpriced or incomplete activity.',
     ovUnknown: 'Unknown',
     ovEstimatedLabel: 'API-equivalent estimate',
     ovBackendScope: 'Active profile · rolling 30 days',
@@ -18810,6 +18816,7 @@ const I18N = {
     ovRecordedLabel: '已记录用量',
     ovRecordedScope: '所有配置文件 · 本日历月至今',
     ovRecordedProv: '桌面账本 · API 等值；并非服务商费用。',
+    ovRecordedProvPartial: '桌面账本 · API 等值；并非服务商费用。不含未定价或证据不完整的活动。',
     ovUnknown: '未知',
     ovEstimatedLabel: 'API 等值估算',
     ovBackendScope: '当前配置文件 · 滚动 30 天',

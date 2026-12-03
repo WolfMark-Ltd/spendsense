@@ -1348,6 +1348,8 @@ test('Overview labels the cross-profile API-equivalent month total', async () =>
   assert.match(recorded.textContent, /API-equivalent/)
   assert.match(recorded.textContent, /all profiles/i)
   assert.match(recorded.textContent, /not charges/i)
+  assert.doesNotMatch(recorded.textContent, /Excludes unpriced or incomplete activity/,
+    'a fully priced month stays quiet')
   await React.act(async () => T.$ledger.set(T.emptyLedger()))
 })
 
@@ -1403,6 +1405,8 @@ test('Overview keeps the subtotal visible and explains unknown legacy coverage',
   assert.match(recorded.textContent, /\$0\.42/, 'the measured subtotal remains visible')
   assert.doesNotMatch(recorded.textContent, /At least/i, 'the amount stays prominent without a qualifier prefix')
   assert.equal(recorded.querySelector('.wm-certainty'), null, 'unknown legacy coverage adds no footer pill')
+  assert.match(recorded.querySelector('.wm-kpi-prov').textContent, /Excludes unpriced or incomplete activity/,
+    'unknown legacy coverage is stated in the provenance line')
   const scopeNote = container.querySelector('.wm-scope-note').textContent
   assert.match(scopeNote, /incomplete activity is excluded from priced subtotals/i)
   const method = container.querySelector('details.wm-method')
@@ -1598,6 +1602,8 @@ test('Overview shows a partly priced Desktop month bare, with coverage in the sc
   assert.match(recorded.textContent, /\$0\.42/, 'the priced subtotal is shown')
   assert.doesNotMatch(recorded.textContent, /At least/i, 'the figure stays prominent without a qualifier prefix')
   assert.equal(recorded.querySelector('.wm-certainty'), null, 'a partly priced month carries no Partial pill')
+  assert.match(recorded.querySelector('.wm-kpi-prov').textContent, /Excludes unpriced or incomplete activity/,
+    'the provenance line states the exclusion')
   assert.match(container.querySelector('.wm-scope-note').textContent, /incomplete activity is excluded from priced subtotals/i,
     'the scope note carries the coverage caveat once')
   await React.act(async () => T.$ledger.set(T.emptyLedger()))
@@ -1634,6 +1640,8 @@ test('Overview shows a known subtotal bare when a call has missing usage data', 
   assert.match(recorded.textContent, /\$0\.42/, 'the priced subtotal is shown')
   assert.doesNotMatch(recorded.textContent, /At least/i, 'the figure stays prominent without a qualifier prefix')
   assert.equal(recorded.querySelector('.wm-certainty'), null, 'the subtotal carries no Partial pill')
+  assert.match(recorded.querySelector('.wm-kpi-prov').textContent, /Excludes unpriced or incomplete activity/,
+    'missing usage data is stated in the provenance line')
   assert.match(container.querySelector('.wm-scope-note').textContent, /incomplete activity is excluded from priced subtotals/i,
     'the scope note carries the coverage caveat once')
   await React.act(async () => T.$ledger.set(T.emptyLedger()))

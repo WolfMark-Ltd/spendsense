@@ -111,6 +111,10 @@ test('Overview separates the four evidence kinds and their scopes, in both langu
       `${locale}: recorded usage covers all profiles, calendar month to date`)
     assert.match(recorded.provenance, locale === 'en' ? /Desktop ledger.*not charges/i : /桌面账本.*并非服务商费用/,
       `${locale}: recorded usage is a ledger price, not a charge`)
+    assert.match(recorded.provenance, locale === 'en'
+      ? /Excludes unpriced or incomplete activity/
+      : /不含未定价或证据不完整的活动/,
+      `${locale}: ledger-level gaps are stated in the provenance line, not a pill`)
     assert.equal(recorded.card.querySelector('.wm-certainty'), null,
       `${locale}: the recorded card carries no routine pills`)
     const pricingRow = [...container.querySelectorAll('.wm-overview-attention li')]
