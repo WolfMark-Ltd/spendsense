@@ -26,7 +26,7 @@ writeFileSync(entry, `
 export { default as plugin, __test as T } from '${join(ROOT, 'desktop', 'plugin.js')}'
 export * as React from 'react'
 export * as ReactDOMClient from 'react-dom/client'
-export { QueryClientProvider, queryClient, host, $testConnectionId, $testProfile, gatewayActivationEpoch, i18nCalls, i18nBackend } from '@hermes/plugin-sdk'
+export { QueryClientProvider, queryClient, host, $testConnectionId, $testProfile, gatewayActivationEpoch, i18nCalls, i18nBackend, setClipboardWriter } from '@hermes/plugin-sdk'
 `)
 const bundle = join(work, 'bundle.mjs')
 const esbuild = (await import(pathToFileURL(join(HARNESS_MODULES, 'esbuild', 'lib', 'main.js')).href)).default
@@ -62,7 +62,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const lib = await import(pathToFileURL(bundle).href)
 const { plugin, T, React, ReactDOMClient, QueryClientProvider, queryClient,
-  host, $testConnectionId, $testProfile, i18nCalls, i18nBackend } = lib
+  host, $testConnectionId, $testProfile, i18nCalls, i18nBackend, setClipboardWriter } = lib
 const enT = (key, ...args) => {
   const entry = T.I18N.en[key]
   return typeof entry === 'function' ? entry(...args) : entry ?? key
@@ -121,6 +121,7 @@ const controller = () => {
   }
 }
 const transportCtl = controller()
+const os = {}
 plugin.register({
   rest: transportCtl.transport,
   storage: { get: (_k, d) => d, set() {}, delete() {} },
@@ -128,7 +129,7 @@ plugin.register({
   setTimeout: (fn) => { const t = setTimeout(fn, 0); return () => clearTimeout(t) },
   setInterval: () => () => {},
   addEventListener: () => () => {},
-  os: {}, pet: null, i18n: { register() {}, t: key => key },
+  os, pet: null, i18n: { register() {}, t: key => key },
 })
 
 const roots = []
@@ -421,9 +422,7 @@ test('generate refetches the current digest', async () => {
 
 test('copy writes the markdown and notifies success', async () => {
   const copied = []
-  Object.defineProperty(window.navigator, 'clipboard', {
-    value: { writeText: async text => { copied.push(text) } }, configurable: true,
-  })
+  os.writeClipboard = async text => { copied.push(text); return true }
   const notices = []
   const originalNotify = host.notify
   host.notify = notice => notices.push(notice)
@@ -439,7 +438,43 @@ test('copy writes the markdown and notifies success', async () => {
       'Markdown report copied to the clipboard.')
   } finally {
     host.notify = originalNotify
-    delete window.navigator.clipboard
+    delete os.writeClipboard
+  }
+})
+
+test('browser report copy uses the SDK clipboard fallback when the OS method returns false', async () => {
+  const copied = []
+  os.writeClipboard = async () => false
+  setClipboardWriter(async text => { copied.push(text) })
+  try {
+    const { container } = await bootReports()
+    await clickByText(container, 'Copy Markdown')
+    await flush(2)
+    assert.equal(copied.length, 1)
+    assert.match(copied[0], /^# SpendSense digest/)
+    assert.match(container.querySelector('[role="status"]')?.textContent, /copied to the clipboard/)
+  } finally {
+    setClipboardWriter(undefined)
+    delete os.writeClipboard
+  }
+})
+
+test('browser report copy uses the standard clipboard on Hermes without the SDK helper', async () => {
+  const copied = []
+  os.writeClipboard = async () => false
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { writeText: async text => { copied.push(text) } },
+  })
+  try {
+    const { container } = await bootReports()
+    await clickByText(container, 'Copy Markdown')
+    await flush(2)
+    assert.equal(copied.length, 1)
+    assert.match(copied[0], /^# SpendSense digest/)
+    assert.match(container.querySelector('[role="status"]')?.textContent, /copied to the clipboard/)
+  } finally {
+    delete navigator.clipboard
+    delete os.writeClipboard
   }
 })
 
@@ -460,17 +495,14 @@ test('copy without a clipboard notifies failure', async () => {
 })
 
 test('late report action feedback is ignored after its period or connection changes', async () => {
-  const originalClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
   const originalNotify = host.notify
   const notices = []
   host.notify = notice => notices.push(notice)
   let resolveWrite
-  Object.defineProperty(window.navigator, 'clipboard', {
-    value: { writeText: () => new Promise(resolve => { resolveWrite = resolve }) }, configurable: true,
-  })
+  os.writeClipboard = () => new Promise(resolve => { resolveWrite = resolve })
   const resolvePendingWrite = async () => {
     assert.equal(typeof resolveWrite, 'function')
-    await React.act(async () => { resolveWrite() })
+    await React.act(async () => { resolveWrite(true) })
     await flush(4)
   }
   try {
@@ -492,8 +524,7 @@ test('late report action feedback is ignored after its period or connection chan
     assert.deepEqual(notices, [], 'a completion for the old connection is not announced')
   } finally {
     host.notify = originalNotify
-    if (originalClipboard) Object.defineProperty(window.navigator, 'clipboard', originalClipboard)
-    else delete window.navigator.clipboard
+    delete os.writeClipboard
   }
 })
 
@@ -524,9 +555,7 @@ test('download starts the markdown file and reports the filename', async () => {
 
 test('download falls back to the clipboard when downloads fail', async () => {
   const copied = []
-  Object.defineProperty(window.navigator, 'clipboard', {
-    value: { writeText: async text => { copied.push(text) } }, configurable: true,
-  })
+  os.writeClipboard = async text => { copied.push(text); return true }
   const originalCreate = URL.createObjectURL
   URL.createObjectURL = () => { throw new Error('no downloads') }
   const notices = []
@@ -543,7 +572,7 @@ test('download falls back to the clipboard when downloads fail', async () => {
   } finally {
     host.notify = originalNotify
     URL.createObjectURL = originalCreate
-    delete window.navigator.clipboard
+    delete os.writeClipboard
   }
 })
 

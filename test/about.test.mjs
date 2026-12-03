@@ -31,14 +31,19 @@ const baseCtx = {
 }
 plugin.register(baseCtx)
 
-/**
- * Re-register with a stubbed OS door, restoring the doorless ctx after.
- * osApi is module state set by register, so this drives the real host-door
- * branch of external links without touching any other suite state.
- */
-const withOsApi = async (os, fn) => {
+const withOsApi = async (os, fn, { electron = true } = {}) => {
+  if (electron) {
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 Chrome/140.0.0.0 Electron/40.0.0', configurable: true,
+    })
+  }
   plugin.register({ ...baseCtx, os })
-  try { await fn() } finally { await React.act(async () => { plugin.register(baseCtx) }) }
+  try {
+    await fn()
+  } finally {
+    if (electron) delete navigator.userAgent
+    await React.act(async () => { plugin.register(baseCtx) })
+  }
 }
 
 const roots = []
@@ -101,7 +106,7 @@ test('the hero introduces SpendSense and names WolfMark as the developer', async
   const container = await boot()
   assert.equal(flat(container.querySelector('main h1')?.textContent), 'About & Support')
   assert.ok(container.querySelector('.wm-about-hero svg'), 'the approved marque renders in the hero')
-  assert.equal(flat(container.querySelector('.wm-about-name')?.textContent), 'SpendSense 0.6.58')
+  assert.equal(flat(container.querySelector('.wm-about-name')?.textContent), 'SpendSense 0.6.61')
   assert.match(flat(container.querySelector('.wm-about-developer')?.textContent), /WolfMark Ltd/)
   assert.match(flat(container.querySelector('.wm-about-hero > p')?.textContent), /usage accounting for Hermes/)
 })
@@ -273,59 +278,53 @@ test('action and Ko-fi clicks call the host external opener with the exact URLs'
   })
 })
 
-test('clicks fall back to the desktop preload bridge when ctx.os lacks the door', async () => {
+test('clicks ignore the raw Desktop bridge when the SDK opener is absent', async () => {
   const seen = []
   window.hermesDesktop = { openExternal: async url => { seen.push(url); return true } }
   try {
+    await withOsApi({}, async () => {
+      const container = await boot()
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+      await React.act(async () => { container.querySelector('.wm-about-action').dispatchEvent(event) })
+      assert.equal(event.defaultPrevented, false)
+      assert.deepEqual(seen, [])
+    })
+  } finally {
+    delete window.hermesDesktop
+  }
+})
+
+for (const [outcome, fail] of [
+  ['returns false', async () => false],
+  ['rejects', async () => { throw new Error('unavailable') }]
+]) {
+  test(`external links handle an SDK opener that ${outcome}`, async () => {
+    const seen = []
+    await withOsApi({ openExternal: async url => { seen.push(url); return fail() } }, async () => {
+      const container = await boot()
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+      await React.act(async () => { container.querySelector('.wm-about-action').dispatchEvent(event) })
+      assert.equal(event.defaultPrevented, true)
+      assert.deepEqual(seen, [ACTION_URLS[0]])
+    })
+  })
+}
+
+test('browser links keep their default navigation even with a callable SDK opener', async () => {
+  const seen = []
+  await withOsApi({ openExternal: async url => { seen.push(url); return false } }, async () => {
     const container = await boot()
-    await React.act(async () => { container.querySelector('.wm-about-action').click() })
-    await flush()
-    assert.deepEqual(seen, [ACTION_URLS[0]])
-  } finally {
-    delete window.hermesDesktop
-  }
-})
-
-test('a false OS result falls through to the preload bridge', async () => {
-  const osSeen = []
-  const bridgeSeen = []
-  window.hermesDesktop = { openExternal: async url => { bridgeSeen.push(url); return true } }
-  try {
-    await withOsApi({ openExternal: async url => { osSeen.push(url); return false } }, async () => {
-      const container = await boot()
-      await React.act(async () => { container.querySelector('.wm-about-action').click() })
-      await flush()
-      assert.deepEqual(osSeen, [ACTION_URLS[0]])
-      assert.deepEqual(bridgeSeen, [ACTION_URLS[0]])
-    })
-  } finally {
-    delete window.hermesDesktop
-  }
-})
-
-test('a throwing OS opener falls through to the preload bridge', async () => {
-  const osSeen = []
-  const bridgeSeen = []
-  window.hermesDesktop = { openExternal: async url => { bridgeSeen.push(url); return true } }
-  try {
-    await withOsApi({ openExternal: async url => { osSeen.push(url); throw new Error('door slammed') } }, async () => {
-      const container = await boot()
-      await React.act(async () => { container.querySelector('.wm-about-action').click() })
-      await flush()
-      assert.deepEqual(osSeen, [ACTION_URLS[0]])
-      assert.deepEqual(bridgeSeen, [ACTION_URLS[0]])
-    })
-  } finally {
-    delete window.hermesDesktop
-  }
-})
-
-test('clicks keep native navigation when no host door exists', async () => {
-  const container = await boot()
-  const link = container.querySelector('.wm-about-action')
-  const event = new MouseEvent('click', { bubbles: true, cancelable: true })
-  await React.act(async () => { link.dispatchEvent(event) })
-  assert.equal(event.defaultPrevented, false)
+    const link = container.querySelector('.wm-about-action')
+    assert.equal(link.href, ACTION_URLS[0])
+    assert.equal(link.target, '_blank')
+    assert.equal(link.rel, 'noreferrer')
+    for (const ctrlKey of [false, true]) {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey })
+      await React.act(async () => { link.dispatchEvent(event) })
+      assert.equal(event.defaultPrevented, false)
+    }
+    assert.deepEqual(seen, [])
+  }, { electron: false })
 })
 
 test('the FAQ answers the cache-hit question with the shared formula, in both languages', async () => {

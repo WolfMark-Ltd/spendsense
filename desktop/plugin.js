@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spend-sense'
-const PLUGIN_VERSION = '0.6.58'
+const PLUGIN_VERSION = '0.6.61'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 5
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -2551,29 +2551,26 @@ function enqueueUsage(sessionId, usage) {
 }
 
 async function writeClipboard(text) {
+  if (!text) return false
   try {
-    if (osApi && typeof osApi.writeClipboard === 'function' && (await osApi.writeClipboard(text))) return true
+    if (await osApi?.writeClipboard?.(text)) return true
   } catch {
-    /* fall through */
+    // The host clipboard can be unavailable in a browser.
   }
+
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text)
+    // Hermes 0.22.x exposes ctx.os but does not export this helper.
+    const { writeClipboardText } = await import('@hermes/plugin-sdk')
+    if (typeof writeClipboardText === 'function') {
+      await writeClipboardText(text)
       return true
     }
+    if (typeof navigator.clipboard?.writeText !== 'function') return false
+    await navigator.clipboard.writeText(text)
+    return true
   } catch {
-    /* fall through to the desktop bridge */
+    return false
   }
-  try {
-    const bridge = typeof window !== 'undefined' && window.hermesDesktop
-    if (bridge && typeof bridge.writeClipboard === 'function') {
-      await bridge.writeClipboard(text)
-      return true
-    }
-  } catch {
-    /* no clipboard */
-  }
-  return false
 }
 
 async function exportLedger(kind, t) {
@@ -8579,57 +8576,24 @@ function goAboutCacheFaq() {
   goLedgerTab('about')
 }
 
-/**
- * Open an external URL through the host's audited channel.
- *
- * Hermes Desktop denies every window.open / target=_blank popup request, so
- * a plain anchor never visibly opens in the real host. The supported door is
- * the curated OS bridge — ctx.os.openExternal, captured as osApi — with the
- * desktop preload bridge as fallback and a plain window.open only for
- * contexts without a host (preview, plain browser). Resolves true when a
- * door accepted the URL.
- */
-async function openExternalUrl(url) {
-  try {
-    if (osApi && typeof osApi.openExternal === 'function' && (await osApi.openExternal(url))) return true
-  } catch {
-    /* fall through */
-  }
-  try {
-    const bridge = typeof window !== 'undefined' ? window.hermesDesktop : null
-    if (bridge && typeof bridge.openExternal === 'function' && (await bridge.openExternal(url))) return true
-  } catch {
-    /* fall through to a plain browser open */
-  }
-  try {
-    if (typeof window !== 'undefined' && typeof window.open === 'function') {
-      const opened = window.open(url, '_blank', 'noopener')
-      if (opened) return true
-    }
-  } catch {
-    /* no opener */
-  }
-  return false
-}
-
-/**
- * Props for an external anchor. The href/target/rel triple stays on the
- * element (copy-link, plain-browser navigation, assertions), while a click
- * with a host door present is intercepted and routed through
- * openExternalUrl. Without a host door the native navigation proceeds.
- */
+/** Keep semantic links in browsers and use the SDK opener in Desktop,
+ * where the host blocks popups. */
 function externalLinkProps(url) {
   return {
     href: url,
     target: '_blank',
     rel: 'noreferrer',
-    onClick: event => {
-      const hostDoor = (osApi && typeof osApi.openExternal === 'function') ||
-        (typeof window !== 'undefined' && window.hermesDesktop &&
-          typeof window.hermesDesktop.openExternal === 'function')
-      if (!hostDoor || !event || typeof event.preventDefault !== 'function') return
+    onClick: async event => {
+      // The SDK exposes the same method shape in browser and Electron hosts.
+      // Leave browser clicks to the anchor while the user gesture is active.
+      const isElectron = /(?:^|\s)Electron\//i.test(navigator.userAgent)
+      if (event.defaultPrevented || !isElectron || typeof osApi?.openExternal !== 'function') return
       event.preventDefault()
-      void openExternalUrl(url)
+      try {
+        await osApi.openExternal(url)
+      } catch {
+        // The SDK normally reports an unavailable OS handler as false.
+      }
     }
   }
 }
