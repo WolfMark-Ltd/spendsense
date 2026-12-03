@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 from wolfmark_ledger import provider_native
 from wolfmark_ledger.pricing import (
@@ -55,6 +56,24 @@ class RateMemoTests(unittest.TestCase):
     def setUp(self):
         _use_fake_resolver(self)
         self.book = _book()
+
+    def test_coverage_memo_is_per_report_and_expires(self):
+        from wolfmark_ledger.aggregate import _event_result
+
+        memo = RateMemo(self.book)
+        row = {"provider": "ghost", "model": "g0", "input_tokens": 10}
+
+        def reason(memo):
+            return _event_result(row, self.book, "list", {"exact": {}},
+                                 rate_memo=memo)["pricing_miss"]
+
+        with mock.patch.object(provider_native, "covers_provider", side_effect=[False, True, True]) as covers:
+            for _ in range(20):
+                self.assertEqual(reason(memo), "provider_not_in_catalogue")
+            self.assertEqual(covers.call_count, 1)
+            self.assertEqual(reason(RateMemo(self.book)), "model_not_in_catalogue")
+            self.assertEqual(reason(RateMemo(self.book, max_age_s=-1)), "model_not_in_catalogue")
+            self.assertEqual(covers.call_count, 3)
 
     def test_memo_matches_direct_across_routes_flags_and_times(self):
         memo = RateMemo(self.book)
