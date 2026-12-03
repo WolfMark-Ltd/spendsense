@@ -10,7 +10,7 @@ const suites = {
     ['analytics', 59], ['budgets', 32, true], ['cache-savings', 37],
     ['compatibility', 16], ['dashboard-entry', 1], ['digest', 3],
     ['digest-render', 27, true], ['economics', 32], ['economics-render', 64, true],
-    ['membership', 40], ['membership-scope', 100, true], ['memberships-reading', 7, true],
+    ['membership', 40], ['membership-scope', 101, true], ['memberships-reading', 7, true],
     ['news', 24],
     ['news-editorial', 51], ['news-groups', 52], ['news-layout.chromium', 16],
     ['news-layout.harness', 4],

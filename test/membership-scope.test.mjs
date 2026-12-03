@@ -1763,6 +1763,38 @@ test('Overview shows a known fee subtotal bare when some fees are unknown', asyn
     'the unknown fee keeps an actionable attention row instead')
 })
 
+test('Overview does not count an included route as an unknown fee', async () => {
+  queryClient.clear(); transportCtl.reset()
+  $testConnectionId.set('gateway-a'); $testProfile.set('default')
+  T.$ledger.set(T.emptyLedger())
+  T.$ledgerTab.set('overview')
+  const owner = account('openai-codex:default', {
+    family: 'openai-codex', label: 'ChatGPT Plus', plan_id: 'openai-codex.chatgpt-plus',
+    plan: { name: 'ChatGPT Plus' }, effective_arrangement: 'subscription',
+    fee: { basis: 'declared', effective: { amount: 20, currency: 'USD', period: 'month' } }
+  })
+  const route = account('commandcode-anthropic:default', {
+    family: 'commandcode-anthropic', label: 'CommandCode Anthropic',
+    effective_arrangement: 'included',
+    fee: { basis: 'included', effective: { amount: null, currency: null, period: null } }
+  })
+  transportCtl.respond(call => call.path.startsWith('/analytics')
+    ? { ok: true, totals: { list_usd: 0, calls: 0 } }
+    : call.path === '/membership/accounts'
+      ? { ok: true, accounts: [owner, route], store: { loaded: true, error: '' }, notes: [] }
+      : { ok: true })
+  const container = document.createElement('div'); document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container); roots.push(root)
+  await React.act(async () => root.render(React.createElement(QueryClientProvider, { client: queryClient },
+    React.createElement(T.OverviewPage))))
+  await flush(4)
+  const card = container.querySelector('[data-kpi="saved-fees"]')
+  assert.match(card.textContent, /USD 20\.00\/mo/, 'the owner fee subtotal is shown')
+  assert.doesNotMatch(card.textContent, /Excludes unknown fee amounts/,
+    'a route with no separate fee by design is not unknown')
+  assert.doesNotMatch(card.textContent, /Unknown/, 'nothing reads as unknown')
+})
+
 test('Overview never treats an unconfirmed or plan-less account as a zero fee', async () => {
   queryClient.clear(); transportCtl.reset()
   $testConnectionId.set('gateway-a'); $testProfile.set('default')

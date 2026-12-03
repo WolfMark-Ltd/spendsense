@@ -7880,10 +7880,12 @@ function OverviewPage() {
   const topModelMax = topModels[0]?.calls || 1
   // Accounts that could carry a recurring fee but have no known amount —
   // unpriced subscriptions, unconfirmed arrangements and plan-less
-  // subscription accounts — are neither zero nor absent. Only api_only and
-  // prepaid accounts are verified to have no recurring fee.
+  // subscription accounts — are neither zero nor absent. api_only and
+  // prepaid accounts are verified to have no recurring fee, and included
+  // routes carry no separate fee by design (their owner's subscription
+  // does), so neither inflates the unknown count.
   const unknownFeeCount = currentAccounts.filter(account =>
-    !['api_only', 'prepaid'].includes(account.effective_arrangement)
+    !['api_only', 'prepaid', 'included'].includes(account.effective_arrangement)
     && (account.fee?.effective?.amount === null || account.fee?.effective?.amount === undefined)).length
   const feeEntries = Object.keys(fees.byCurrencyPeriod || {}).length
   // Mixed known/unknown fees read as a complete total without a marker, and
