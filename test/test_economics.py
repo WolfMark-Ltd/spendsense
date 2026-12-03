@@ -713,6 +713,9 @@ class ComparisonTests(EconomicsCase):
         self.assertFalse(before["coverage"]["recording_covers_window"])
         self.assertNotEqual(before["coverage"]["recording_since"],
                             before["coverage"]["retained_since"])
+        account_notes = " ".join(note for row in before["accounts"] for note in row["notes"])
+        self.assertIn("Available usage history starts inside this window", account_notes)
+        self.assertNotIn("Recording started inside this window", account_notes)
         cutoff_month = datetime.fromtimestamp(NOW - 180 * day, timezone.utc).strftime("%Y-%m")
         self.assertEqual([row["month"] for row in before["trend"]["months"]
                           if row["recording_partial"]], [cutoff_month])

@@ -76,7 +76,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "heading_methodology": "Methodology",
         "label_window_coverage": "Window coverage",
         "coverage_complete": "Complete",
-        "coverage_partial": "Partial — recording started inside this window",
+        "coverage_partial": "Partial — available history starts inside this window",
         "coverage_unobserved": "Unobserved — usage cannot be stated",
 
         "summary_money_estimated": "API-equivalent value prices all recorded usage at catalogue rates; API expenditure is the estimated actual spend a paid membership does not cover. Both are valuations — not invoices, and not cash charged.",
@@ -217,7 +217,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "heading_methodology": "方法说明",
         "label_window_coverage": "报告周期覆盖",
         "coverage_complete": "完整",
-        "coverage_partial": "不完整——记录开始于本周期内",
+        "coverage_partial": "不完整——可用历史始于本周期内",
         "coverage_unobserved": "未覆盖——无法给出用量",
 
         "summary_money_estimated": "API 等值按目录价估算全部已记录用量；API 支出是未被付费会员覆盖的估计实际支出。两者都不是账单，也不是实际扣款。",

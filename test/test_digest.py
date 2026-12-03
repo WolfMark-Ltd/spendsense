@@ -1076,7 +1076,7 @@ class DigestCoverageSummaryTests(DigestCase):
         self.partial_fixture()
         result = self.report()
         markdown = result["markdown"]
-        self.assertEqual(markdown.count("recording started inside this window"), 1)
+        self.assertEqual(markdown.count("available history starts inside this window"), 1)
         self.assertEqual(markdown.count(
             "an unpriced token count of zero does not make their value zero"), 1)
         self.assertEqual(markdown.count(result["period"]["label"]), 1)

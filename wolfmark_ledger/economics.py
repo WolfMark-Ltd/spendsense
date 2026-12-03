@@ -908,7 +908,7 @@ def build_economics_report(
                              "price evidence; the known API-equivalent subtotal is incomplete.")
         elif not recording_covers_window:
             status = "partial"
-            notes.append("Recording started inside this window, so usage is incomplete.")
+            notes.append("Available usage history starts inside this window, so some usage is missing.")
         elif routes["basis"] in ("family", "mixed"):
             status = "partial"
             notes.append(attribution_note(routes["basis"]))
