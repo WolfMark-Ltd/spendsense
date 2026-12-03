@@ -74,6 +74,12 @@ from typing import Any, Iterable, Mapping, Optional
 #: than this is reported as ``stale`` instead of a confident live reading.
 NATIVE_STALE_SECONDS = 15 * 60.0
 
+#: Bounds on what one native reading may put in a response. Built-in Hermes
+#: fetchers emit at most four windows and a few short detail lines.
+NATIVE_MAX_WINDOWS = 16
+NATIVE_MAX_DETAILS = 16
+NATIVE_MAX_TEXT = 1024
+
 #: A window at or above this percentage counts as exhausted.
 EXHAUSTED_PERCENT = 100.0
 
@@ -868,56 +874,147 @@ def native_usage(snapshot: Mapping[str, Any] | None, membership: Mapping[str, An
     shown as a specifically identified account's.
     """
     moment = _now(at)
-    if not snapshot:
+    if not isinstance(snapshot, Mapping) or not snapshot:
         return {"state": "absent", "windows": [], "details": [], "identity": None,
                 "age_seconds": None, "source": None, "plan_hint": None, "notes": []}
 
-    identity = snapshot.get("identity")
-    expected = (membership or {}).get("identity")
+    def bounded_text(value: Any) -> Optional[str]:
+        return value if isinstance(value, str) and len(value) <= NATIVE_MAX_TEXT else None
+
+    identity = bounded_text(snapshot.get("identity")) or None
+    expected_raw = (membership or {}).get("identity")
+    expected = bounded_text(expected_raw) or None
+    source = bounded_text(snapshot.get("source"))
+    plan_hint = bounded_text(snapshot.get("plan"))
+    fetched_raw = snapshot.get("fetched_at")
+    if not isinstance(fetched_raw, (str, int, float, datetime)) or isinstance(fetched_raw, bool):
+        fetched_raw = None
+    if isinstance(fetched_raw, str) and len(fetched_raw) > NATIVE_MAX_TEXT:
+        fetched_raw = None
+    try:
+        fetched = _epoch(fetched_raw)
+    except (OverflowError, TypeError, ValueError):
+        fetched = None
+    age = None if fetched is None else max(0.0, moment - fetched)
+
     notes: list[str] = []
-    if expected and identity and str(identity) != str(expected):
+    if expected is not None and identity is not None and identity != expected:
         return {"state": "identity_mismatch", "windows": [], "details": [], "identity": identity,
-                "age_seconds": None, "source": snapshot.get("source"), "plan_hint": snapshot.get("plan"),
+                "age_seconds": None, "source": source, "plan_hint": plan_hint,
                 "notes": ["Hermes reported usage for a different account; it is not applied here."]}
-    if expected and not identity:
+    if expected_raw not in (None, "") and (expected is None or identity is None):
         return {"state": "identity_unverified", "windows": [], "details": [], "identity": None,
-                "age_seconds": None, "source": snapshot.get("source"), "plan_hint": snapshot.get("plan"),
+                "age_seconds": None, "source": source, "plan_hint": plan_hint,
                 "notes": ["Hermes did not say which account this reading came from, "
                           "so it is not shown as this account's."]}
 
-    fetched = _epoch(snapshot.get("fetched_at"))
-    age = None if fetched is None else max(0.0, moment - fetched)
+    reason_raw = snapshot.get("unavailable_reason")
+    malformed = reason_raw is not None and not isinstance(reason_raw, str)
+    reason_text = bounded_text(reason_raw)
+    if malformed:
+        reason = "provider returned an invalid usage reading"
+    elif isinstance(reason_raw, str) and reason_text is None:
+        reason = "usage is unavailable"
+    else:
+        reason = (reason_text or "").strip()
+    windows_raw = snapshot.get("windows")
+    if windows_raw is None:
+        raw_windows = []
+    elif isinstance(windows_raw, list):
+        raw_windows = windows_raw
+    else:
+        raw_windows = []
+        malformed = True
 
-    reason = str(snapshot.get("unavailable_reason") or "").strip()
     windows = []
-    for raw in snapshot.get("windows") or []:
-        if not isinstance(raw, dict):
+    for raw in raw_windows[:NATIVE_MAX_WINDOWS]:
+        if not isinstance(raw, Mapping):
+            malformed = True
             continue
-        raw_scope = str(raw.get("scope") or "").strip().lower()
-        scope_assumed = raw_scope not in WINDOW_SCOPES
-        scope = raw_scope if raw_scope in WINDOW_SCOPES else "account"
-        scope_source = "provider" if not scope_assumed else "default"
-        used = raw.get("used_percent")
+        label_raw = raw.get("label")
+        if label_raw is not None and not isinstance(label_raw, str):
+            malformed = True
+            label = "Window"
+        else:
+            label = bounded_text(label_raw) or "Window"
+        if isinstance(label_raw, str) and len(label_raw) > NATIVE_MAX_TEXT:
+            malformed = True
+            continue
+
+        detail_raw = raw.get("detail")
+        if detail_raw is not None and not isinstance(detail_raw, str):
+            malformed = True
+            detail = None
+        else:
+            detail = bounded_text(detail_raw)
+        if isinstance(detail_raw, str) and len(detail_raw) > NATIVE_MAX_TEXT:
+            malformed = True
+            continue
+
         reset_raw = raw.get("reset_at")
+        if reset_raw is None:
+            reset_raw = raw.get("resets_at")
         if isinstance(reset_raw, datetime):
             reset_value = reset_raw.isoformat().replace("+00:00", "Z")
+        elif reset_raw is None or isinstance(reset_raw, str):
+            reset_value = bounded_text(reset_raw)
         else:
-            reset_value = reset_raw
+            malformed = True
+            reset_value = None
+        if isinstance(reset_raw, str) and len(reset_raw) > NATIVE_MAX_TEXT:
+            malformed = True
+            continue
+
+        raw_scope = raw.get("scope")
+        if raw_scope is not None and not isinstance(raw_scope, str):
+            malformed = True
+        raw_scope = (raw_scope.strip().lower()
+                     if isinstance(raw_scope, str) and len(raw_scope) <= NATIVE_MAX_TEXT else "")
+        scope_assumed = raw_scope not in WINDOW_SCOPES
+        scope = raw_scope if raw_scope in WINDOW_SCOPES else "account"
+        used = raw.get("used_percent")
+        used_percent = None
+        if isinstance(used, (int, float)) and not isinstance(used, bool):
+            try:
+                numeric = float(used)
+            except (OverflowError, ValueError):
+                numeric = float("nan")
+            if math.isfinite(numeric):
+                used_percent = numeric
         windows.append({
-            "id": _window_id(raw.get("label")),
-            "label": str(raw.get("label") or "Window"),
-            "used_percent": float(used) if isinstance(used, (int, float)) else None,
+            "id": _window_id(label),
+            "label": label,
+            "used_percent": used_percent,
             "reset_at": reset_value,
-            "detail": raw.get("detail"),
+            "detail": detail,
             "scope": scope,
             "scope_assumed": scope_assumed,
-            "scope_source": scope_source,
+            "scope_source": "provider" if not scope_assumed else "default",
             "basis": "provider_reported",
-            "source": snapshot.get("source"),
-            "fetched_at": snapshot.get("fetched_at"),
+            "source": source,
+            "fetched_at": fetched_raw,
         })
 
-    if reason:
+    details_raw = snapshot.get("details")
+    if details_raw is None:
+        raw_details = []
+    elif isinstance(details_raw, list):
+        raw_details = details_raw
+    else:
+        raw_details = []
+        malformed = True
+    details = []
+    for item in raw_details[:NATIVE_MAX_DETAILS]:
+        text = bounded_text(item)
+        if text is None:
+            malformed = True
+            continue
+        details.append(text)
+
+    if malformed and not windows:
+        state = "unavailable"
+        reason = reason or "provider returned an invalid usage reading"
+    elif reason:
         state = "unavailable"
     elif age is None:
         state = "stale"
@@ -931,12 +1028,12 @@ def native_usage(snapshot: Mapping[str, Any] | None, membership: Mapping[str, An
     return {
         "state": state,
         "windows": windows,
-        "details": [str(d) for d in (snapshot.get("details") or [])],
+        "details": details,
         "identity": identity,
         "identity_source": "native" if identity else "provider_default_slot",
         "age_seconds": age,
-        "source": snapshot.get("source"),
-        "plan_hint": snapshot.get("plan"),
+        "source": source,
+        "plan_hint": plan_hint,
         "unavailable_reason": reason or None,
         "notes": notes,
     }

@@ -480,7 +480,7 @@ class DiscoveryContract(TempStore):
     def test_native_snapshot_normalises_resets_at(self):
         proc = mock.Mock(returncode=0, stdout=json.dumps(native_payload()), stderr="")
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run", return_value=proc):
+             mock.patch.object(discovery, "_run_usage", return_value=proc):
             probe = discovery.native_snapshot("openai-codex", home=self.home, cache_seconds=0)
         self.assertEqual(probe["state"], "ok")
         self.assertEqual(probe["snapshot"]["windows"][1]["reset_at"], "2026-11-04T14:16:38+00:00")
@@ -488,7 +488,7 @@ class DiscoveryContract(TempStore):
     def test_a_provider_without_usage_is_a_state_not_an_error(self):
         proc = mock.Mock(returncode=1, stdout="", stderr="")
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run", return_value=proc):
+             mock.patch.object(discovery, "_run_usage", return_value=proc):
             probe = discovery.native_snapshot("commandcode", home=self.home, cache_seconds=0)
         self.assertEqual(probe["state"], "unavailable")
         self.assertIsNone(probe["snapshot"])
@@ -507,7 +507,7 @@ class PrefillContract(TempStore):
             return proc if "openai-codex" in cmd else mock.Mock(returncode=1, stdout="", stderr="")
 
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run", side_effect=fake_run):
+             mock.patch.object(discovery, "_run_usage", side_effect=fake_run):
             return api.discover_payload(include_native=True, path=self.store, home=self.home,
                                         catalogue=self.catalogue)
 
@@ -570,7 +570,7 @@ class PrefillContract(TempStore):
             return proc if "openai-codex" in cmd else mock.Mock(returncode=1, stdout="", stderr="")
 
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run", side_effect=fake_run):
+             mock.patch.object(discovery, "_run_usage", side_effect=fake_run):
             again = api.discover_payload(include_native=True, path=self.store, home=self.home,
                                          catalogue=self.catalogue)
         codex2 = next(a for a in again["accounts"] if a["family"] == "openai-codex")
