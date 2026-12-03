@@ -335,14 +335,15 @@ def plans_payload(catalogue: Optional[Mapping[str, Any]] = None, *,
             "provisional": sum(1 for p in book.get("plans") or []
                                if p["price"]["amount"] is not None and p["verification"]["status"] == "provisional"),
             # A retired plan is kept for existing memberships but is no longer
-            # sold. Without its own bucket a priced retired plan is counted in
-            # "plans" and in no other total, so the headline numbers silently
-            # fail to add up.
+            # sold. A *priced* retired plan is counted in "plans" and in none of
+            # the other totals, so the headline numbers silently fail to add up
+            # (65 != 66). Unpriced retired plans stay in "placeholders", which
+            # the pane reads as "without a published fee" and must not shrink.
             "retired": sum(1 for p in book.get("plans") or []
-                           if p["verification"]["status"] == "retired"),
+                           if p["verification"]["status"] == "retired"
+                           and p["price"]["amount"] is not None),
             "placeholders": sum(1 for p in book.get("plans") or []
-                                if p["price"]["amount"] is None
-                                and p["verification"]["status"] != "retired"),
+                                if p["price"]["amount"] is None),
         },
     }
 
