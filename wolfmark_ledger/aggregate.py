@@ -100,7 +100,8 @@ def _basis_amount(mode: str, billed: Optional[float], kind: str, list_usd: Optio
     return None, "unpriced"
 
 
-def _miss_reason(catalogue: Catalogue, provider: str, model: str) -> str:
+def _miss_reason(catalogue: Catalogue, provider: str, model: str,
+                 rate_memo: Optional[RateMemo] = None) -> str:
     """Why one unpriced call has no price.
 
     Coverage is not decided by the published catalogue alone. A provider the
@@ -115,7 +116,9 @@ def _miss_reason(catalogue: Catalogue, provider: str, model: str) -> str:
     canonical = PROVIDER_ALIASES.get(route.lower(), route.lower())
     if canonical not in catalogue.providers:
         from . import provider_native
-        if not provider_native.covers_provider(route):
+        covered = (rate_memo.covers_provider(route) if rate_memo is not None
+                   else provider_native.covers_provider(route))
+        if not covered:
             return "provider_not_in_catalogue"
     return "model_not_in_catalogue"
 
@@ -684,7 +687,7 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
     if priced and list_usd is None:
         miss = priced.reason
     elif not lookup:
-        miss = _miss_reason(catalogue, provider, model)
+        miss = _miss_reason(catalogue, provider, model, rate_memo)
     else:
         miss = ""
     # The native row's original block is the provider's own published list
