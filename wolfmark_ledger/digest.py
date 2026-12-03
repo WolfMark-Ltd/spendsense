@@ -1118,9 +1118,11 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
 
     totals = report.get("totals") or {}
     calls = totals.get("calls") or 0
-    covers = bool((econ.get("coverage") or {}).get("recording_covers_window"))
+    coverage = econ.get("coverage") or {}
+    coverage_flag = coverage.get("recording_covers_window")
+    covers = bool(coverage_flag)
     window_since = _window_epoch(window.get("since"))
-    if not covers:
+    if coverage_flag is None:
         conn = ustore.connect_reader(event_db_path)
         try:
             recording = ustore.recording_info(conn, now=moment)
@@ -1129,7 +1131,8 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
                 conn.close()
         baseline = recording.get("baseline_at")
         covers = (isinstance(baseline, (int, float)) and window_since is not None
-                  and baseline <= window_since)
+                  and baseline <= window_since
+                  and window_since >= moment - ustore.RETENTION_DAYS * 86_400)
 
     # The fees section is built first so the coverage summary knows whether
     # any fee subtotal shows a lower bound; display order is unchanged.

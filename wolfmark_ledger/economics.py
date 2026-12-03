@@ -752,11 +752,12 @@ def build_economics_report(
     recording = analytics.get("recording") or {}
     window = analytics.get("window") or {}
     recording_since = mem._epoch(recording.get("since"))
+    retained_since = mem._epoch(recording.get("retained_since", recording.get("since")))
     window_since = mem._epoch(window.get("since"))
     window_until = mem._epoch(window.get("until"))
     recording_covers_window = bool(
-        recording_since is not None and window_since is not None
-        and recording_since <= window_since)
+        retained_since is not None and window_since is not None
+        and retained_since <= window_since)
     if window_since is not None and window_until is not None and window_until > window_since:
         window_days: float | None = round((window_until - window_since) / 86400, 6)
     else:
@@ -1141,7 +1142,8 @@ def build_economics_report(
     trend = _build_trend(accounts, plans, book, moment, trend_months,
                          recording_since, event_db_path, fx_by_currency,
                          history_plans=history_plans, route_store=route_store,
-                         rate_memo=memo)
+                         rate_memo=memo,
+                         retention_cutoff=moment - ustore.RETENTION_DAYS * 86_400)
 
     return {
         "ok": True,
@@ -1179,6 +1181,7 @@ def build_economics_report(
         "trend": trend,
         "coverage": {
             "recording_since": recording.get("since"),
+            "retained_since": recording.get("retained_since", recording.get("since")),
             "recording_covers_window": recording_covers_window,
             "pricing": analytics.get("pricing_coverage"),
             "attribution": {
@@ -1206,7 +1209,8 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
                  fx_by_currency: Mapping[str, Mapping[str, Any]],
                  history_plans: Mapping[str, Any] | None = None,
                  route_store: Mapping[str, Any] | None = None,
-                 rate_memo: Optional[RateMemo] = None) -> dict[str, Any]:
+                 rate_memo: Optional[RateMemo] = None,
+                 retention_cutoff: float | None = None) -> dict[str, Any]:
     """Per-calendar-month fees vs usage, with partial-month flags.
 
     Attribution is resolved for each month's observed routes using the
@@ -1261,8 +1265,13 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
         if recording_since is not None and spec["end_ts"] <= recording_since:
             excluded_before_recording += 1
             continue
-        recording_partial = bool(recording_since is not None
-                                 and spec["start_ts"] < recording_since < spec["end_ts"])
+        recording_partial = bool(
+            recording_since is not None
+            and spec["start_ts"] < recording_since < spec["end_ts"]
+        ) or bool(
+            retention_cutoff is not None
+            and spec["start_ts"] < retention_cutoff < spec["end_ts"]
+        )
         in_progress = spec["start_ts"] <= moment < spec["end_ts"]
         month_plans = plans if in_progress else (history_plans or plans)
         bucket = usage_by_month.get(spec["month"], {})

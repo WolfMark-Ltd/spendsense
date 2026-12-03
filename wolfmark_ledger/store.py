@@ -196,11 +196,29 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         _add_missing_columns(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS calls_class ON calls(session_id, call_class)")
         conn.execute("CREATE TABLE IF NOT EXISTS retention_reconciliation "
-                     "(id INTEGER PRIMARY KEY CHECK(id=1), history_complete INTEGER NOT NULL)")
+                     "(id INTEGER PRIMARY KEY CHECK(id=1), history_complete INTEGER NOT NULL, "
+                     "recording_since REAL)")
+        retention_columns = {row[1] for row in conn.execute(
+            'PRAGMA table_info("retention_reconciliation")').fetchall()}
+        if "recording_since" not in retention_columns:
+            conn.execute("ALTER TABLE retention_reconciliation ADD COLUMN recording_since REAL")
         conn.execute("INSERT OR IGNORE INTO retention_reconciliation(id, history_complete) VALUES (1, ?)",
                      (0 if existed else 1,))
+        conn.execute("UPDATE retention_reconciliation SET recording_since = "
+                     "(SELECT MIN(ts) FROM calls) "
+                     "WHERE id=1 AND recording_since IS NULL")
         if existed and not trigger_existed:
             conn.execute("UPDATE retention_reconciliation SET history_complete=0 WHERE id=1")
+        conn.execute("CREATE TRIGGER IF NOT EXISTS calls_recording_start "
+                     "AFTER INSERT ON calls BEGIN "
+                     "UPDATE retention_reconciliation SET recording_since = NEW.ts "
+                     "WHERE id=1 AND (recording_since IS NULL OR NEW.ts < recording_since); END")
+        conn.execute("CREATE TRIGGER IF NOT EXISTS calls_recording_start_update "
+                     "AFTER UPDATE OF ts ON calls WHEN OLD.ts IS NOT NEW.ts BEGIN "
+                     "UPDATE retention_reconciliation SET recording_since = CASE "
+                     "WHEN OLD.ts = recording_since THEN (SELECT MIN(ts) FROM calls) "
+                     "ELSE NEW.ts END WHERE id=1 AND "
+                     "(OLD.ts = recording_since OR recording_since IS NULL OR NEW.ts < recording_since); END")
         conn.execute("""
             CREATE TRIGGER IF NOT EXISTS calls_retention_reconciliation
             AFTER DELETE ON calls
@@ -750,7 +768,8 @@ def query_calls(
 
 def recording_info(conn: Optional[sqlite3.Connection], *, now: Optional[float] = None) -> dict[str, Any]:
     if conn is None:
-        return {"calls": 0, "since": None, "last": None, "baseline_at": None}
+        return {"calls": 0, "since": None, "retained_since": None,
+                "last": None, "baseline_at": None}
     cutoff = _retention_cutoff(time.time() if now is None else float(now))
     try:
         row = conn.execute(
@@ -759,12 +778,27 @@ def recording_info(conn: Optional[sqlite3.Connection], *, now: Optional[float] =
         ).fetchone()
         first_seen = conn.execute("SELECT MIN(ts) FROM calls").fetchone()[0]
         base = conn.execute("SELECT captured_at FROM baseline WHERE id=1").fetchone()
+        try:
+            original = conn.execute(
+                "SELECT recording_since FROM retention_reconciliation WHERE id=1").fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc) and "no such column" not in str(exc):
+                raise
+            original = None
     except sqlite3.Error as exc:
         raise LedgerUnavailable(f"could not read usage recording state: {exc}") from exc
+    first_seen = original["recording_since"] if original and original["recording_since"] is not None \
+        else first_seen
     baseline_at = base["captured_at"] if base else None
+    recording_start = float(first_seen) if first_seen is not None else None
+    if baseline_at is not None:
+        recording_start = (min(recording_start, float(baseline_at))
+                           if recording_start is not None else float(baseline_at))
+    retained_since = max(recording_start, cutoff) if recording_start is not None else None
     return {
         "calls": int(row["calls"] or 0),
         "since": first_seen,
+        "retained_since": retained_since,
         "last": row["last"],
         "baseline_at": baseline_at,
     }
@@ -778,7 +812,23 @@ def reconciliation(conn: Optional[sqlite3.Connection],
     This is a diagnostic only. Period costs come from call rows; the baseline
     is never added to them.
     """
-    empty = {
+    if conn is None:
+        return _empty_reconciliation()
+    owns_snapshot = not conn.in_transaction
+    if owns_snapshot:
+        try:
+            conn.execute("BEGIN")
+        except sqlite3.Error as exc:
+            raise LedgerUnavailable("could not start usage reconciliation snapshot") from exc
+    try:
+        return _reconciliation_snapshot(conn, state_db_path, now=now)
+    finally:
+        if owns_snapshot and conn.in_transaction:
+            conn.rollback()
+
+
+def _empty_reconciliation() -> dict[str, Any]:
+    return {
         "status": "no_baseline",
         "baseline_at": None,
         "baseline_tokens": None,
@@ -789,8 +839,12 @@ def reconciliation(conn: Optional[sqlite3.Connection],
         "captured_ratio": None,
         "captured_calls": None,
     }
-    if conn is None:
-        return empty
+
+
+def _reconciliation_snapshot(conn: sqlite3.Connection,
+                             state_db_path: Optional[Path | str],
+                             *, now: Optional[float] = None) -> dict[str, Any]:
+    empty = _empty_reconciliation()
     try:
         base = conn.execute("SELECT * FROM baseline WHERE id=1").fetchone()
     except sqlite3.Error as exc:

@@ -1,5 +1,6 @@
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -38,21 +39,83 @@ class RetentionReconciliationTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_legacy_recording_start_survives_schema_upgrade_and_pruning(self):
+        day = 86_400
+        now = self.baseline
+        original_since = now - 400 * day
+        recent = now - 170 * day
+        legacy = Path(self.tmp.name) / "legacy.db"
+        with closing(sqlite3.connect(legacy)) as conn:
+            conn.executescript(store._SCHEMA)
+            conn.execute("CREATE TABLE retention_reconciliation "
+                         "(id INTEGER PRIMARY KEY CHECK(id=1), history_complete INTEGER NOT NULL)")
+            conn.execute("INSERT INTO retention_reconciliation VALUES (1, 1)")
+            conn.executemany(
+                "INSERT INTO calls (event_id, ts, recorded_at, outcome) VALUES (?, ?, ?, 'ok')",
+                [("original", original_since, original_since), ("recent", recent, recent)],
+            )
+            conn.commit()
+
+        old_reader = store.connect_reader(legacy)
+        assert old_reader is not None
+        try:
+            before_upgrade = store.recording_info(old_reader, now=now)
+        finally:
+            old_reader.close()
+        self.assertEqual(before_upgrade["since"], original_since)
+        self.assertEqual(before_upgrade["retained_since"], now - 180 * day)
+
+        with closing(sqlite3.connect(legacy)) as conn:
+            store._ensure_schema(conn)
+            conn.commit()
+        self.assertEqual(store.prune_existing(path=legacy, now=now), 1)
+
+        reader = store.connect_reader(legacy)
+        assert reader is not None
+        try:
+            after_prune = store.recording_info(reader, now=now)
+        finally:
+            reader.close()
+        self.assertEqual(after_prune["since"], original_since)
+        self.assertEqual(after_prune["retained_since"], before_upgrade["retained_since"])
+        self.assertEqual(after_prune["calls"], 1)
+
+    def test_recording_start_changes_only_when_the_earliest_timestamp_changes(self):
+        self.add_call("first", self.baseline - 100, self.baseline - 100)
+        self.add_call("later", self.baseline + 100, self.baseline + 100)
+
+        def recorded_since():
+            reader = store.connect_reader(self.db)
+            assert reader is not None
+            try:
+                return store.recording_info(reader, now=self.baseline + 200)["since"]
+            finally:
+                reader.close()
+
+        self.assertEqual(recorded_since(), self.baseline - 100)
+        self.add_call("earlier", self.baseline - 200, self.baseline - 200)
+        self.assertEqual(recorded_since(), self.baseline - 200)
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("UPDATE calls SET ts=? WHERE event_id='earlier'",
+                         (self.baseline - 50,))
+            conn.commit()
+        self.assertEqual(recorded_since(), self.baseline - 100)
+
     def test_unpruned_usage_reconciles_and_keeps_gap_detection(self):
         self.add_call("recent", self.baseline, self.baseline)
-        self.assertEqual(self.recon()["status"], "ok")
+        self.assertEqual(self.recon(now=self.baseline + 1)["status"], "ok")
         with closing(sqlite3.connect(self.state)) as conn:
             conn.execute("UPDATE session_model_usage SET input_tokens=150")
             conn.commit()
-        self.assertEqual(self.recon()["gap_tokens"], 50)
-        self.assertEqual(self.recon()["status"], "gap")
+        self.assertEqual(self.recon(now=self.baseline + 1)["gap_tokens"], 50)
+        self.assertEqual(self.recon(now=self.baseline + 1)["status"], "gap")
 
     def test_old_writer_delete_marks_late_recorded_call(self):
         self.add_call("late", self.baseline - 181 * 86400, self.baseline - 2)
         with closing(sqlite3.connect(self.db)) as old_writer:
             old_writer.execute("DELETE FROM calls WHERE ts < ?", (self.baseline - 180 * 86400,))
             old_writer.commit()
-        result = self.recon()
+        result = self.recon(now=self.baseline + 1)
         self.assertEqual(result["status"], "retention_limited")
         self.assertIsNone(result["delta_tokens"])
         self.assertIsNone(result["gap_tokens"])
@@ -64,15 +127,16 @@ class RetentionReconciliationTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as conn:
             conn.execute("DELETE FROM calls WHERE event_id='late'")
             conn.rollback()
-        self.assertEqual(self.recon()["status"], "ok")
+        self.assertEqual(self.recon(now=self.baseline - 2 * 86400)["status"], "ok")
 
     def test_write_pruning_boundary_changes_status_only_when_row_is_removed(self):
         self.add_call("boundary", self.baseline, self.baseline)
         with closing(sqlite3.connect(self.db)) as conn:
             self.assertEqual(store.prune(conn, now=self.baseline + 180 * 86400), 0)
-            self.assertEqual(self.recon()["status"], "ok")
+            self.assertEqual(self.recon(now=self.baseline + 180 * 86400)["status"], "ok")
             self.assertEqual(store.prune(conn, now=self.baseline + 180 * 86400 + 1), 1)
-        self.assertEqual(self.recon()["status"], "retention_limited")
+        self.assertEqual(self.recon(now=self.baseline + 180 * 86400 + 1)["status"],
+                         "retention_limited")
 
     def test_recording_prunes_late_event_and_fences_reconciliation(self):
         self.add_call("old", self.baseline - 181 * 86400, self.baseline - 2)
@@ -85,7 +149,7 @@ class RetentionReconciliationTests(unittest.TestCase):
             if store._WRITER is not None:
                 store._WRITER.close()
                 store._WRITER = store._WRITER_PATH = store._WRITER_GENERATION = None
-        result = self.recon()
+        result = self.recon(now=self.baseline + 1)
         self.assertEqual(result["status"], "retention_limited")
         self.assertIsNone(result["gap_tokens"])
 
@@ -96,16 +160,73 @@ class RetentionReconciliationTests(unittest.TestCase):
             conn.execute("UPDATE session_model_usage SET input_tokens=200")
             conn.commit()
 
-        self.assertEqual(self.recon()["status"], "ok")
+        self.assertEqual(self.recon(now=self.baseline - 2 * 86400)["status"], "ok")
         self.assertEqual(
             store.prune_existing(path=self.db, now=self.baseline + 180 * 86400), 1
         )
-        result = self.recon()
+        result = self.recon(now=self.baseline + 180 * 86400)
         self.assertEqual(result["status"], "retention_limited")
         self.assertEqual(result["captured_tokens"], 100)
         self.assertIsNone(result["delta_tokens"])
         self.assertIsNone(result["gap_tokens"])
         self.assertIsNone(result["captured_ratio"])
+
+    def test_reconciliation_uses_one_snapshot_during_concurrent_pruning(self):
+        moment = self.baseline + 181 * 86400
+        self.add_call("expired", self.baseline, self.baseline + 1, 100)
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+
+        flag_read = threading.Event()
+        release_read = threading.Event()
+        connect_reader = store.connect_reader
+
+        class PausingReader:
+            def __init__(self, conn):
+                self.conn = conn
+
+            @property
+            def in_transaction(self):
+                return self.conn.in_transaction
+
+            def execute(self, sql, parameters=()):
+                cursor = self.conn.execute(sql, parameters)
+                if "SELECT history_complete" in sql:
+                    flag_read.set()
+                    if not release_read.wait(timeout=5):
+                        raise TimeoutError("reconciliation read was not released")
+                return cursor
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+        outcomes = []
+        failures = []
+
+        def reconcile():
+            reader = PausingReader(connect_reader(self.db))
+            try:
+                outcomes.append(store.reconciliation(reader, self.state, now=moment))
+            except BaseException as exc:
+                failures.append(exc)
+            finally:
+                reader.close()
+
+        worker = threading.Thread(target=reconcile)
+        worker.start()
+        try:
+            self.assertTrue(flag_read.wait(timeout=5))
+            self.assertEqual(store.prune_existing(path=self.db, now=moment), 1)
+        finally:
+            release_read.set()
+            worker.join(timeout=5)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(failures, [])
+        self.assertEqual(len(outcomes), 1)
+        self.assertEqual(outcomes[0]["status"], "retention_limited")
+        self.assertIsNone(outcomes[0]["delta_tokens"])
+        self.assertIsNone(outcomes[0]["gap_tokens"])
 
     def test_pending_expiry_is_retention_limited_before_idle_pruning(self):
         self.add_call("expired", self.baseline, self.baseline + 1, 100)
@@ -138,7 +259,7 @@ class RetentionReconciliationTests(unittest.TestCase):
             first.rollback()
             store._ensure_schema(second)
             self.assertTrue(second.execute("SELECT 1 FROM baseline WHERE id=1").fetchone())
-        self.assertEqual(self.recon()["status"], "gap")
+        self.assertEqual(self.recon(now=self.baseline + 1)["status"], "gap")
 
     def test_failed_schema_initialization_closes_writer_connection(self):
         conn = Mock()
@@ -154,25 +275,25 @@ class RetentionReconciliationTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as conn:
             conn.execute("DELETE FROM calls WHERE event_id='old'")
             conn.commit()
-        self.assertEqual(self.recon()["status"], "ok")
+        self.assertEqual(self.recon(now=self.baseline + 1)["status"], "ok")
 
     def test_missing_trigger_or_legacy_table_fails_closed(self):
         self.add_call("recent", self.baseline, self.baseline)
         with closing(sqlite3.connect(self.db)) as conn:
             conn.execute("DROP TRIGGER calls_retention_reconciliation")
             conn.commit()
-        self.assertEqual(self.recon()["status"], "retention_limited")
+        self.assertEqual(self.recon(now=self.baseline + 1)["status"], "retention_limited")
         with closing(sqlite3.connect(self.db)) as conn:
             store._ensure_schema(conn)
-        self.assertEqual(self.recon()["status"], "retention_limited")
+        self.assertEqual(self.recon(now=self.baseline + 1)["status"], "retention_limited")
         with closing(sqlite3.connect(self.db)) as conn:
             conn.execute("DROP TRIGGER calls_retention_reconciliation")
             conn.execute("DROP TABLE retention_reconciliation")
             conn.commit()
-        self.assertEqual(self.recon()["status"], "retention_limited")
+        self.assertEqual(self.recon(now=self.baseline + 1)["status"], "retention_limited")
         with closing(sqlite3.connect(self.db)) as conn:
             store._ensure_schema(conn)
-        self.assertEqual(self.recon()["status"], "retention_limited")
+        self.assertEqual(self.recon(now=self.baseline + 1)["status"], "retention_limited")
 
     def test_delete_without_baseline_is_conservatively_recorded(self):
         with closing(sqlite3.connect(self.db)) as conn:
@@ -181,4 +302,4 @@ class RetentionReconciliationTests(unittest.TestCase):
             conn.execute("DELETE FROM calls WHERE event_id='a'")
             conn.execute("INSERT INTO baseline VALUES (1, ?, 0, 0, 0)", (self.baseline,))
             conn.commit()
-        self.assertEqual(self.recon()["status"], "retention_limited")
+        self.assertEqual(self.recon(now=self.baseline + 1)["status"], "retention_limited")

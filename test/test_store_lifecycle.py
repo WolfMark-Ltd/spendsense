@@ -163,7 +163,7 @@ class RetentionTests(StoreLifecycleCase):
         self.assertEqual(stored_count, 2)
 
     def test_prune_existing_skips_a_busy_writer_and_retries(self) -> None:
-        now = time.time()
+        now = 2_000_000_000.0
         store.bootstrap(state_db_path=self.dir / "missing-state.db", path=self.db)
         with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute(
@@ -180,7 +180,7 @@ class RetentionTests(StoreLifecycleCase):
         self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 1)
 
     def test_prune_existing_skips_while_local_erasure_lock_is_held(self) -> None:
-        now = time.time()
+        now = 2_000_000_000.0
         store.bootstrap(state_db_path=self.dir / "missing-state.db", path=self.db)
         with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute(
@@ -195,7 +195,7 @@ class RetentionTests(StoreLifecycleCase):
         self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 1)
 
     def test_prune_existing_fences_a_generation_change_while_opening_store(self) -> None:
-        now = time.time()
+        now = 2_000_000_000.0
         store.bootstrap(state_db_path=self.dir / "missing-state.db", path=self.db)
         with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute(

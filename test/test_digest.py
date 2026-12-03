@@ -17,6 +17,7 @@ import unittest
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from wolfmark_ledger import analytics
 from wolfmark_ledger import billing
@@ -1092,6 +1093,44 @@ class DigestCoverageSummaryTests(DigestCase):
         self.assertIn("every recorded call is priced and classified", notes)
         self.assertNotIn("lower bounds", notes.lower())
 
+    def test_digest_coverage_fallback_respects_retention_cutoff(self):
+        day = 86_400
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([{"id": "payg", "provider": "test", "kind": "api"}])
+        self.create_events([
+            {"ts": NOW - 400 * day, "input_tokens": 1_000_000},
+            {"ts": NOW - 170 * day, "input_tokens": 1_000_000},
+        ], baseline_at=NOW - 400 * day)
+        self.create_state(2_000_000)
+
+        build_economics = D.economics.build_economics_report
+
+        def without_coverage_flag(**kwargs):
+            result = build_economics(**kwargs)
+            result["coverage"].pop("recording_covers_window")
+            return result
+
+        with patch.object(D.economics, "build_economics_report",
+                          side_effect=without_coverage_flag):
+            long = self.report(days=365)
+            self.assertEqual(store.prune_existing(path=self.events, now=NOW), 1)
+            long_after_prune = self.report(days=365)
+            short = self.report(days=30)
+
+        long_summary = self.section(long, "report_coverage")
+        long_values = {line["label"]: line["value"] for line in long_summary["lines"]}
+        self.assertEqual(long_values["Window coverage"], D.STRINGS["en"]["coverage_partial"])
+        after_summary = self.section(long_after_prune, "report_coverage")
+        after_values = {line["label"]: line["value"] for line in after_summary["lines"]}
+        self.assertEqual(after_values["Window coverage"], long_values["Window coverage"])
+        for section_id in ("usage", "models", "providers", "projects", "value",
+                           "spending", "fees", "changes"):
+            self.assertEqual(self.section(long_after_prune, section_id),
+                             self.section(long, section_id), section_id)
+        short_summary = self.section(short, "report_coverage")
+        short_values = {line["label"]: line["value"] for line in short_summary["lines"]}
+        self.assertEqual(short_values["Window coverage"], D.STRINGS["en"]["coverage_complete"])
+
     def test_unobserved_window_states_unknown_once(self):
         self.write_store([account("test:default", "test", plan_id="test.plus")])
         self.write_profiles([])
@@ -1920,7 +1959,7 @@ class Wp21FxAndConfidenceTests(DigestCase):
              "ts": NOW - 1 * DAY},
             {"provider": "other", "model": "m", "input_tokens": 1_000_000,
              "ts": NOW - 2 * DAY},
-        ], baseline_at=NOW - 40 * DAY)
+        ], baseline_at=NOW - 3 * DAY)
         self.create_state(2_000_000)
         result = self.report(plans=self.gbp_plans(),
                              catalogue=self.two_provider_book(), fx_file=fx)

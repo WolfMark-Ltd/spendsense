@@ -67,15 +67,16 @@ class EconomicsCase(unittest.TestCase):
                               "fixture", "test", "", "1")
 
     def create_events(self, rows=()):
-        with closing(sqlite3.connect(self.events)) as conn, conn:
-            conn.executescript(store._SCHEMA)
-            for index, row in enumerate(rows):
-                values = {"event_id": f"event-{index}", "ts": NOW - 1,
-                          "model": "m", "provider": "test", "platform": "desktop",
-                          "outcome": "ok", "recorded_at": NOW, **row}
-                columns = list(values)
-                conn.execute(f"INSERT INTO calls ({','.join(columns)}) VALUES "
-                             f"({','.join('?' for _ in columns)})", list(values.values()))
+        with closing(sqlite3.connect(self.events)) as conn:
+            store._ensure_schema(conn)
+            with conn:
+                for index, row in enumerate(rows):
+                    values = {"event_id": f"event-{index}", "ts": NOW - 1,
+                              "model": "m", "provider": "test", "platform": "desktop",
+                              "outcome": "ok", "recorded_at": NOW, **row}
+                    columns = list(values)
+                    conn.execute(f"INSERT INTO calls ({','.join(columns)}) VALUES "
+                                 f"({','.join('?' for _ in columns)})", list(values.values()))
 
     def write_store(self, accounts):
         self.memberships.write_text(json.dumps({"version": 1, "accounts": accounts}))
@@ -88,7 +89,7 @@ class EconomicsCase(unittest.TestCase):
             profiles_path=self.profiles, **kwargs)
 
     def anchor_coverage(self):
-        self.create_events([{"event_id": "anchor", "ts": NOW - 200 * 86400,
+        self.create_events([{"event_id": "anchor", "ts": NOW - 170 * 86400,
                              "input_tokens": 10}])
 
     def windowed(self, monthly, result):
@@ -695,6 +696,37 @@ class ComparisonTests(EconomicsCase):
         self.assertFalse(result["coverage"]["recording_covers_window"])
         self.assertEqual(result["accounts"][0]["status"], "partial")
         self.assertEqual(result["headline"]["status"], "partial")
+
+    def test_retention_coverage_financials_and_oldest_trend_month_survive_pruning(self):
+        day = 86_400
+        expired = NOW - 400 * day
+        retained = NOW - 170 * day
+        self.write_store([account("a", "test", plan_id="test.plus")])
+        self.create_events([
+            {"event_id": "expired", "ts": expired, "recorded_at": expired,
+             "input_tokens": 1_000_000},
+            {"event_id": "retained", "ts": retained, "recorded_at": retained,
+             "input_tokens": 1_000_000},
+        ])
+
+        before = self.report(days=365, trend_months=6)
+        self.assertFalse(before["coverage"]["recording_covers_window"])
+        self.assertNotEqual(before["coverage"]["recording_since"],
+                            before["coverage"]["retained_since"])
+        cutoff_month = datetime.fromtimestamp(NOW - 180 * day, timezone.utc).strftime("%Y-%m")
+        self.assertEqual([row["month"] for row in before["trend"]["months"]
+                          if row["recording_partial"]], [cutoff_month])
+
+        self.assertEqual(store.prune_existing(path=self.events, now=NOW), 1)
+        after = self.report(days=365, trend_months=6)
+        self.assertFalse(after["coverage"]["recording_covers_window"])
+        self.assertEqual(after["coverage"]["retained_since"],
+                         before["coverage"]["retained_since"])
+        self.assertEqual(after["coverage"]["recording_since"],
+                         before["coverage"]["recording_since"])
+        for key in ("headline", "groups", "accounts", "non_subscription_accounts",
+                    "unattributed", "ambiguous", "trend"):
+            self.assertEqual(after[key], before[key], key)
 
     def test_unavailable_group_keeps_the_incomplete_history_explanation(self):
         self.write_store([account("a", "test", plan_id="test.plus")])

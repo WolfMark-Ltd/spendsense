@@ -1096,8 +1096,9 @@ def build_analytics_report(
         "by_route": [{"provider": route, **acc.as_dict()} for route, acc in sorted(routes.items())],
         "trend": {"granularity": granularity, "buckets": buckets},
         "economics": totals["economics"],
-        "recording": {"since": _iso(recording["since"]), "last": _iso(recording["last"]),
-                      "calls": recording["calls"]},
+        "recording": {"since": _iso(recording["since"]),
+                      "retained_since": _iso(recording["retained_since"]),
+                      "last": _iso(recording["last"]), "calls": recording["calls"]},
         "notes": [
             "Only timestamped calls in [since, until) are counted; no historical usage is inferred. Buckets follow local calendar boundaries and carry explicit UTC timestamps, including across DST.",
             "Options describe the unfiltered selected window; recording describes all retained calls, independent of filters. The collector retains calls for 180 days, so longer windows may be incomplete.",

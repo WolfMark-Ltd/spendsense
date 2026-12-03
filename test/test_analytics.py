@@ -303,7 +303,8 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual(report["totals"]["tokens"], 0)
         self.assertIsNone(report["totals"]["cache_hit_rate"])
         self.assertEqual(report["totals"]["economics"], report["economics"])
-        self.assertEqual(report["recording"], {"since": "", "last": "", "calls": 0})
+        self.assertEqual(report["recording"],
+                         {"since": "", "retained_since": "", "last": "", "calls": 0})
         self.assertEqual(report["trend"]["granularity"], "hour")
         self.assertGreater(len(report["trend"]["buckets"]), 0)
         self.assertTrue(all(b["calls"] == 0 for b in report["trend"]["buckets"]))
