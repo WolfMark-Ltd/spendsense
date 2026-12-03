@@ -8969,6 +8969,7 @@ function reconciliationText(t, r) {
   if (!r || !r.status) return ''
   if (r.status === 'no_baseline') return t('noBaseline')
   if (r.status === 'state_db_unavailable') return t('stateUnavailable')
+  if (r.status === 'retention_limited') return t('reconcileRetention')
   if (r.delta_tokens == null) return ''
   if (r.delta_tokens === 0) return t('noGrowth')
   if (r.gap_tokens > 0) return t('reconcileGap', fmtTokens(r.gap_tokens), fmtTokens(r.delta_tokens))
@@ -17719,6 +17720,7 @@ const I18N = {
     reconciled: (captured, delta) => `Reconciled: captured ${captured} of ${delta} tokens since baseline.`,
     reconcileGap: (gap, delta) => `Recording gap: ${gap} of ${delta} tokens not captured.`,
     reconcileOver: n => `Captured ${n} tokens more than state.db growth (possible retries or pruning).`,
+    reconcileRetention: 'Retained history cannot establish lifetime reconciliation.',
     noBaseline: 'Historical baseline not captured yet.',
     stateUnavailable: 'state.db unavailable for reconciliation.',
     noGrowth: 'No state.db growth since baseline yet.',
@@ -19705,6 +19707,7 @@ const I18N = {
     reconciled: (captured, delta) => `已对账：基线以来捕获了 ${delta} 个令牌中的 ${captured} 个。`,
     reconcileGap: (gap, delta) => `记录缺口：${delta} 个令牌中 ${gap} 个未捕获。`,
     reconcileOver: n => `比 state.db 增长多捕获了 ${n} 个令牌（可能是重试或清理所致）。`,
+    reconcileRetention: '保留的历史记录不足以进行全时段对账。',
     noBaseline: '尚未捕获历史基线。',
     stateUnavailable: 'state.db 不可用，无法对账。',
     noGrowth: '基线以来 state.db 尚无增长。',
@@ -20512,6 +20515,7 @@ export default {
 
 /** Pure internals, exported for the node test-suite (the host only reads `default`). */
 export const __test = {
+  reconciliationText,
   Chip, BudgetPanel, BudgetStatusIndicator, budgetLevel, budgetColour, sessionBudgetStatus, usageValueDelta, budgetQuery, budgetWrite, budgetError, budgetPayload, newBudgetDraft, budgetTooltip, $budgetDraft, $budgetBusy, $budgetNotice, BUDGET_CSS,
   connectionStatusOf, $connectionBusyBy, $connectionLastSuccessBy, $connectionFailuresBy, ConnectionStatus, ConnectionStatusIcon, CONNECTION_STATUS_CSS, LedgerTabs, ProductShell,
   analyticsDistribution, analyticsTrend, analyticsComposition, analyticsSort, analyticsPricing, analyticsInsights, analyticsExplorerCsv, explorerUnitCosts, deltaText, TOKEN_STREAMS, CHART_COLORS, sharePercent, analyticsListPartial,

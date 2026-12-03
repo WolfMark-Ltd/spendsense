@@ -201,6 +201,9 @@ def _forecast(pool: dict[str, Any], *, baseline_at: Optional[float],
                          "observed pace may double-count.")
         elif status == "no_baseline":
             notes.append("No recording baseline exists, so coverage cannot be verified.")
+        elif status == "retention_limited":
+            notes.append("Retained history cannot establish lifetime reconciliation, "
+                         "so the forecast cannot be verified.")
         else:
             notes.append("Backend state is unavailable, so coverage cannot be verified "
                          "and no forecast is made.")
