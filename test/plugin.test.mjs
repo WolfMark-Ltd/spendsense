@@ -1272,3 +1272,18 @@ test('NewsSourceLink renders an anchor for http(s) and nothing otherwise', () =>
   assert.equal(T.NewsSourceLink({ url: 'javascript:alert(1)', t }), null)
   assert.equal(T.NewsSourceLink({ url: '', t }), null)
 })
+
+test('retention-limited reconciliation is explained in both languages', () => {
+  for (const locale of ['en', 'zh']) {
+    const t = (key, ...args) => {
+      const entry = T.I18N[locale][key]
+      return typeof entry === 'function' ? entry(...args) : entry
+    }
+    const text = T.reconciliationText(t, {
+      status: 'retention_limited', delta_tokens: null, gap_tokens: null,
+      captured_tokens: 100,
+    })
+    assert.equal(text, T.I18N[locale].reconcileRetention)
+    assert.ok(text.length > 0)
+  }
+})

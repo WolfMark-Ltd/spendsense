@@ -90,7 +90,7 @@ class WeatherCase(unittest.TestCase):
 
     def create_events(self, rows=(), baseline_at=None, baseline_total=0):
         with closing(sqlite3.connect(self.events)) as conn, conn:
-            conn.executescript(store._SCHEMA)
+            store._ensure_schema(conn)
             for index, row in enumerate(rows):
                 values = {"event_id": f"event-{index}", "ts": NOW - 10 * 86400,
                           "model": "m", "provider": "test", "platform": "desktop",
@@ -344,6 +344,22 @@ class PoolWeatherTests(WeatherCase):
         pool = self.account_entry(self.report())["rules"][0]
         self.assertEqual(pool["forecast_status"], "unavailable")
         self.assertTrue(any("Recording started inside" in note for note in pool["notes"]))
+
+    def test_pruned_history_withholds_forecast_without_claiming_missed_usage(self):
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([{"id": "cap", "provider": "test", "kind": "api",
+                              "allowance_usd": 10.0, "billing_cycle": {"day": 1}}])
+        self.create_events([{"input_tokens": 1_000_000}], baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        with closing(sqlite3.connect(self.events)) as conn:
+            conn.execute("DELETE FROM calls")
+            conn.commit()
+        pool = self.account_entry(self.report())["rules"][0]
+        self.assertEqual(pool["coverage"]["reconciliation_status"], "retention_limited")
+        self.assertIsNone(pool["coverage"]["gap_tokens"])
+        self.assertEqual(pool["forecast_status"], "unavailable")
+        self.assertTrue(any("Retained history" in note for note in pool["notes"]))
+        self.assertFalse(any("were missed" in note for note in pool["notes"]))
 
     def test_baseline_inside_the_cycle_withholds_the_forecast(self):
         self.write_store([account("test:default", "test", plan_id="test.plus")])
