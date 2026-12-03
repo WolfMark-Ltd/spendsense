@@ -12,6 +12,7 @@ import stat
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -114,7 +115,7 @@ class RetentionTests(StoreLifecycleCase):
         now = 2_000_000_000.0
         state = self.dir / "missing-state.db"
         store.bootstrap(state_db_path=state, path=self.db)
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.executemany(
                 "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
                 [
@@ -124,7 +125,7 @@ class RetentionTests(StoreLifecycleCase):
                 ],
             )
         self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 1)
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             ids = [row[0] for row in conn.execute("SELECT event_id FROM calls ORDER BY event_id")]
             baseline = conn.execute("SELECT 1 FROM baseline WHERE id=1").fetchone()
             history_complete = conn.execute(
@@ -141,7 +142,7 @@ class RetentionTests(StoreLifecycleCase):
     def test_read_queries_hide_expired_rows_without_mutating_the_store(self) -> None:
         now = 2_000_000_000.0
         store.bootstrap(state_db_path=self.dir / "missing-state.db", path=self.db)
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.executemany(
                 "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
                 [
@@ -164,7 +165,7 @@ class RetentionTests(StoreLifecycleCase):
     def test_prune_existing_skips_a_busy_writer_and_retries(self) -> None:
         now = time.time()
         store.bootstrap(state_db_path=self.dir / "missing-state.db", path=self.db)
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute(
                 "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
                 ("expired", now - 181 * 86_400, "ok", now - 181 * 86_400),
@@ -181,7 +182,7 @@ class RetentionTests(StoreLifecycleCase):
     def test_prune_existing_skips_while_local_erasure_lock_is_held(self) -> None:
         now = time.time()
         store.bootstrap(state_db_path=self.dir / "missing-state.db", path=self.db)
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute(
                 "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
                 ("expired", now - 181 * 86_400, "ok", now - 181 * 86_400),
@@ -196,7 +197,7 @@ class RetentionTests(StoreLifecycleCase):
     def test_prune_existing_fences_a_generation_change_while_opening_store(self) -> None:
         now = time.time()
         store.bootstrap(state_db_path=self.dir / "missing-state.db", path=self.db)
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute(
                 "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
                 ("expired", now - 181 * 86_400, "ok", now - 181 * 86_400),
@@ -204,7 +205,7 @@ class RetentionTests(StoreLifecycleCase):
         generation = store._read_generation(self.db)
         with patch.object(store, "_read_generation", side_effect=[generation, generation + 1]):
             self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 0)
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
 
     def test_prune_existing_is_profile_scoped_and_batches_large_expiry(self) -> None:
@@ -217,20 +218,20 @@ class RetentionTests(StoreLifecycleCase):
             (f"expired-{i}", now - 181 * 86_400, "ok", now - 181 * 86_400)
             for i in range(2_500)
         ]
-        with sqlite3.connect(first) as conn:
+        with closing(sqlite3.connect(first)) as conn, conn:
             conn.executemany(
                 "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
                 expired,
             )
-        with sqlite3.connect(second) as conn:
+        with closing(sqlite3.connect(second)) as conn, conn:
             conn.execute(
                 "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
                 ("other-profile", now - 181 * 86_400, "ok", now - 181 * 86_400),
             )
         self.assertEqual(store.prune_existing(path=first, now=now, batch_size=250, max_seconds=2), 2_500)
-        with sqlite3.connect(first) as conn:
+        with closing(sqlite3.connect(first)) as conn, conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
-        with sqlite3.connect(second) as conn:
+        with closing(sqlite3.connect(second)) as conn, conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
 
     def test_one_new_call_prunes_rows_past_retention(self) -> None:
