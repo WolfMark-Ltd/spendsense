@@ -3,8 +3,8 @@ import { after, test } from 'node:test'
 import { loadPageHarness, translatorFor } from './render-harness.mjs'
 import { usageTransport } from './usage-fixtures.mjs'
 
-const h = await loadPageHarness({extraExports:"export { $testConnectionId, $testProfile } from '@hermes/plugin-sdk'"})
-const {T, React, ReactDOMClient, QueryClientProvider, queryClient, i18nBackend, plugin, dom, flush, $testConnectionId, $testProfile} = h
+const h = await loadPageHarness({extraExports:"export { $testConnectionId, $testProfile, host } from '@hermes/plugin-sdk'"})
+const {T, React, ReactDOMClient, QueryClientProvider, queryClient, i18nBackend, plugin, dom, flush, $testConnectionId, $testProfile, host} = h
 const totals = {calls: 2, tokens: 3000, list_usd: .02, api_expenditure_usd: .01, api_expenditure_basis:'exact',
   cache_read_tokens:100, cache_write_tokens:0, cache_read_state:'reported', cache_write_state:'reported',
   economics:{api_equivalent_basis:'exact'}}
@@ -14,7 +14,8 @@ let projectFailure = false
 let projectData = sample
 let projectResponder = null
 const fallback = usageTransport({requiredContract:T.REQUIRED_BACKEND_CONTRACT})
-plugin.register({rest:async path=>{if(String(path).startsWith('/projects?')) { if(projectFailure) throw new Error('offline'); return projectResponder ? projectResponder(String(path)) : projectData } return fallback(path)}, storage:{get:(_k,f)=>f,set(){},delete(){}}, register(){},registerMany(){},onDispose(){},onEvent:()=>()=>{},setTimeout:fn=>{const id=setTimeout(fn,0);return()=>clearTimeout(id)},setInterval:()=>()=>{},addEventListener:()=>()=>{},os:{},i18n:{register(){},t:k=>k}})
+const os = {}
+plugin.register({rest:async path=>{if(String(path).startsWith('/projects?')) { if(projectFailure) throw new Error('offline'); return projectResponder ? projectResponder(String(path)) : projectData } return fallback(path)}, storage:{get:(_k,f)=>f,set(){},delete(){}}, register(){},registerMany(){},onDispose(){},onEvent:()=>()=>{},setTimeout:fn=>{const id=setTimeout(fn,0);return()=>clearTimeout(id)},setInterval:()=>()=>{},addEventListener:()=>()=>{},os,i18n:{register(){},t:k=>k}})
 let root
 async function boot(locale='en', component=T.ProjectsPage, payload=sample) {
   projectFailure = false; projectResponder = null; projectData = payload; queryClient.clear(); $testConnectionId.set('gateway-a'); $testProfile.set('default')
@@ -245,4 +246,123 @@ test('project report ignores superseded generation successes and failures',async
     assert.equal([...el.querySelectorAll('button')].find(n=>n.textContent==='Copy Markdown').disabled,false)
     await React.act(async()=>root.unmount());root=null;el.remove()
   }
+})
+
+test('late project report copy feedback is ignored after its selection or period changes',async()=>{
+  const originalNotify = host.notify
+  const notices = []
+  host.notify = notice => notices.push(notice)
+  let resolveWrite
+  os.writeClipboard = () => new Promise(resolve => { resolveWrite = resolve })
+  const resolvePendingWrite = async () => {
+    assert.equal(typeof resolveWrite, 'function')
+    await React.act(async () => { resolveWrite(true) })
+    await flush(4)
+  }
+  try {
+    const el = await boot('en',T.ProjectReportsPage)
+    const generate = () => [...el.querySelectorAll('button')].find(n=>n.textContent==='Generate report')
+    const copy = () => [...el.querySelectorAll('button')].find(n=>n.textContent==='Copy Markdown')
+    await React.act(async()=>generate().click());await flush(6)
+    assert.match(el.textContent,/Monthly expenditure/)
+    await React.act(async()=>copy().click());await flush(2)
+    await React.act(async()=>el.querySelector('input[type=checkbox]').click());await flush(2)
+    await resolvePendingWrite()
+    assert.equal(el.querySelector('.wm-report-feedback'),null)
+    assert.deepEqual(notices,[],'a completion for the old selection is not announced')
+    await React.act(async()=>generate().click());await flush(6)
+    assert.match(el.textContent,/Monthly expenditure/)
+    await React.act(async()=>copy().click());await flush(2)
+    await React.act(async()=>[...el.querySelectorAll('button')].find(n=>n.textContent==='7d').click());await flush(2)
+    await resolvePendingWrite()
+    assert.equal(el.querySelector('.wm-report-feedback'),null)
+    assert.deepEqual(notices,[],'a completion for the old period is not announced')
+    assert.equal(copy().disabled,true,'no report survives the period change')
+  } finally {
+    host.notify = originalNotify
+    delete os.writeClipboard
+  }
+})
+
+test('project report feedback clears when the period or selection changes',async()=>{
+  os.writeClipboard = async () => true
+  try {
+    const el = await boot('en',T.ProjectReportsPage)
+    const generate = () => [...el.querySelectorAll('button')].find(n=>n.textContent==='Generate report')
+    const copy = () => [...el.querySelectorAll('button')].find(n=>n.textContent==='Copy Markdown')
+    const feedback = () => el.querySelector('.wm-report-feedback')
+    await React.act(async()=>generate().click());await flush(6)
+    await React.act(async()=>copy().click());await flush(4)
+    assert.equal(feedback()?.textContent,'Markdown report copied to the clipboard.')
+    await React.act(async()=>[...el.querySelectorAll('button')].find(n=>n.textContent==='7d').click());await flush(4)
+    assert.equal(feedback(),null,'a period change clears the copy confirmation')
+    await React.act(async()=>generate().click());await flush(6)
+    await React.act(async()=>copy().click());await flush(4)
+    assert.equal(feedback()?.textContent,'Markdown report copied to the clipboard.')
+    await React.act(async()=>el.querySelector('input[type=checkbox]').click());await flush(4)
+    assert.equal(feedback(),null,'a selection change clears the copy confirmation')
+  } finally {
+    delete os.writeClipboard
+  }
+})
+
+test('a selection that leaves the period stays visible as an absent note, in both languages',async()=>{
+  const a={...totals,id:'a'.repeat(64),kind:'repository',path:'/synthetic/a'}
+  const b={...totals,id:'b'.repeat(64),kind:'repository',path:'/synthetic/b'}
+  const byDays = {30:[a,b],7:[b]}
+  for(const locale of ['en','zh']) {
+    const el=await boot(locale,T.ProjectsPage,{...sample,projects:[a,b]})
+    projectResponder=path=>{
+      const url=new URL(path,'http://localhost')
+      const days=Number(url.searchParams.get('days'))
+      const selected=url.searchParams.get('selected')
+      let projects=byDays[days]||[]
+      if(selected) { const ids=new Set(selected.split(',')); projects=projects.filter(p=>ids.has(p.id)) }
+      return {...sample,projects,project_months:[]}
+    }
+    await React.act(async()=>el.querySelectorAll('input[type=checkbox]')[0].click());await flush(4)
+    assert.deepEqual(T.$projectSelection.get(),[a.id])
+    assert.equal(el.querySelector('.wm-project-picker [role=status]'),null,'no note while the selection is listed')
+    await React.act(async()=>[...el.querySelectorAll('button')].find(n=>n.textContent==='7d').click());await flush(5)
+    const expected=locale==='en'?'1 selected project has no recorded activity in this period.':'1 个所选项目在本周期内没有记录的活动。'
+    assert.equal(el.querySelector('.wm-project-picker [role=status]')?.textContent,expected,
+      `${locale}: the absent selection is named, not silently filtered`)
+    await React.act(async()=>[...el.querySelectorAll('button')].find(n=>n.textContent===(locale==='en'?'All projects':'所有项目')).click());await flush(4)
+    assert.deepEqual(T.$projectSelection.get(),[],`${locale}: All projects resets the stale selection`)
+    assert.equal(el.querySelector('.wm-project-picker [role=status]'),null,`${locale}: the note clears with the selection`)
+    await React.act(async()=>root.unmount());root=null;el.remove()
+  }
+})
+
+test('an empty period states that no projects were recorded, in both languages',async()=>{
+  const empty={calls:0,tokens:0,list_usd:0,api_expenditure_usd:0,api_expenditure_basis:'exact',
+    cache_read_tokens:0,cache_write_tokens:0,cache_read_state:'reported',cache_write_state:'reported',
+    economics:{api_equivalent_basis:'exact'}}
+  for(const locale of ['en','zh']) {
+    const el=await boot(locale,T.ProjectsPage,{...sample,totals:empty,projects:[],project_months:[],by_model:[]})
+    const expected=locale==='en'?'No projects recorded in this period.':'本周期内没有记录到项目。'
+    assert.ok([...el.querySelectorAll('[role=status]')].some(node=>node.textContent===expected),
+      `${locale}: the empty period is stated explicitly`)
+    assert.equal(el.querySelector('[role=alert]'),null,`${locale}: emptiness is not an error`)
+    await React.act(async()=>root.unmount());root=null;el.remove()
+  }
+})
+
+test('a failed Projects refresh keeps the retained export with the error visible',async()=>{
+  const el=await boot('en')
+  const download=[...el.querySelectorAll('button')].find(node=>node.textContent==='Download CSV')
+  assert.equal(download.disabled,false)
+  projectFailure=true
+  await React.act(async()=>[...el.querySelectorAll('button')].find(node=>node.textContent.includes('Refresh')).click());await flush(5)
+  assert.match(el.textContent,/Projects could not be loaded/,'the failed refresh is announced')
+  assert.equal(download.disabled,false,'the retained same-scope data stays exportable')
+  const originalCreate=URL.createObjectURL, originalClick=dom.window.HTMLAnchorElement.prototype.click
+  let blob
+  try {
+    URL.createObjectURL=value=>{blob=value;return 'blob:fixture'}
+    dom.window.HTMLAnchorElement.prototype.click=()=>{}
+    await React.act(async()=>download.click())
+    const csv=await blob.text()
+    assert.match(csv,/project · \/synthetic\/project \(Repository\)/,'the export carries the retained rows')
+  } finally { URL.createObjectURL=originalCreate;dom.window.HTMLAnchorElement.prototype.click=originalClick }
 })

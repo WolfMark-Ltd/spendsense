@@ -91,7 +91,8 @@ const measure = () => {
       actionHrefs:[...el.querySelectorAll('.wm-about-action')].map(a=>a.getAttribute('href')),
       actionTargets:[...el.querySelectorAll('.wm-about-action')].map(a=>a.getAttribute('target')+'|'+a.getAttribute('rel')),
       kofiHref:el.querySelector('.wm-about-kofi')?.getAttribute('href') || '',
-      kofiText:el.querySelector('.wm-about-kofi')?.textContent || '',
+      kofiText:el.querySelector('.wm-about-kofi')?.firstChild?.nodeValue || '',
+      kofiNote:el.querySelector('.wm-about-kofi .wm-sr-only')?.textContent || '',
       kofiTarget:(el.querySelector('.wm-about-kofi')?.getAttribute('target') || '')+'|'+(el.querySelector('.wm-about-kofi')?.getAttribute('rel') || ''),
       kofiLast:ordered.length === 7 && ordered[ordered.length-1].classList.contains('wm-about-kofi'),
       supportBelow:supportIndex > 0 && !!sections[supportIndex-1].querySelector('.wm-about-actions'),
@@ -137,6 +138,8 @@ begin()
         assert.ok(layout.actionTargets.every(t => t === '_blank|noreferrer'), `${locale} ${layout.id}`)
         assert.equal(layout.kofiHref, KOFI_URL, `${locale} ${layout.id}: exact Ko-fi URL`)
         assert.equal(layout.kofiText, CASES[locale].kofi, `${locale} ${layout.id}`)
+        assert.equal(layout.kofiNote, locale === 'en' ? ' (opens outside SpendSense)' : '（在 SpendSense 外部打开）',
+          `${locale} ${layout.id}: Ko-fi warns that it leaves the app`)
         assert.equal(layout.kofiTarget, '_blank|noreferrer', `${locale} ${layout.id}`)
         assert.equal(layout.kofiLast, true, `${locale} ${layout.id}: Ko-fi follows every action`)
         assert.equal(layout.supportBelow, true, `${locale} ${layout.id}: support sits below the actions`)

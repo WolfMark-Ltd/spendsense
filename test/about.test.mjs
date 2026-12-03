@@ -118,6 +118,8 @@ test('the six actions link out in the mandated order with safe targets', async (
   assert.deepEqual(actions.map(a => flat(a.querySelector('strong')?.textContent)), ACTION_LABELS.en)
   assert.ok(actions.every(a => a.getAttribute('target') === '_blank' && a.getAttribute('rel') === 'noreferrer'))
   assert.ok(actions.every(a => flat(a.querySelector('span')?.textContent).length > 0), 'every action has a description')
+  assert.ok(actions.every(a => flat(a.querySelector('.wm-sr-only')?.textContent) === '(opens outside SpendSense)'),
+    'every action warns that it leaves the app')
 })
 
 test('the Ko-fi support section follows the repository and website links', async () => {
@@ -125,7 +127,8 @@ test('the Ko-fi support section follows the repository and website links', async
   const main = container.querySelector('main')
   const kofi = main.querySelector('.wm-about-kofi')
   assert.equal(kofi.getAttribute('href'), 'https://ko-fi.com/wolfmark')
-  assert.equal(flat(kofi.textContent), 'Support on Ko-fi')
+  assert.match(flat(kofi.textContent), /^Support on Ko-fi/)
+  assert.equal(flat(kofi.querySelector('.wm-sr-only')?.textContent), '(opens outside SpendSense)')
   assert.equal(kofi.getAttribute('target'), '_blank')
   assert.equal(kofi.getAttribute('rel'), 'noreferrer')
   const ordered = [...main.querySelectorAll('.wm-about-action, .wm-about-kofi')]
@@ -174,7 +177,8 @@ test('more information keeps privacy, licence, credits and contact', async () =>
   assert.match(flat(more.textContent), /AFei/)
   const contact = more.querySelector('a[href="https://wolfmark.co.uk/contact"]')
   assert.ok(contact)
-  assert.equal(flat(contact.textContent), 'Contact WolfMark support')
+  assert.match(flat(contact.textContent), /^Contact WolfMark support/)
+  assert.equal(flat(contact.querySelector('.wm-sr-only')?.textContent), '(opens outside SpendSense)')
 })
 
 test('Chinese labels render through the dictionary', async () => {
@@ -188,7 +192,8 @@ test('Chinese labels render through the dictionary', async () => {
   assert.deepEqual([...container.querySelectorAll('.wm-about-group h3')].map(s => flat(s.textContent)),
     ['帮助资源', '参与贡献', 'WolfMark'])
   assert.equal(flat(container.querySelector('.wm-about-faq-section h2')?.textContent), '帮助与常见问题')
-  assert.equal(flat(container.querySelector('.wm-about-kofi')?.textContent), '在 Ko-fi 上支持')
+  assert.match(flat(container.querySelector('.wm-about-kofi')?.textContent), /^在 Ko-fi 上支持/)
+  assert.equal(flat(container.querySelector('.wm-about-kofi .wm-sr-only')?.textContent), '（在 SpendSense 外部打开）')
   assert.equal(flat(container.querySelector('#about-faq summary')?.textContent),
     '为什么 SpendSense 的数据与服务商的用量或账单面板对不上？')
 })

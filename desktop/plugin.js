@@ -6497,8 +6497,9 @@ const PRODUCT_CSS = [
   '.wm-product .wm-usage-grid .wm-kpi{min-height:0}',
   '.wm-product .wm-overview-grid .wm-kpi[data-kpi="recorded-usage"]{--wm-kpi-accent:var(--ui-success)}.wm-product .wm-overview-grid .wm-kpi[data-kpi="actual-charges"]{--wm-kpi-accent:var(--ui-warning)}.wm-product .wm-overview-grid .wm-kpi[data-kpi="api-equivalent-estimate"]{--wm-kpi-accent:var(--ui-accent)}.wm-product .wm-overview-grid .wm-kpi[data-kpi="saved-fees"]{--wm-kpi-accent:var(--ui-accent)}',
   '.wm-product .wm-usage-grid .wm-kpi[data-kpi="usage-api"]{--wm-kpi-accent:var(--ui-accent)}.wm-product .wm-usage-grid .wm-kpi[data-kpi="usage-benefit"]{--wm-kpi-accent:var(--ui-success)}.wm-product .wm-usage-grid .wm-kpi[data-kpi="usage-tokens"]{--wm-kpi-accent:var(--ui-accent)}.wm-product .wm-usage-grid .wm-kpi[data-kpi="usage-calls"]{--wm-kpi-accent:var(--ui-accent)}',
-  '.wm-product .wm-overview-grid .wm-kpi-foot{margin-top:auto;gap:4px}',
-  '.wm-product .wm-overview-grid .wm-kpi-foot .wm-certainty{padding-left:6px;padding-right:6px}',
+  '.wm-product .wm-overview-tech{font-size:11.5px;color:var(--ui-text-tertiary)}',
+  '.wm-product .wm-overview-tech summary{cursor:pointer}',
+  '.wm-product .wm-overview-tech p{overflow-wrap:anywhere}',
   '.wm-product .wm-overview-icon{display:block;width:15px;height:15px;flex:0 0 auto;color:var(--ui-accent)}',
   '.wm-product .wm-overview-icon[data-tone="recorded"],.wm-product .wm-overview-icon[data-tone="fees"]{color:var(--ui-success)}.wm-product .wm-overview-icon[data-tone="charges"]{color:var(--ui-warning)}',
   '.wm-product .wm-scope-note{display:flex;align-items:center;gap:4px;margin:-7px 0 0;color:var(--ui-text-tertiary);font-size:11.5px;line-height:1.4}',
@@ -6509,7 +6510,6 @@ const PRODUCT_CSS = [
   '.wm-product .wm-kpi-figure{font-size:var(--wm-font-kpi,20px);line-height:1.25;font-weight:620;letter-spacing:-.3px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}',
   '.wm-product .wm-overview-grid .wm-kpi-figure,.wm-product .wm-usage-grid .wm-kpi-figure{font-size:clamp(22px,3.4cqi,29px);line-height:1.16;font-weight:640;letter-spacing:-.35px;color:var(--ui-text-primary)}',
   '.wm-product .wm-kpi-prov{font-size:11.5px;line-height:1.45;color:var(--ui-text-tertiary)}',
-  '.wm-product .wm-kpi-foot{margin-top:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
   '.wm-product .wm-attn-strip{display:none}',
   '.wm-product .wm-attention-rows{list-style:none;margin:10px 0 0;padding:0;display:grid}',
   '.wm-product .wm-attention-rows li{display:flex;align-items:center;gap:10px;padding:10px 4px;border-top:1px solid var(--ui-stroke-secondary);min-width:0}',
@@ -6623,6 +6623,7 @@ const PRODUCT_CSS = [
   '.wm-product .wm-product-stat small{display:block;margin-top:6px;color:var(--ui-text-tertiary);font-size:11px;line-height:1.4}',
   '.wm-product .wm-product-section p{max-width:78ch}',
   '.wm-product :focus-visible{outline:2px solid var(--wm-action);outline-offset:2px}',
+  '.wm-product .wm-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
   '@container(max-width:760px){.wm-product .wm-product-tabs{flex-wrap:wrap;padding:6px 10px;gap:2px}.wm-product .wm-product-tabs-main{flex:1 1 100%}.wm-product .wm-conn-status-block{margin-left:auto;min-width:0;padding-top:2px}.wm-product .wm-product-tab{padding:0 7px;font-size:12px;min-height:32px}.wm-product .wm-product-brand{flex:0 0 100%;min-height:37px;align-self:auto;margin:0;padding:0 0 6px;border-right:0;border-bottom:1px solid var(--wm-border)}}',
   '@media(prefers-reduced-motion:reduce){.wm-product .wm-product-tab,.wm-product .wm-button,.wm-product .wm-account-chip,.wm-product .wm-about-action,.wm-product .wm-about-kofi{transition:none!important}.wm-product .wm-button:active:not(:disabled){transform:none}}',
   '@container(max-width:760px){.wm-product .wm-overview-panels{grid-template-columns:1fr}}',
@@ -7792,24 +7793,6 @@ function overviewTopModels(rows, limit = 4) {
     .slice(0, limit)
 }
 
-/** Fee bases contributing to the membership totals, so declared fees and
- * catalogue prices are never presented as one undifferentiated figure. */
-function feeBasisMix(accounts) {
-  const bases = new Set()
-  for (const account of accounts || []) {
-    const effective = account.fee?.effective
-    if (effective && effective.amount !== null && effective.amount !== undefined) {
-      bases.add(account.fee?.basis || 'unknown')
-    }
-  }
-  return bases
-}
-function certaintyChip(certainty, text, key) {
-  const tone = certainty === 'ok' ? 'positive' : certainty === 'estimated' ? 'action'
-    : ['partial', 'lower-bound', 'unknown'].includes(certainty) ? 'attention'
-      : certainty === 'declared' ? 'declared' : 'neutral'
-  return jsx(StatusChip, { className: 'wm-certainty', 'data-certainty': certainty, tone, children: text }, key)
-}
 function OverviewIcon({ name }) {
   const paths = {
     recorded: 'M3 3v14h14 M6 13l3-3 3 2 5-6',
@@ -7884,14 +7867,10 @@ function OverviewPage() {
     && typeof fixableDetail.provider === 'string' && fixableDetail.provider
     ? t('ovUnpricedFixableDetail', fixableDetail.model, fixableDetail.provider,
       analyticsGapReasonLabel(fixableDetail.reason, t)) : null
-  // The backend's own bound on this subtotal. A lower_bound/range/incomplete
-  // figure with fully priced rows still omits evidence, so it carries the
-  // Partial chip — the same qualifier Usage and the taskbar chip express with
-  // ≥/range/+ markers. The figure itself stays unprefixed per the accepted
-  // Overview hierarchy, and the pricing-coverage attention row stays scoped
-  // to genuinely unpriced calls.
-  const estimateBasis = result.economics?.api_equivalent_basis
-  const estimateBounded = estimateBasis != null && estimateBasis !== 'exact'
+  // Rule 62: the figures render bare. Bounds, bases and coverage live in the
+  // scope/provenance lines, the scope info control, the methodology
+  // disclosure and the actionable attention rows below — never as routine
+  // pills on the cards. Usage and the taskbar keep their own qualifiers.
   const topModels = overviewTopModels(analyticsCurrent ? analytics.data?.by_model : null)
   const topModelMax = topModels[0]?.calls || 1
   // Accounts that could carry a recurring fee but have no known amount —
@@ -7903,11 +7882,6 @@ function OverviewPage() {
     && (account.fee?.effective?.amount === null || account.fee?.effective?.amount === undefined)).length
   const feeEntries = Object.keys(fees.byCurrencyPeriod || {}).length
   const items = accountsReady ? needsAttention(currentAccounts, weatherById, t) : []
-  const bases = feeBasisMix(currentAccounts)
-  const feeChips = ['declared', 'catalogue', 'custom']
-    .filter(basis => bases.has(basis))
-    .map(basis => certaintyChip(basis === 'declared' ? 'declared' : basis,
-      basis === 'declared' ? t('ovCertDeclared') : basis === 'catalogue' ? t('ovCertCatalogue') : t('ovCertCustom'), basis))
   const attentionItems = items.slice(0, unpriced ? 2 : 3)
   const remainingAttention = items.length - attentionItems.length
   const attentionCount = items.length + (unpriced ? 1 : 0)
@@ -7929,7 +7903,10 @@ function OverviewPage() {
       jsx(ProductHeader, { title: t('ovTitle'), subtitle: t('ovSubtitle') }),
       analytics.error ? jsxs('div', { className: 'wm-alert', role: 'alert', children: [
         jsx('p', { children: t('ovBackendReadFailure') }),
-        jsx('p', { className: 'wm-subtle', children: String(analytics.error?.message || analytics.error || '') }),
+        jsxs('details', { className: 'wm-overview-tech', children: [
+          jsx('summary', { children: t('ovTechDetails') }),
+          jsx('p', { children: String(analytics.error?.message || analytics.error || '') })
+        ] }),
         jsx(ProductButton, { type: 'button', disabled: analytics.isFetching,
           onClick: () => analytics.refetch?.(), children: t('econRetry') })
       ] }) : null,
@@ -7948,12 +7925,7 @@ function OverviewPage() {
           jsx('p', { className: 'wm-kpi-scope', children: t('ovRecordedScope') }),
           jsx('div', { className: 'wm-kpi-figure', children: ledgerPaused ? t('ledgerHistoryUnavailable') : !local.known ? t('ovUnknown')
           : fmtUsd(local.cost) }),
-          jsx('p', { className: 'wm-kpi-prov', children: t('ovRecordedProv') }),
-          jsxs('div', { className: 'wm-kpi-foot', children: [
-            certaintyChip('estimated', t('ovCertRecorded'), 'recorded'),
-            !ledgerPaused && (local.unpricedTokens || local.unpricedCalls || local.missingUsageCalls || local.coverageUnknown)
-              ? certaintyChip('partial', t('ovCertPartial'), 'rpart') : null
-          ].filter(Boolean) })
+          jsx('p', { className: 'wm-kpi-prov', children: t('ovRecordedProv') })
         ] }),
         jsxs(ProductCard, { as: 'article', className: 'wm-product-stat wm-kpi', 'data-kpi': 'actual-charges', 'aria-label': chargesRecorded != null ? t('ovChargesLabel') : t('ovExpenditureLabel'), children: [
           jsxs('div', { className: 'wm-kpi-eyebrow', children: [
@@ -7964,16 +7936,7 @@ function OverviewPage() {
               ? t('ledgerHistoryUnavailable')
             : chargesRecorded != null ? fmtUsd(chargesRecorded)
             : meteredEstimate != null ? fmtUsd(meteredEstimate)
-            : ledgerPaused ? t('ledgerHistoryUnavailable') : t('ovNotRecorded') }),
-          jsx('div', { className: 'wm-kpi-foot', children:
-            chargesRecorded != null
-              ? (Number(result.calls || 0) > Number(billingReport?.evidence?.provider_reported?.calls || 0)
-                ? certaintyChip('partial', t('ovCertPartial'), 'charge-part')
-                : certaintyChip('recorded', t('ovCertChargesRecorded'), 'charge-recorded'))
-            : meteredEstimate != null
-              ? (Number(result.calls || 0) > Number(billingReport?.metered_calls || 0)
-                ? certaintyChip('partial', t('ovCertPartial'), 'charge-part') : null)
-            : certaintyChip('unknown', t('ovCertChargesUnknown'), 'charge-unknown') })
+            : ledgerPaused ? t('ledgerHistoryUnavailable') : t('ovNotRecorded') })
         ] }),
         jsxs(ProductCard, { as: 'article', className: 'wm-product-stat wm-kpi', 'data-kpi': 'api-equivalent-estimate', children: [
           jsxs('div', { className: 'wm-kpi-eyebrow', children: [
@@ -7984,11 +7947,7 @@ function OverviewPage() {
           jsx('p', { className: 'wm-kpi-prov', children: analytics.isLoading && !analytics.data ? t('ovBackendLoading')
             : analytics.error && !analytics.data ? t('ovBackendError')
             : !analytics.data ? t('ovBackendNone')
-            : result.calls === 0 ? t('ovBackendEmpty') : t('ovBackendProv') }),
-          jsxs('div', { className: 'wm-kpi-foot', children: [
-            certaintyChip('estimated', t('ovCertEstimated'), 'est'),
-            unpriced || estimateBounded ? certaintyChip('partial', t('ovCertPartial'), 'part') : null
-          ].filter(Boolean) })
+            : result.calls === 0 ? t('ovBackendEmpty') : t('ovBackendProv') })
         ] }),
         jsxs(ProductCard, { as: 'article', className: 'wm-product-stat wm-kpi', 'data-kpi': 'saved-fees', children: [
           jsxs('div', { className: 'wm-kpi-eyebrow', children: [
@@ -8000,12 +7959,7 @@ function OverviewPage() {
             : unknownFeeCount ? t('ovUnknown') : t('ovNoFees') }),
           jsx('p', { className: 'wm-kpi-prov', children: !accountsReady
             ? accounts.error ? t('ovFeesError') : t('ovFeesLoading')
-            : t('ovPlansConfirmed', fees.withPlan, fees.total) }),
-          jsxs('div', { className: 'wm-kpi-foot', children: [
-            ...feeChips,
-            feeEntries && unknownFeeCount ? certaintyChip('partial', t('ovCertPartial'), 'fpart') : null,
-            !feeEntries && unknownFeeCount ? certaintyChip('unknown', t('ovUnknown'), 'u') : null
-          ].filter(Boolean) })
+            : t('ovPlansConfirmed', fees.withPlan, fees.total) })
         ] })
       ] }),
       jsxs('p', { className: 'wm-scope-note', children: [
@@ -8576,6 +8530,14 @@ function goAboutCacheFaq() {
   goLedgerTab('about')
 }
 
+/** An external anchor whose accessible name warns that it leaves the app.
+ * The note is visually hidden: sighted users see the accepted link design,
+ * assistive technology announces the destination change. */
+function ExternalLink({ href, className, t, children }) {
+  return jsxs('a', { ...externalLinkProps(href), className, children: [children,
+    jsx('span', { className: 'wm-sr-only', children: t('externalLinkNote') }, 'external-note')] })
+}
+
 /** Keep semantic links in browsers and use the SDK opener in Desktop,
  * where the host blocks popups. */
 function externalLinkProps(url) {
@@ -8715,8 +8677,8 @@ function AboutPage() {
           jsxs('div', { className: 'wm-about-group', children: [
             jsx('h3', { children: t(groupKey) }),
             jsx('ul', { className: 'wm-about-actions', children: entries.map(([href, labelKey, descKey]) =>
-              jsx('li', { children: jsxs('a', { ...externalLinkProps(href),
-                className: 'wm-about-action', children: [
+              jsx('li', { children: jsx(ExternalLink, { href,
+                className: 'wm-about-action', t, children: [
                   jsx('strong', { children: t(labelKey) }),
                   jsx('span', { children: t(descKey) })
                 ] }) }, labelKey)) })
@@ -8725,8 +8687,8 @@ function AboutPage() {
       jsxs('section', { className: 'wm-product-section wm-about-support', children: [
         jsx('h2', { children: t('aboutSupportHeading') }),
         jsx('p', { children: t('aboutSupportBody') }),
-        jsx('a', { ...externalLinkProps(KOFI_URL),
-          className: 'wm-about-kofi', children: t('aboutSupportCta') }),
+        jsx(ExternalLink, { href: KOFI_URL,
+          className: 'wm-about-kofi', t, children: t('aboutSupportCta') }),
         jsx('p', { className: 'wm-subtle', children: t('aboutSupportNote') })
       ] }),
       jsxs('section', { className: 'wm-product-section wm-about-faq-section', children: [
@@ -8735,8 +8697,8 @@ function AboutPage() {
           jsx('summary', { children: t('aboutFaqMismatchQ') }),
           jsx('p', { children: t('aboutFaqMismatchA1') }),
           jsx('p', { children: t('aboutFaqMismatchA2') }),
-          jsx('p', { children: jsx('a', { ...externalLinkProps(TROUBLESHOOTING_URL),
-            className: 'wm-source-link', children: t('aboutFaqTroubleshooting') }) })
+          jsx('p', { children: jsx(ExternalLink, { href: TROUBLESHOOTING_URL,
+            className: 'wm-source-link', t, children: t('aboutFaqTroubleshooting') }) })
         ] }),
         jsxs('details', { id: 'about-faq-equivalent', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqEquivalentQ') }),
@@ -8767,10 +8729,10 @@ function AboutPage() {
           jsx('summary', { children: t('aboutFaqAppServerQ') }),
           jsx('p', { children: t('aboutFaqAppServerA1') }),
           jsx('p', { children: t('aboutFaqAppServerA2') }),
-          jsx('p', { children: jsx('a', { ...externalLinkProps(HERMES_PR_APP_SERVER_PARITY_URL),
-            className: 'wm-source-link', children: t('aboutFaqAppServerPr1') }) }),
-          jsx('p', { children: jsx('a', { ...externalLinkProps(HERMES_PR_APP_SERVER_COUNT_URL),
-            className: 'wm-source-link', children: t('aboutFaqAppServerPr2') }) })
+          jsx('p', { children: jsx(ExternalLink, { href: HERMES_PR_APP_SERVER_PARITY_URL,
+            className: 'wm-source-link', t, children: t('aboutFaqAppServerPr1') }) }),
+          jsx('p', { children: jsx(ExternalLink, { href: HERMES_PR_APP_SERVER_COUNT_URL,
+            className: 'wm-source-link', t, children: t('aboutFaqAppServerPr2') }) })
         ] }),
         jsxs('details', { id: 'about-faq-auxiliary', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqAuxiliaryQ') }),
@@ -8798,8 +8760,8 @@ function AboutPage() {
           jsx('p', { children: t('settingsAboutCatalogueNote') })
         ] }),
         jsx('p', { children: t('settingsAboutCredit') }),
-        jsx('p', { children: jsx('a', { ...externalLinkProps(CONTACT_URL),
-          className: 'wm-source-link', children: t('settingsAboutContact') }) })
+        jsx('p', { children: jsx(ExternalLink, { href: CONTACT_URL,
+          className: 'wm-source-link', t, children: t('settingsAboutContact') }) })
       ] })
     ] })
   })
@@ -12650,11 +12612,17 @@ function ProjectDisplayName({ row, label, tipId, t }) {
       text: t('projectDetailsText', row.path, kind), wide: true, floating: true, preserveWhitespace: true })
   ] })
 }
-function ProjectPicker({ rows, selected, onChange, t }) {
+function ProjectPicker({ rows, selected, onChange, t, ready = true }) {
   const labels = projectLabels(rows, t)
+  // A selection survives period changes, but the options list only covers
+  // the current period: name the invisible remainder instead of silently
+  // filtering to it. Gated on settled options so the note never flashes
+  // while the new period is still loading.
+  const absent = ready ? selected.filter(id => !rows.some(row => row.id === id)) : []
   return jsxs('fieldset', { className: 'wm-project-picker', children: [
     jsx('legend', { children: t('projectSelect') }),
     jsx('button', { type: 'button', className: 'wm-button', onClick: () => onChange([]), children: t('projectAll') }),
+    absent.length ? jsx('p', { className: 'wm-subtle', role: 'status', children: t('projectSelectedAbsent', absent.length) }, 'absent-note') : null,
     ...rows.map(row => jsxs('span', { className: 'wm-project-option', children: [
       jsxs('label', { children: [
         jsx('input', { type: 'checkbox', checked: selected.includes(row.id), onChange: e => onChange(e.target.checked
@@ -12708,7 +12676,8 @@ function ProjectsPage() {
   const filtered = useQuery(projectsQuery(identity, days, selected, selected.length > 0))
   const source = selected.length ? filtered : all
   const data = membershipDataVisible(source.data?.identity, identity) ? source.data : null
-  const options = membershipDataVisible(all.data?.identity, identity) ? all.data.projects || [] : []
+  const optionsReady = membershipDataVisible(all.data?.identity, identity)
+  const options = optionsReady ? all.data.projects || [] : []
   const labels = projectLabels(options.length ? options : (data?.projects || []), t)
   const [trend, setTrend] = useState({ trendMetric: 'tokens', trendIndex: null })
   const dispatch = action => {
@@ -12720,9 +12689,10 @@ function ProjectsPage() {
   return jsx(ProductShell, { pageStyles: PROJECTS_CSS, children: jsxs('main', { className: 'wm-shell wm-project-grid', children: [
     jsx(ProductHeader, { title: t('projectTitle'), actions: jsxs('div', { className:'wm-topactions', children:[method, jsx(ProductButton, { type:'button', className:'wm-button', disabled:source.isFetching, onClick:()=>{ all.refetch(); if(selected.length) filtered.refetch() }, children:t('usageRefresh') }), jsx(ProductButton, { type:'button', className:'wm-button', disabled:!data, onClick:()=>downloadProjectsCsv(data,t), children:t('projectCsv') })] }) }),
     jsx(AnalyticsSegments, { label: t('projectPeriod'), value: String(days), options: [['1','1d'],['7','7d'],['30','30d'],['90','90d'],['365','365d']], onChange: v => $projectDays.set(Number(v)) }),
-    jsx(ProjectPicker, { rows: options, selected, onChange: value => $projectSelection.set(value), t }),
+    jsx(ProjectPicker, { rows: options, selected, onChange: value => $projectSelection.set(value), t, ready: optionsReady }),
     source.error ? jsx('p', { role: 'alert', children: t('projectError') }) : null,
     !data && !source.error ? jsx('p', { role: 'status', children: t('usageLoading') }) : null,
+    data && !selected.length && !(data.projects || []).length ? jsx('p', { role: 'status', children: t('projectEmpty') }) : null,
     totals ? jsxs('div', { className: 'wm-product-summary wm-usage-grid wm-usage-summary', children: [
       jsx(AnalyticsKpiCard, { kpi: 'usage-api', icon: 'estimate', label: t('projectApi'), figure: analyticsListDisplay(totals, true) }),
       jsx(AnalyticsKpiCard, { kpi: 'usage-benefit', icon: 'recorded', label: t('projectSpend'), figure: projectExpenditure(totals) }),
@@ -12769,7 +12739,8 @@ function ProjectReportsPage({ onBack }) {
   const selected = selection.identity === identity ? selection.ids : []
   const optionsQuery = useQuery(projectsQuery(identity, days))
   const query = useQuery(projectsQuery(identity, days, selected, false))
-  const options = membershipDataVisible(optionsQuery.data?.identity, identity) ? optionsQuery.data.projects || [] : []
+  const optionsReady = membershipDataVisible(optionsQuery.data?.identity, identity)
+  const options = optionsReady ? optionsQuery.data.projects || [] : []
   const language = uiLocale(t)
   const selectionKey = [...selected].sort().join(',')
   const scope = useRef({ identity, language, days, selectionKey, generation: 0 })
@@ -12778,26 +12749,64 @@ function ProjectReportsPage({ onBack }) {
     scope.current = { identity, language, days, selectionKey, generation: scope.current.generation + 1 }
   }
   const report = generated && generated.identity === identity && generated.language === language && generated.days === days && generated.selection === selectionKey ? generated.report : null
+  // Action feedback carries the digest page's scope: a late copy/download
+  // completion can never announce against a newer period, selection,
+  // language or connection. Separate from the generate guard above, so
+  // starting one action never cancels the other's in-flight work.
+  const actionGeneration = useRef(0)
+  const actionScope = useRef({ identity, language, days, selectionKey, generation: 0 })
+  actionScope.current = { ...actionScope.current, identity, language, days, selectionKey }
+  const visibleFeedback = feedback?.identity === identity && feedback?.language === language
+    && feedback?.days === days && feedback?.selection === selectionKey ? feedback : null
+  useEffect(() => {
+    actionScope.current = { identity, language, days, selectionKey, generation: ++actionGeneration.current }
+    setFeedback(null)
+  }, [identity, language, days, selectionKey])
+  const clearActionFeedback = () => {
+    actionScope.current = { identity, language, days, selectionKey, generation: ++actionGeneration.current }
+    setFeedback(null)
+  }
+  const runReportAction = action => {
+    const run = { identity, language, days, selectionKey, generation: ++actionGeneration.current }
+    actionScope.current = run
+    setFeedback(null)
+    return action(notice => {
+      const current = actionScope.current
+      if (current.generation === run.generation
+          && current.identity === run.identity && current.language === run.language
+          && current.days === run.days && current.selectionKey === run.selectionKey) {
+        setFeedback({ ...notice, identity: run.identity, language: run.language,
+          days: run.days, selection: run.selectionKey })
+        return true
+      }
+      return false
+    })
+  }
   const generate = async () => {
     const generation = ++scope.current.generation
-    setGenerated(null); setFeedback(null)
+    setGenerated(null); clearActionFeedback()
+    const failure = () => setFeedback({ kind:'error', message:t('projectError'),
+      identity, language, days, selection:selectionKey })
     try {
       const result = await query.refetch()
       if (scope.current.generation !== generation || !membershipIdentityCurrent(identity)) return
       if (!result.error && !result.isError && result.data) setGenerated({ identity, language, days, selection:selectionKey, report:projectReport(result.data, days, t, options) })
-      else setFeedback({kind:'error', message:t('projectError')})
+      else failure()
     } catch {
-      if (scope.current.generation === generation && membershipIdentityCurrent(identity)) setFeedback({kind:'error', message:t('projectError')})
+      if (scope.current.generation === generation && membershipIdentityCurrent(identity)) failure()
     }
   }
   return jsx(ProductShell, { pageStyles:[REPORTS_CSS, PROJECTS_CSS], children: jsxs('main', { className:'wm-shell wm-reports wm-project-grid', children:[
     jsxs('div', { className:'wm-reports-bar', children:[jsx('h2',{children:t('projectReport')}), jsx(ProductButton,{type:'button',className:'wm-button',onClick:onBack,children:t('projectDigest')}),
-      jsx(AnalyticsSegments,{label:t('projectPeriod'),value:String(days),options:[['7','7d'],['30','30d'],['90','90d'],['365','365d']],onChange:v=>{scope.current.generation++;setDays(Number(v));setGenerated(null)}}),
+      jsx(AnalyticsSegments,{label:t('projectPeriod'),value:String(days),options:[['7','7d'],['30','30d'],['90','90d'],['365','365d']],onChange:v=>{scope.current.generation++;clearActionFeedback();setDays(Number(v));setGenerated(null)}}),
       jsx(AsyncButton,{type:'button',className:'wm-button wm-accent',status:query.isFetching?'pending':'idle',onClick:generate,children:t('rpGenerate')}),
-      jsx(ProductButton,{type:'button',className:'wm-button',disabled:!report,onClick:()=>digestCopy(report,t,setFeedback),children:t('rpCopy')}),
-      jsx(ProductButton,{type:'button',className:'wm-button',disabled:!report,onClick:()=>digestDownload(report,t,setFeedback),children:t('rpSave')})] }),
-    jsx(ProjectPicker,{rows:options,selected,onChange:v=>{scope.current.generation++;setSelection({identity,ids:v});setGenerated(null)},t}),
-    feedback ? jsx('p',{role:feedback.kind==='error'?'alert':'status',children:feedback.message}) : null,
+      jsx(ProductButton,{type:'button',className:'wm-button',disabled:!report,onClick:()=>runReportAction(onFeedback=>digestCopy(report,t,onFeedback)),children:t('rpCopy')}),
+      jsx(ProductButton,{type:'button',className:'wm-button',disabled:!report,onClick:()=>runReportAction(onFeedback=>digestDownload(report,t,onFeedback)),children:t('rpSave')})] }),
+    jsx(ProjectPicker,{rows:options,selected,onChange:v=>{scope.current.generation++;clearActionFeedback();setSelection({identity,ids:v});setGenerated(null)},t,ready:optionsReady}),
+    visibleFeedback ? jsx('p',{className:'wm-report-feedback',
+      role:visibleFeedback.kind==='error'?'alert':'status',
+      'aria-live':visibleFeedback.kind==='error'?'assertive':'polite',
+      'aria-atomic':'true',children:visibleFeedback.message}) : null,
     report ? jsx(DigestPreview,{report}) : null
   ].filter(Boolean) }) })
 }
@@ -12817,7 +12826,8 @@ function DigestReportsPage({ onProjects } = {}) {
   const selected = selection.identity === identity ? selection.ids : []
   const selectionKey = [...selected].sort().join(',')
   const allProjects = useQuery(projectsQuery(identity, days))
-  const options = membershipDataVisible(allProjects.data?.identity, identity) ? allProjects.data.projects || [] : []
+  const optionsReady = membershipDataVisible(allProjects.data?.identity, identity)
+  const options = optionsReady ? allProjects.data.projects || [] : []
   const actionGeneration = useRef(0)
   const actionScope = useRef({ identity, days, lang, selectionKey, generation: 0 })
   actionScope.current = { ...actionScope.current, identity, days, lang, selectionKey }
@@ -12883,7 +12893,7 @@ function DigestReportsPage({ onProjects } = {}) {
               digestDownload(matches, t, onFeedback)), children: t('rpSave') }),
         ] }),
       ] }),
-      jsx(ProjectPicker, { rows: options, selected, t, onChange: ids => {
+      jsx(ProjectPicker, { rows: options, selected, t, ready: optionsReady, onChange: ids => {
         clearActionFeedback(); setSelection({ identity, ids })
       } }),
       allProjects.error ? jsx('p', { role: 'alert', children: t('projectError') }) : null,
@@ -16923,22 +16933,18 @@ const I18N = {
     ovRecordedLabel: 'Recorded usage',
     ovRecordedScope: 'All profiles · calendar month to date',
     ovRecordedProv: 'Desktop ledger · API-equivalent; not charges.',
-    ovCertRecorded: 'Saved rate',
     ovUnknown: 'Unknown',
     ovEstimatedLabel: 'API-equivalent estimate',
     ovBackendScope: 'Active profile · rolling 30 days',
-    ovCertEstimated: 'Estimated',
-    ovCertPartial: 'Partial',
     ovBackendLoading: 'Reading backend usage…',
     ovBackendError: 'Backend usage could not be read for this connection.',
     ovBackendReadFailure: 'Backend usage could not be read or processed. Retry to refresh the estimate.',
+    ovTechDetails: 'Technical details',
     ovBackendNone: 'Backend usage data is not available for this connection.',
     ovBackendEmpty: 'No backend calls recorded in the last 30 days.',
     ovBackendProv: 'Backend analytics · current catalogue rates.',
     ovChargesLabel: 'Actual provider charges',
     ovNotRecorded: 'Not recorded',
-    ovCertChargesUnknown: 'No per-call evidence',
-    ovCertChargesRecorded: 'Provider-recorded debits',
     ovExpenditureLabel: 'Estimated API expenditure',
     ovFeesLabel: 'Saved account fees',
     ovFeesScope: 'Saved entries · original currencies and billing periods',
@@ -17292,9 +17298,6 @@ const I18N = {
     memReadFailed: 'Memberships could not be read for this connection.',
     memAllClear: 'Nothing needs attention. Show all accounts to see every membership.',
     memEmptyHint: 'No memberships yet. Use "Discover accounts" to find the providers configured in this Hermes profile.',
-    ovCertDeclared: 'Declared',
-    ovCertCatalogue: 'Catalogue',
-    ovCertCustom: 'Custom plan',
     ovFeesLoading: 'Reading memberships for this connection…',
     ovFeesError: 'Memberships could not be read for this connection.',
     ovAttention: 'Needs attention',
@@ -17860,7 +17863,7 @@ const I18N = {
     // Ledger tabs.
     tabProjects: 'Projects', projectTitle: 'Projects', projectSelect: 'Select projects', projectAll: 'All projects', projectPeriod: 'Date range', projectCoverage: 'Expenditure coverage (calls)',
     projectDetailsLabel: name => `Project details: ${name}`, projectDetailsText: (path, kind) => `${kind}: ${path}`,
-    projectUnknownKind: 'Location', projectUnattributed: 'Unattributed', projectRepository: 'Repository', projectDirectory: 'Directory', projectApi: 'API Equivalent', projectSpend: 'API Expenditure', projectTokens: 'Tokens', projectCalls: 'Requests', projectCache: 'Cache tokens', projectProvider: 'Provider', projectModels: 'Models and providers', projectComparison: 'Project comparison', projectMonthly: 'Monthly expenditure', projectMonth: 'Month', projectReport: 'Project report', projectCsv: 'Download CSV', projectDigest: 'Usage report', projectError: 'Projects could not be loaded.',
+    projectUnknownKind: 'Location', projectUnattributed: 'Unattributed', projectRepository: 'Repository', projectDirectory: 'Directory', projectApi: 'API Equivalent', projectSpend: 'API Expenditure', projectTokens: 'Tokens', projectCalls: 'Requests', projectCache: 'Cache tokens', projectProvider: 'Provider', projectModels: 'Models and providers', projectComparison: 'Project comparison', projectMonthly: 'Monthly expenditure', projectMonth: 'Month', projectReport: 'Project report', projectCsv: 'Download CSV', projectDigest: 'Usage report', projectError: 'Projects could not be loaded.', projectEmpty: 'No projects recorded in this period.', projectSelectedAbsent: n => n === 1 ? '1 selected project has no recorded activity in this period.' : `${n} selected projects have no recorded activity in this period.`,
     projectMethod: 'Projects use session workspaces. Missing associations stay unattributed; membership fees are not allocated. See Help & FAQ for details.',
     tabOverview: 'Overview',
     tabUsage: 'Usage',
@@ -18201,6 +18204,7 @@ const I18N = {
     aboutSupportHeading: 'Support WolfMark Development',
     aboutSupportBody: 'Enjoying SpendSense? A voluntary contribution helps WolfMark maintain and improve our independent tools and build more useful software.',
     aboutSupportCta: 'Support on Ko-fi',
+    externalLinkNote: ' (opens outside SpendSense)',
     aboutSupportNote: 'Voluntary contributions go to WolfMark Ltd. They are not charitable donations and come with no guaranteed rewards or privileges.',
     aboutMoreHeading: 'More information',
     aboutFaqMismatchQ: 'Why don’t my SpendSense figures match my provider’s usage or billing dashboard?',
@@ -18806,22 +18810,18 @@ const I18N = {
     ovRecordedLabel: '已记录用量',
     ovRecordedScope: '所有配置文件 · 本日历月至今',
     ovRecordedProv: '桌面账本 · API 等值；并非服务商费用。',
-    ovCertRecorded: '保存费率',
     ovUnknown: '未知',
     ovEstimatedLabel: 'API 等值估算',
     ovBackendScope: '当前配置文件 · 滚动 30 天',
-    ovCertEstimated: '估算',
-    ovCertPartial: '部分',
     ovBackendLoading: '正在读取后端用量…',
     ovBackendError: '无法读取此连接的后端用量。',
     ovBackendReadFailure: '无法读取或处理后端用量。请重试以刷新估算。',
+    ovTechDetails: '技术详情',
     ovBackendNone: '此连接没有可用的后端用量数据。',
     ovBackendEmpty: '过去 30 天没有后端调用记录。',
     ovBackendProv: '后端分析 · 当前目录价格。',
     ovChargesLabel: '实际服务商费用',
     ovNotRecorded: '未记录',
-    ovCertChargesUnknown: '没有逐次费用证据',
-    ovCertChargesRecorded: '服务商记录的扣费',
     ovExpenditureLabel: '预估 API 支出',
     ovFeesLabel: '已保存账户费用',
     ovFeesScope: '已保存条目 · 保留原币种和账单周期',
@@ -19174,9 +19174,6 @@ const I18N = {
     memReadFailed: '该连接的会员无法读取。',
     memAllClear: '没有需要注意的事项。显示全部账户可查看所有会员。',
     memEmptyHint: '还没有会员。用“发现账户”查找该 Hermes 档案中配置的供应商。',
-    ovCertDeclared: '已申报',
-    ovCertCatalogue: '目录价格',
-    ovCertCustom: '自定义方案',
     ovFeesLoading: '正在读取此连接的会员信息…',
     ovFeesError: '无法读取此连接的会员信息。',
     ovAttention: '需要注意',
@@ -19738,7 +19735,7 @@ const I18N = {
     // 标签页。
     tabProjects: '项目', projectTitle: '项目', projectSelect: '选择项目', projectAll: '所有项目', projectPeriod: '日期范围', projectCoverage: '支出覆盖（调用）',
     projectDetailsLabel: name => `项目详情：${name}`, projectDetailsText: (path, kind) => `${kind}：${path}`,
-    projectUnknownKind: '位置', projectUnattributed: '未归属', projectRepository: '代码库', projectDirectory: '目录', projectApi: 'API 等价值', projectSpend: 'API 支出', projectTokens: '令牌', projectCalls: '请求', projectCache: '缓存令牌', projectProvider: '供应商', projectModels: '模型和供应商', projectComparison: '项目比较', projectMonthly: '每月支出', projectMonth: '月份', projectReport: '项目报告', projectCsv: '下载 CSV', projectDigest: '用量报告', projectError: '无法加载项目。',
+    projectUnknownKind: '位置', projectUnattributed: '未归属', projectRepository: '代码库', projectDirectory: '目录', projectApi: 'API 等价值', projectSpend: 'API 支出', projectTokens: '令牌', projectCalls: '请求', projectCache: '缓存令牌', projectProvider: '供应商', projectModels: '模型和供应商', projectComparison: '项目比较', projectMonthly: '每月支出', projectMonth: '月份', projectReport: '项目报告', projectCsv: '下载 CSV', projectDigest: '用量报告', projectError: '无法加载项目。', projectEmpty: '本周期内没有记录到项目。', projectSelectedAbsent: n => `${n} 个所选项目在本周期内没有记录的活动。`,
     projectMethod: '项目按会话工作区关联；缺少关联的调用保持未归属，会员费用不分摊。详情请见帮助与常见问题。',
     tabOverview: '总览',
     tabUsage: '用量',
@@ -20079,6 +20076,7 @@ const I18N = {
     aboutSupportHeading: '支持 WolfMark 开发',
     aboutSupportBody: '喜欢 SpendSense？自愿赞助可以帮助 WolfMark 维护和改进我们的独立工具，并开发更多实用的软件。',
     aboutSupportCta: '在 Ko-fi 上支持',
+    externalLinkNote: '（在 SpendSense 外部打开）',
     aboutSupportNote: '自愿赞助将支付给 WolfMark Ltd。这不是慈善捐赠，不附带任何保证的回报或特权。',
     aboutMoreHeading: '更多信息',
     aboutFaqMismatchQ: '为什么 SpendSense 的数据与服务商的用量或账单面板对不上？',
@@ -20594,7 +20592,7 @@ export const __test = {
   AdvancedBillingRules, profileDraft, billingQuery, billingSummaryQuery, pricingStatusQuery, membershipPlansQuery,
   CostsPage, CostsEvidenceSummary, OverviewPage, SettingsPage, AboutPage, goAboutFaq, goAboutCacheFaq, CopyableDiagnostic, LedgerPage, LEDGER_TABS, goLedgerTab, $ledgerTab, ledgerTabForHash, jumpToSettingsSection, $billingPresentation, BrandMark, PRODUCT_CSS,
   $settingsConfirmation, $modelRefreshState, $ledgerEraseState,
-  SHARED_CSS, ProductCard, StatusChip, ProductButton, ProductHeader, AsyncButton, feeBasisMix, certaintyChip,
+  SHARED_CSS, ProductCard, StatusChip, ProductButton, ProductHeader, AsyncButton,
   settledDesktopMonth, analyticsListDisplay, desktopTodayText, desktopTodayAmount, desktopTodayTooltip, overviewTopModels, OverviewEconomics, customPlanDraftFor, customPlanDraftErrors, customPlanPayload, fmtCountdown,
   analyticsInitialState, analyticsReduce, analyticsQuery, analyticsScope, analyticsDispatch, openUsagePricingCoverage, $analytics, $analyticsFocus,
   setRest: value => { $backendCompatibility.set([]); rest = wrapBackendTransport(value) },
