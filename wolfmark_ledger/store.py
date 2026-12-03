@@ -138,7 +138,9 @@ def _tri_value(value: Any) -> Optional[int]:
         return None
     if isinstance(value, bool):
         return 1 if value else 0
-    return 1 if bool(value) else 0
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return int(value)
+    return None
 
 
 #: Public within the package: the collector and the store share one coercion.
@@ -171,17 +173,43 @@ _ADDITIVE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("cache_write_reported", "INTEGER"),
     ("call_class", "TEXT"),
     ("response_model", "TEXT"),
+    ("project_path", "TEXT"),
+    ("project_kind", "TEXT"),
 )
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
-    conn.executescript(_SCHEMA)
-    _add_missing_columns(conn)
-    # Created after the additive migration: an older store reaches this line
-    # only once ``call_class`` exists, so the index can never reference a
-    # column the table does not have yet.
-    conn.execute("CREATE INDEX IF NOT EXISTS calls_class ON calls(session_id, call_class)")
-    conn.commit()
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existed = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='calls'").fetchone()
+        trigger_existed = conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' "
+                                       "AND name='calls_retention_reconciliation'").fetchone()
+        statement = ""
+        for line in _SCHEMA.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                conn.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise sqlite3.OperationalError("incomplete usage store schema")
+        _add_missing_columns(conn)
+        conn.execute("CREATE INDEX IF NOT EXISTS calls_class ON calls(session_id, call_class)")
+        conn.execute("CREATE TABLE IF NOT EXISTS retention_reconciliation "
+                     "(id INTEGER PRIMARY KEY CHECK(id=1), history_complete INTEGER NOT NULL)")
+        conn.execute("INSERT OR IGNORE INTO retention_reconciliation(id, history_complete) VALUES (1, ?)",
+                     (0 if existed else 1,))
+        if existed and not trigger_existed:
+            conn.execute("UPDATE retention_reconciliation SET history_complete=0 WHERE id=1")
+        conn.execute("""
+            CREATE TRIGGER IF NOT EXISTS calls_retention_reconciliation
+            AFTER DELETE ON calls
+            WHEN (SELECT history_complete FROM retention_reconciliation WHERE id=1) = 1
+             AND (NOT EXISTS (SELECT 1 FROM baseline WHERE id=1)
+                  OR EXISTS (SELECT 1 FROM baseline WHERE id=1 AND OLD.recorded_at >= captured_at - 2.0))
+            BEGIN
+                UPDATE retention_reconciliation SET history_complete=0 WHERE id=1;
+            END
+        """)
 
 
 def _add_missing_columns(conn: sqlite3.Connection) -> None:
@@ -277,15 +305,23 @@ def connect_writer(path: Optional[Path | str] = None) -> sqlite3.Connection:
         # API dispatch, where stalling for another process's lock is worse
         # than dropping one accounting row. The collector is fail-open.
         conn = sqlite3.connect(target, timeout=0, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL")
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+        except Exception:
+            conn.close()
+            raise
     else:
         # The storage helper may have created the file with default
         # permissions; tighten before any schema or data lands in it.
         _secure_paths(target)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=0")
-    _ensure_schema(conn)
-    _secure_paths(target)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=0")
+        _ensure_schema(conn)
+        _secure_paths(target)
+    except Exception:
+        conn.close()
+        raise
     _WRITER, _WRITER_PATH, _WRITER_GENERATION = conn, key, generation
     return conn
 
@@ -514,8 +550,8 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 api_call_count, input_tokens, output_tokens, cache_read_tokens,
                 cache_write_tokens, reasoning_tokens, prompt_tokens, total_tokens,
                 error_type, status_code, recorded_at,
-                cache_read_reported, cache_write_reported, call_class
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                cache_read_reported, cache_write_reported, call_class, project_path, project_kind
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 record["event_id"], record["ts"], record.get("started_at"),
@@ -533,7 +569,7 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 record.get("status_code"), record.get("recorded_at", time.time()),
                 _tri_value(record.get("cache_read_reported")),
                 _tri_value(record.get("cache_write_reported")),
-                record.get("call_class"),
+                record.get("call_class"), record.get("project_path"), record.get("project_kind"),
             ),
         )
         inserted = cur.rowcount > 0
@@ -556,7 +592,8 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     input_tokens=?, output_tokens=?, cache_read_tokens=?,
                     cache_write_tokens=?, reasoning_tokens=?, prompt_tokens=?,
                     total_tokens=?, error_type='', status_code=NULL, recorded_at=?,
-                    cache_read_reported=?, cache_write_reported=?, call_class=?
+                    cache_read_reported=?, cache_write_reported=?, call_class=?,
+                    project_path=COALESCE(project_path, ?), project_kind=COALESCE(project_kind, ?)
                  WHERE event_id=? AND outcome!='ok'
                 """,
                 (
@@ -574,7 +611,7 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     int(record.get("total_tokens") or 0), record.get("recorded_at", time.time()),
                     _tri_value(record.get("cache_read_reported")),
                     _tri_value(record.get("cache_write_reported")),
-                    record.get("call_class"),
+                    record.get("call_class"), record.get("project_path"), record.get("project_kind"),
                     record["event_id"],
                 ),
             )
@@ -681,15 +718,25 @@ def reconciliation(conn: Optional[sqlite3.Connection],
     delta = int(current or 0) - int(base["total_tokens"] or 0)
     captured = int(captured_row["tokens"] or 0)
     gap = delta - captured
-    status = "ok" if gap == 0 else "gap" if gap > 0 else "overcount"
+    try:
+        evidence = conn.execute("SELECT history_complete FROM retention_reconciliation WHERE id=1").fetchone()
+        trigger = conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' "
+                               "AND name='calls_retention_reconciliation'").fetchone()
+        history_complete = bool(evidence and evidence[0] == 1 and trigger)
+    except sqlite3.OperationalError as exc:
+        if "no such table: retention_reconciliation" not in str(exc):
+            raise LedgerUnavailable(f"could not read retention evidence: {exc}") from exc
+        history_complete = False
+    status = ("retention_limited" if not history_complete else
+              "ok" if gap == 0 else "gap" if gap > 0 else "overcount")
     return {
         "status": status,
         "baseline_at": base["captured_at"],
         "baseline_tokens": int(base["total_tokens"]),
         "current_tokens": int(current or 0),
-        "delta_tokens": delta,
+        "delta_tokens": delta if history_complete else None,
         "captured_tokens": captured,
-        "gap_tokens": gap,
-        "captured_ratio": round(captured / delta, 4) if delta > 0 else None,
+        "gap_tokens": gap if history_complete else None,
+        "captured_ratio": round(captured / delta, 4) if history_complete and delta > 0 else None,
         "captured_calls": int(captured_row["calls"] or 0),
     }

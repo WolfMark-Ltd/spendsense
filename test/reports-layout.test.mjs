@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   REPORTS_SUITE_BUDGET_MS, connectToChromium, findChromiumBinary, launchChromium,
-  measureInBrowserContext, stopChromium,
+  measureInBrowserContext, stopChromium, withIsolatedPage, pollForValue,
 } from './reports-layout.chromium.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
@@ -102,8 +102,17 @@ body[data-theme="dark"]{--ui-fill-primary:#12141a;--ui-fill-secondary:#1a1d26;--
           url: `${origin}?locale=${locale}&days=${days}&theme=${theme}`,
           width, height: 1800,
         })
+        if (process.env.WP58_SCREENSHOT_DIR && locale === 'en' && width === 1200) {
+          await withIsolatedPage(client, { url: `${origin}?locale=en&days=30&theme=dark`, width, height: 1000,
+            run: async page => {
+              await pollForValue(ms => page.evaluate('document.getElementById("reports-layout-result").textContent', ms), { label: 'Reports screenshot' })
+              const shot = await page.command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true })
+              writeFileSync(join(process.env.WP58_SCREENSHOT_DIR, 'reports-after.png'), Buffer.from(shot.data, 'base64'))
+            } })
+        }
         assert.deepEqual(result.errors, [], `${id} has no page errors`)
         assert.equal(result.viewport, width, `${id} uses the requested viewport width`)
+        assert.ok(result.summaryValues.includes('$143.61'), `${id} shows the figure without a qualifier`)
         assert.equal(result.inheritedState, null, `${id} starts from a browser free of earlier state`)
         assert.equal(result.isolationMarkerWritten, true, `${id} can persist state inside its own context`)
         assert.ok(result.shellWidth > 0, `${id} renders the Reports pane`)

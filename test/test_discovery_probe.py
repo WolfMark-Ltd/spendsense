@@ -44,7 +44,7 @@ class ProbeCacheTest(unittest.TestCase):
                 calls.append(kwargs.get("env", {}).get("HERMES_HOME"))
             return subprocess.CompletedProcess(args[0], 0, payload, "")
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run", side_effect=fake):
+             mock.patch.object(discovery, "_run_usage", side_effect=fake):
             return discovery.native_snapshot("p", home=home)
 
     def test_the_same_home_is_cached(self) -> None:
@@ -64,7 +64,7 @@ class ProbeCacheTest(unittest.TestCase):
 
     def test_a_timeout_is_reported_not_raised(self) -> None:
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run",
+             mock.patch.object(discovery, "_run_usage",
                                side_effect=subprocess.TimeoutExpired(cmd="hermes", timeout=8)):
             result = discovery.native_snapshot("p", home=self.homes[0])
         self.assertEqual(result["state"], "error")
@@ -77,14 +77,14 @@ class ProbeCacheTest(unittest.TestCase):
         # 500ing the whole refresh, and no subprocess is attempted.
         with mock.patch.object(discovery, "_hermes_binary",
                                return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run") as run:
+             mock.patch.object(discovery, "_run_usage") as run:
             result = discovery.native_snapshot("owe\x00d", home=self.homes[0])
         run.assert_not_called()
         self.assertEqual(result["state"], "error")
         self.assertIn("invalid provider family", result["reason"])
         with mock.patch.object(discovery, "_hermes_binary",
                                return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run",
+             mock.patch.object(discovery, "_run_usage",
                                side_effect=ValueError("embedded null byte")) as run:
             result = discovery.native_snapshot("plain", home=self.homes[0])
         self.assertEqual(result["state"], "error")
@@ -94,7 +94,7 @@ class ProbeCacheTest(unittest.TestCase):
         def fake(*args, **kwargs):
             return subprocess.CompletedProcess(args[0], 1, "", "not configured")
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run", side_effect=fake):
+             mock.patch.object(discovery, "_run_usage", side_effect=fake):
             result = discovery.native_snapshot("p", home=self.homes[0])
         self.assertEqual(result["state"], "unavailable")
         self.assertIsNone(result["snapshot"])
@@ -221,7 +221,7 @@ class UsageSupportTest(unittest.TestCase):
     def test_unsupported_families_are_reported_without_a_subprocess(self) -> None:
         self.stub_hermes({"openai-codex"})
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run") as run:
+             mock.patch.object(discovery, "_run_usage") as run:
             result = discovery.native_snapshot("commandcode-anthropic", home=self.home)
         run.assert_not_called()
         self.assertEqual(result["state"], "unsupported")
@@ -237,7 +237,7 @@ class UsageSupportTest(unittest.TestCase):
             return subprocess.CompletedProcess(args[0], 0, '{"provider": "openai-codex"}', "")
 
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run", side_effect=fake):
+             mock.patch.object(discovery, "_run_usage", side_effect=fake):
             result = discovery.native_snapshot("openai-codex", home=self.home)
         self.assertEqual(len(calls), 1)
         self.assertEqual(result["state"], "ok")
@@ -250,7 +250,7 @@ class UsageSupportTest(unittest.TestCase):
             return subprocess.CompletedProcess(args[0], 1, "", "nope")
 
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run", side_effect=fake):
+             mock.patch.object(discovery, "_run_usage", side_effect=fake):
             result = discovery.native_snapshot("mystery", home=self.home)
         self.assertEqual(len(calls), 1, "unknown capability must not skip the probe")
         self.assertEqual(result["state"], "unavailable")
@@ -262,7 +262,7 @@ class UsageSupportTest(unittest.TestCase):
                                 "commandcode-anthropic": [{"label": "b"}]}
         }))
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run",
+             mock.patch.object(discovery, "_run_usage",
                                return_value=subprocess.CompletedProcess(
                                    [], 0, '{"provider": "openai-codex", "windows": []}', "")) as run:
             out = discovery.discover({}, include_native=True, home=self.home)
@@ -277,7 +277,7 @@ class UsageSupportTest(unittest.TestCase):
                          f"no spurious failure diagnostics: {out['notes']}")
 
     def test_an_exhausted_budget_reports_without_probing(self) -> None:
-        with mock.patch.object(discovery.subprocess, "run") as run:
+        with mock.patch.object(discovery, "_run_usage") as run:
             out = discovery.probe_providers(["a", "b"], home=self.home, budget_seconds=0)
         run.assert_not_called()
         self.assertEqual(out["a"]["state"], "unavailable")
@@ -289,7 +289,7 @@ class UsageSupportTest(unittest.TestCase):
         # misdiagnosis from earlier slow reads.
         self.stub_hermes({"openai-codex"})
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
-             mock.patch.object(discovery.subprocess, "run") as run:
+             mock.patch.object(discovery, "_run_usage") as run:
             out = discovery.probe_providers(["commandcode-anthropic"], home=self.home,
                                             budget_seconds=0)
         run.assert_not_called()

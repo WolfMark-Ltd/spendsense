@@ -1852,7 +1852,12 @@ test('an open Details panel never migrates to another connection', async () => {
     central: { items: [] }, impacts: {}, settings: { live_updates: true },
     signals: { configured_families: ['acme'] },
   })
-  T.setRest(async path => path === '/news/refresh' ? payloadFor(connection) : { ok: true })
+  const sameStore = {
+    ok: true, version: 'test', db_present: true, store_id: 'a'.repeat(64),
+    build: { contract: T.REQUIRED_BACKEND_CONTRACT },
+  }
+  T.setRest(async path => path === '/news/refresh' ? payloadFor(connection)
+    : path === '/health' ? sameStore : { ok: true })
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)

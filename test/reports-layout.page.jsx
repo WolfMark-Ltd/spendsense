@@ -130,6 +130,7 @@ async function measure() {
     verticalDelta: Math.max(0, node.scrollHeight - node.clientHeight),
   }))
   const result = {
+    summaryValues: [...host.querySelectorAll('.wm-digest-stat strong')].map(node => node.textContent),
     errors, locale, theme, days, viewport: window.innerWidth,
     inheritedState, isolationMarkerWritten,
     pageScroll: document.documentElement.scrollWidth,

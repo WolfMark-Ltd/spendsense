@@ -126,9 +126,18 @@ const inside = (outer, inner) => inner.left >= outer.left - 1 && inner.top >= ou
   && inner.right <= outer.right + 1 && inner.bottom <= outer.bottom + 1
 
 setTimeout(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+  // Bounded readiness: the twelve concurrent roots usually settle inside
+  // the fixed wait above, but under host load a fixed timer can fire first
+  // and the interactions below then measure a half-mounted tree (the
+  // intermittent #146 failure: full-suite run red, targeted rerun green).
+  const isReady = () => rootNode.querySelectorAll('.case .wm-pane').length === configs.length
+    && (!tooltipInteraction || !!rootNode.querySelector('.wm-model-name-row .wm-info-btn[aria-controls="wm-info-model-id"]'))
+    && (!readBenefitInteraction || !!rootNode.querySelector('.wm-gauge-stat[data-kind="saved"] .wm-info-btn'))
+  for (let i = 0; i < 40 && !isReady(); i++) await wait(100)
+  const settled = isReady()
   const modelIdButton = rootNode.querySelector('.wm-model-name-row .wm-info-btn[aria-controls="wm-info-model-id"]')
   const modelIdDisclosures = {}
-  const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
   const recordModelIdDisclosure = mode => {
     const popover = document.getElementById('wm-info-model-id')
     modelIdDisclosures[mode] = {
@@ -273,7 +282,7 @@ setTimeout(async () => {
   })
   document.getElementById('sidebar-layout-result').textContent = JSON.stringify({
     errors: window.__sidebarErrors || [], locale, state, scope, tooltipInteraction, readBenefitInteraction,
-    modelIdDisclosures, readBenefitDisclosure,
+    modelIdDisclosures, readBenefitDisclosure, settled,
     layouts,
   })
 }, 350)

@@ -365,6 +365,7 @@ class RateMemo:
         self._born = _time.monotonic()
         self._resolve_cache: dict[tuple, tuple] = {}
         self._native_cache: dict[tuple, Any] = {}
+        self._coverage_cache: dict[str, bool] = {}
         self._lookup_cache: dict[tuple, Any] = {}
 
     @property
@@ -514,6 +515,16 @@ class RateMemo:
             self._native_cache[key] = self._freeze_native(
                 _provider_native.lookup(provider, model, allow_fetch=allow_fetch))
         return self._native_cache[key]
+
+    def covers_provider(self, provider: str) -> bool:
+        """Memoise native coverage only for this report's bounded lifetime."""
+        from . import provider_native
+
+        if self._expired():
+            return provider_native.covers_provider(provider)
+        if provider not in self._coverage_cache:
+            self._coverage_cache[provider] = provider_native.covers_provider(provider)
+        return self._coverage_cache[provider]
 
 
 def _num(value: Any) -> Optional[float]:
@@ -837,12 +848,13 @@ def load_catalogue(models_dev_cache: Optional[Path] = None) -> Catalogue:
 
     if _BUNDLED.exists():
         try:
+            bundled = _load_json(_BUNDLED)
             catalogue = _parse_catalogue(
-                _load_json(_BUNDLED),
+                bundled,
                 source="bundled models.dev snapshot",
                 confidence="bundled",
-                as_of=str(json.loads(_BUNDLED.read_text(encoding="utf-8")).get("generated_at") or ""),
-                version=str(json.loads(_BUNDLED.read_text(encoding="utf-8")).get("version") or "bundled"),
+                as_of=str(bundled.get("generated_at") or ""),
+                version=str(bundled.get("version") or "bundled"),
                 official=load_official(),
             )
             if catalogue:

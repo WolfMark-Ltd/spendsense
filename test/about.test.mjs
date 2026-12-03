@@ -31,14 +31,19 @@ const baseCtx = {
 }
 plugin.register(baseCtx)
 
-/**
- * Re-register with a stubbed OS door, restoring the doorless ctx after.
- * osApi is module state set by register, so this drives the real host-door
- * branch of external links without touching any other suite state.
- */
-const withOsApi = async (os, fn) => {
+const withOsApi = async (os, fn, { electron = true } = {}) => {
+  if (electron) {
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 Chrome/140.0.0.0 Electron/40.0.0', configurable: true,
+    })
+  }
   plugin.register({ ...baseCtx, os })
-  try { await fn() } finally { await React.act(async () => { plugin.register(baseCtx) }) }
+  try {
+    await fn()
+  } finally {
+    if (electron) delete navigator.userAgent
+    await React.act(async () => { plugin.register(baseCtx) })
+  }
 }
 
 const roots = []
@@ -101,7 +106,7 @@ test('the hero introduces SpendSense and names WolfMark as the developer', async
   const container = await boot()
   assert.equal(flat(container.querySelector('main h1')?.textContent), 'About & Support')
   assert.ok(container.querySelector('.wm-about-hero svg'), 'the approved marque renders in the hero')
-  assert.equal(flat(container.querySelector('.wm-about-name')?.textContent), 'SpendSense 0.6.54')
+  assert.equal(flat(container.querySelector('.wm-about-name')?.textContent), 'SpendSense 0.6.67')
   assert.match(flat(container.querySelector('.wm-about-developer')?.textContent), /WolfMark Ltd/)
   assert.match(flat(container.querySelector('.wm-about-hero > p')?.textContent), /usage accounting for Hermes/)
 })
@@ -113,6 +118,8 @@ test('the six actions link out in the mandated order with safe targets', async (
   assert.deepEqual(actions.map(a => flat(a.querySelector('strong')?.textContent)), ACTION_LABELS.en)
   assert.ok(actions.every(a => a.getAttribute('target') === '_blank' && a.getAttribute('rel') === 'noreferrer'))
   assert.ok(actions.every(a => flat(a.querySelector('span')?.textContent).length > 0), 'every action has a description')
+  assert.ok(actions.every(a => flat(a.querySelector('.wm-sr-only')?.textContent) === '(opens outside SpendSense)'),
+    'every action warns that it leaves the app')
 })
 
 test('the Ko-fi support section follows the repository and website links', async () => {
@@ -120,7 +127,8 @@ test('the Ko-fi support section follows the repository and website links', async
   const main = container.querySelector('main')
   const kofi = main.querySelector('.wm-about-kofi')
   assert.equal(kofi.getAttribute('href'), 'https://ko-fi.com/wolfmark')
-  assert.equal(flat(kofi.textContent), 'Support on Ko-fi')
+  assert.match(flat(kofi.textContent), /^Support on Ko-fi/)
+  assert.equal(flat(kofi.querySelector('.wm-sr-only')?.textContent), '(opens outside SpendSense)')
   assert.equal(kofi.getAttribute('target'), '_blank')
   assert.equal(kofi.getAttribute('rel'), 'noreferrer')
   const ordered = [...main.querySelectorAll('.wm-about-action, .wm-about-kofi')]
@@ -169,21 +177,23 @@ test('more information keeps privacy, licence, credits and contact', async () =>
   assert.match(flat(more.textContent), /AFei/)
   const contact = more.querySelector('a[href="https://wolfmark.co.uk/contact"]')
   assert.ok(contact)
-  assert.equal(flat(contact.textContent), 'Contact WolfMark support')
+  assert.match(flat(contact.textContent), /^Contact WolfMark support/)
+  assert.equal(flat(contact.querySelector('.wm-sr-only')?.textContent), '(opens outside SpendSense)')
 })
 
 test('Chinese labels render through the dictionary', async () => {
   const container = await boot({ locale: 'zh' })
   assert.equal(flat(container.querySelector('main h1')?.textContent), '关于与支持')
   const tabs = [...container.querySelectorAll('[role="tab"]')]
-  assert.equal(tabs.length, 8)
+  assert.equal(tabs.length, 9)
   assert.equal(tabs.at(-1).getAttribute('aria-label'), '关于与支持')
   assert.deepEqual([...container.querySelectorAll('.wm-about-action strong')].map(s => flat(s.textContent)),
     ACTION_LABELS.zh)
   assert.deepEqual([...container.querySelectorAll('.wm-about-group h3')].map(s => flat(s.textContent)),
     ['帮助资源', '参与贡献', 'WolfMark'])
   assert.equal(flat(container.querySelector('.wm-about-faq-section h2')?.textContent), '帮助与常见问题')
-  assert.equal(flat(container.querySelector('.wm-about-kofi')?.textContent), '在 Ko-fi 上支持')
+  assert.match(flat(container.querySelector('.wm-about-kofi')?.textContent), /^在 Ko-fi 上支持/)
+  assert.equal(flat(container.querySelector('.wm-about-kofi .wm-sr-only')?.textContent), '（在 SpendSense 外部打开）')
   assert.equal(flat(container.querySelector('#about-faq summary')?.textContent),
     '为什么 SpendSense 的数据与服务商的用量或账单面板对不上？')
 })
@@ -273,59 +283,53 @@ test('action and Ko-fi clicks call the host external opener with the exact URLs'
   })
 })
 
-test('clicks fall back to the desktop preload bridge when ctx.os lacks the door', async () => {
+test('clicks ignore the raw Desktop bridge when the SDK opener is absent', async () => {
   const seen = []
   window.hermesDesktop = { openExternal: async url => { seen.push(url); return true } }
   try {
+    await withOsApi({}, async () => {
+      const container = await boot()
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+      await React.act(async () => { container.querySelector('.wm-about-action').dispatchEvent(event) })
+      assert.equal(event.defaultPrevented, false)
+      assert.deepEqual(seen, [])
+    })
+  } finally {
+    delete window.hermesDesktop
+  }
+})
+
+for (const [outcome, fail] of [
+  ['returns false', async () => false],
+  ['rejects', async () => { throw new Error('unavailable') }]
+]) {
+  test(`external links handle an SDK opener that ${outcome}`, async () => {
+    const seen = []
+    await withOsApi({ openExternal: async url => { seen.push(url); return fail() } }, async () => {
+      const container = await boot()
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+      await React.act(async () => { container.querySelector('.wm-about-action').dispatchEvent(event) })
+      assert.equal(event.defaultPrevented, true)
+      assert.deepEqual(seen, [ACTION_URLS[0]])
+    })
+  })
+}
+
+test('browser links keep their default navigation even with a callable SDK opener', async () => {
+  const seen = []
+  await withOsApi({ openExternal: async url => { seen.push(url); return false } }, async () => {
     const container = await boot()
-    await React.act(async () => { container.querySelector('.wm-about-action').click() })
-    await flush()
-    assert.deepEqual(seen, [ACTION_URLS[0]])
-  } finally {
-    delete window.hermesDesktop
-  }
-})
-
-test('a false OS result falls through to the preload bridge', async () => {
-  const osSeen = []
-  const bridgeSeen = []
-  window.hermesDesktop = { openExternal: async url => { bridgeSeen.push(url); return true } }
-  try {
-    await withOsApi({ openExternal: async url => { osSeen.push(url); return false } }, async () => {
-      const container = await boot()
-      await React.act(async () => { container.querySelector('.wm-about-action').click() })
-      await flush()
-      assert.deepEqual(osSeen, [ACTION_URLS[0]])
-      assert.deepEqual(bridgeSeen, [ACTION_URLS[0]])
-    })
-  } finally {
-    delete window.hermesDesktop
-  }
-})
-
-test('a throwing OS opener falls through to the preload bridge', async () => {
-  const osSeen = []
-  const bridgeSeen = []
-  window.hermesDesktop = { openExternal: async url => { bridgeSeen.push(url); return true } }
-  try {
-    await withOsApi({ openExternal: async url => { osSeen.push(url); throw new Error('door slammed') } }, async () => {
-      const container = await boot()
-      await React.act(async () => { container.querySelector('.wm-about-action').click() })
-      await flush()
-      assert.deepEqual(osSeen, [ACTION_URLS[0]])
-      assert.deepEqual(bridgeSeen, [ACTION_URLS[0]])
-    })
-  } finally {
-    delete window.hermesDesktop
-  }
-})
-
-test('clicks keep native navigation when no host door exists', async () => {
-  const container = await boot()
-  const link = container.querySelector('.wm-about-action')
-  const event = new MouseEvent('click', { bubbles: true, cancelable: true })
-  await React.act(async () => { link.dispatchEvent(event) })
-  assert.equal(event.defaultPrevented, false)
+    const link = container.querySelector('.wm-about-action')
+    assert.equal(link.href, ACTION_URLS[0])
+    assert.equal(link.target, '_blank')
+    assert.equal(link.rel, 'noreferrer')
+    for (const ctrlKey of [false, true]) {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey })
+      await React.act(async () => { link.dispatchEvent(event) })
+      assert.equal(event.defaultPrevented, false)
+    }
+    assert.deepEqual(seen, [])
+  }, { electron: false })
 })
 
 test('the FAQ answers the cache-hit question with the shared formula, in both languages', async () => {
@@ -333,8 +337,8 @@ test('the FAQ answers the cache-hit question with the shared formula, in both la
     const container = await boot({ locale })
     const dict = T.I18N[locale]
     const entries = [...container.querySelectorAll('.wm-about-faq-section .wm-about-faq')]
-    assert.equal(entries.length, 10, `${locale}: the ten help answers`)
-    const cache = entries[3]
+    assert.equal(entries.length, 11, `${locale}: the eleven help answers`)
+    const cache = entries[4]
     assert.equal(cache.id, 'about-faq-cache')
     assert.equal(cache.open, false, `${locale}: the cache entry starts collapsed`)
     assert.equal(flat(cache.querySelector('summary')?.textContent), dict.aboutFaqCacheQ)
@@ -345,7 +349,7 @@ test('the FAQ answers the cache-hit question with the shared formula, in both la
 
 test('every FAQ entry starts collapsed with a non-empty question, in both languages', async () => {
   const ids = ['about-faq', 'about-faq-equivalent', 'about-faq-expenditure',
-    'about-faq-cache', 'about-faq-benefit', 'about-faq-codex-writes',
+    'about-faq-projects', 'about-faq-cache', 'about-faq-benefit', 'about-faq-codex-writes',
     'about-faq-appserver', 'about-faq-auxiliary', 'about-faq-pricing', 'about-faq-storage']
   for (const locale of ['en', 'zh']) {
     const container = await boot({ locale })
@@ -367,6 +371,8 @@ test('the FAQ covers money terms, cache evidence, Codex limits and operations', 
   assert.match(text('about-faq-equivalent'), /never a provider bill/)
   assert.match(text('about-faq-expenditure'), /estimate of actual spend/)
   assert.match(text('about-faq-expenditure'), /left out rather than guessed/)
+  assert.match(text('about-faq-projects'), /Older calls use the current session workspace/)
+  assert.match(text('about-faq-projects'), /shared membership fees are not assigned/)
   assert.match(text('about-faq-benefit'), /before write costs/)
   assert.match(text('about-faq-benefit'), /difference between full input pricing and cache-read pricing/)
   assert.match(text('about-faq-benefit'), /Theoretical net savings subtracts the cache-write premiums/)
@@ -391,6 +397,8 @@ test('the FAQ covers money terms, cache evidence, Codex limits and operations', 
   assert.match(text('about-faq-storage'), /idle ledger retains them/)
   assert.match(text('about-faq-storage'), /separate ledger in its local storage/)
   assert.match(text('about-faq-storage'), /do not sync and need separate backups/)
+  assert.match(text('about-faq-storage'), /session workspace or repository path/)
+  assert.match(text('about-faq-storage'), /Project details and report exports can include those paths/)
   assert.match(text('about-faq-storage'), /Desktop ledger is not erased/)
   assert.match(text('about-faq-storage'), /erase the captured backend usage ledger/)
   assert.match(text('about-faq-storage'), /never stores prompts, responses or credentials/)
@@ -407,5 +415,7 @@ test('the corrected FAQ explains the same accounting and storage limits in Chine
   assert.match(text('about-faq-storage'), /超过 180 天的后端调用记录会在记录后续调用时清理/)
   assert.match(text('about-faq-storage'), /闲置账本会保留/)
   assert.match(text('about-faq-storage'), /两处存储不会同步，需要分别备份/)
+  assert.match(text('about-faq-storage'), /会话工作区或代码库路径/)
+  assert.match(text('about-faq-storage'), /项目详情和报告导出可能包含这些路径/)
   assert.match(text('about-faq-storage'), /不会清除独立的 Desktop 账本/)
 })

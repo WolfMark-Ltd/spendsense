@@ -58,6 +58,7 @@ body[data-single]{padding:0;background:var(--ui-fill-primary)}body[data-single] 
     for (const locale of ['en', 'zh-CN']) {
       const result = run(locale, locale === 'en' ? 'both' : '', 'focus')
       assert.deepEqual(result.errors, [], `no browser errors (${locale})`)
+      assert.equal(result.settled, true, `every case settles before measurement (${locale})`)
       assert.equal(result.layouts.length, 12, `six widths/heights in both themes (${locale})`)
       assert.equal(result.readBenefitDisclosure.found, true, `${locale} finds the cache-read help button`)
       assert.equal(result.readBenefitDisclosure.focused, true, `${locale}: cache-read help receives browser focus`)

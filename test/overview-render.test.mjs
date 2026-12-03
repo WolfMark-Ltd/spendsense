@@ -87,7 +87,6 @@ const cardOf = (container, kind) => {
     figure: flat(card.querySelector('.wm-kpi-figure')?.textContent),
     scope: flat(card.querySelector('.wm-kpi-scope')?.textContent),
     provenance: flat(card.querySelector('.wm-kpi-prov')?.textContent),
-    chips: [...card.querySelectorAll('.wm-certainty')].map(el => flat(el.textContent)),
   }
 }
 
@@ -112,18 +111,24 @@ test('Overview separates the four evidence kinds and their scopes, in both langu
       `${locale}: recorded usage covers all profiles, calendar month to date`)
     assert.match(recorded.provenance, locale === 'en' ? /Desktop ledger.*not charges/i : /桌面账本.*并非服务商费用/,
       `${locale}: recorded usage is a ledger price, not a charge`)
-    assert.equal(recorded.chips[0], T.I18N[locale].ovCertRecorded,
-      `${locale}: the recorded figure carries its saved-rate basis`)
-    assert.ok(recorded.chips.includes(T.I18N[locale].ovCertPartial),
-      `${locale}: unpriced tokens mark the recorded subtotal Partial (${recorded.chips})`)
+    assert.match(recorded.provenance, locale === 'en'
+      ? /Some activity has incomplete coverage/
+      : /部分活动的覆盖不完整/,
+      `${locale}: ledger-level gaps are stated in the provenance line, not a pill`)
+    assert.equal(recorded.card.querySelector('.wm-certainty'), null,
+      `${locale}: the recorded card carries no routine pills`)
+    const pricingRow = [...container.querySelectorAll('.wm-overview-attention li')]
+      .find(li => li.textContent.includes(T.I18N[locale].ovPricingTitle))
+    assert.ok(pricingRow,
+      `${locale}: unpriced usage keeps its actionable attention row instead of a Partial pill`)
 
     // Actual provider charges: absent evidence keeps its own words and never
     // becomes a zero, a coverage count or a fraction of the aggregates.
     const charges = cardOf(container, 'actual-charges')
     assert.equal(charges.figure, T.I18N[locale].ovNotRecorded,
       `${locale}: a missing provider charge is Not recorded, never zero`)
-    assert.ok(charges.chips.includes(T.I18N[locale].ovCertChargesUnknown),
-      `${locale}: the charge card names the missing per-call evidence (${charges.chips})`)
+    assert.equal(charges.card.querySelector('.wm-certainty'), null,
+      `${locale}: the charge card states Not recorded once, with no repeated evidence pill`)
     assert.doesNotMatch(charges.text, /[$£€]0\.00/,
       `${locale}: absent charge evidence is never printed as a zero amount`)
     assert.doesNotMatch(charges.text, /covers|\b\d+ of \d+ records\b/i,
@@ -136,21 +141,25 @@ test('Overview separates the four evidence kinds and their scopes, in both langu
       `${locale}: the estimate is the 30-day analytics subtotal (${estimate.figure})`)
     assert.match(estimate.scope, locale === 'en' ? /active profile.*rolling 30 days/i : /当前配置文件.*滚动 30 天/,
       `${locale}: the estimate names the active profile and its rolling window`)
-    assert.ok(estimate.chips.includes(T.I18N[locale].ovCertPartial),
-      `${locale}: unpriced backend calls mark the estimate Partial (${estimate.chips})`)
+    assert.equal(estimate.card.querySelector('.wm-certainty'), null,
+      `${locale}: the estimate card carries no routine pills`)
 
     // Saved fees: one line per currency and period, partial when a fee is
     // unknown, and never converted into a monthly figure.
     const fees = cardOf(container, 'saved-fees')
     assert.match(fees.figure, /GBP 20\.00\/(mo|月)/,
       `${locale}: the fee card keeps the currency and billing period (${fees.figure})`)
-    assert.equal(fees.provenance, T.I18N[locale].ovPlansConfirmed(1, 2),
-      `${locale}: the fee card counts confirmed plans`)
-    assert.ok(fees.chips.includes(T.I18N[locale].ovCertPartial),
-      `${locale}: an unknown subscription fee marks the subtotal Partial (${fees.chips})`)
+    assert.equal(fees.provenance, T.I18N[locale].ovPlansConfirmedPartial(1, 2),
+      `${locale}: the fee card counts confirmed plans and states the unknown-fee exclusion`)
+    assert.equal(fees.card.querySelector('.wm-certainty'), null,
+      `${locale}: the fee card carries no routine pills`)
 
     // Nothing may present the two usage amounts as additive.
     const scopeNote = flat(container.querySelector('.wm-scope-note')?.textContent)
+    assert.match(scopeNote, locale === 'en'
+      ? /unpriced activity is excluded from priced subtotals\./
+      : /未定价活动不计入已定价小计。/,
+      `${locale}: the scope note states the standing unpriced-exclusion policy`)
     assert.match(scopeNote, locale === 'en' ? /do not add them together/i : /请勿相加/,
       `${locale}: the page explains that the two usage amounts do not add`)
     assert.match(scopeNote, locale === 'en'
@@ -167,7 +176,7 @@ test('Overview never prefixes a measured figure with a lower-bound qualifier, in
       const { figure } = cardOf(container, kind)
       assert.match(figure, /^\$/, `${locale}: ${kind} leads with the amount (${figure})`)
       assert.doesNotMatch(figure, /at least|至少|≥/i,
-        `${locale}: ${kind} keeps the figure prominent and puts the qualifier in a chip`)
+        `${locale}: ${kind} keeps the figure prominent, with no lower-bound qualifier`)
     }
   }
 })
@@ -242,12 +251,11 @@ test('Overview routes fixable pricing gaps to custom rates and keeps review for 
   }
 })
 
-test('Overview marks a bounded backend subtotal Partial while the figure stays unprefixed, in both languages', async () => {
+test('Overview keeps a bounded backend subtotal bare, with no pill and no invented attention row, in both languages', async () => {
   // Fully priced rows, but the backend bounds the subtotal (unreported
-  // cache counters, retention-unknown rates): the same qualifier Usage and
-  // the taskbar chip print as ≥/range/+ must reach the Overview chip layer,
-  // without prefixing the accepted prominent figure and without inventing
-  // an unpriced-calls attention row.
+  // cache counters, retention-unknown rates). Rule 62: the Overview figure
+  // stays clean and unprefixed — Usage and the taskbar keep their own
+  // ≥/range/+ qualifiers — and no unpriced-calls attention row is invented.
   const raw = T.getRest()
   T.setRest(overviewTransport({ requiredContract: T.REQUIRED_BACKEND_CONTRACT,
     analyticsTotals: {
@@ -257,13 +265,13 @@ test('Overview marks a bounded backend subtotal Partial while the figure stays u
   try {
     for (const locale of LOCALES) {
       const container = await boot({ locale })
-      const { figure, chips } = cardOf(container, 'api-equivalent-estimate')
+      const { card, figure } = cardOf(container, 'api-equivalent-estimate')
       assert.match(figure, /^\$/,
         `${locale}: the bounded estimate still leads with the amount (${figure})`)
       assert.doesNotMatch(figure, /at least|至少|≥/i,
         `${locale}: the bounded estimate keeps the figure prominent (${figure})`)
-      assert.ok(chips.includes(T.I18N[locale].ovCertPartial),
-        `${locale}: a bounded basis marks the estimate Partial (${chips})`)
+      assert.equal(card.querySelector('.wm-certainty'), null,
+        `${locale}: a bounded basis adds no Partial pill to the estimate card`)
       const attention = flat(container.querySelector('.wm-overview-attention')?.textContent)
       assert.doesNotMatch(attention, new RegExp(T.I18N[locale].ovPricingAction.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
         `${locale}: a bounded basis adds no pricing-coverage attention row`)
@@ -464,6 +472,15 @@ test('a failed Overview read names its cause, and a transient failure recovers',
       assert.ok(alert, `${locale}: the failure banner renders while the read keeps failing`)
       assert.match(flat(alert.textContent), /Timed out connecting to Hermes backend/,
         `${locale}: the banner names the underlying failure`)
+      assert.equal(flat(alert.querySelector('p')?.textContent), T.I18N[locale].ovBackendReadFailure,
+        `${locale}: the banner leads with plain guidance, not the raw message`)
+      const tech = alert.querySelector('details.wm-overview-tech')
+      assert.ok(tech, `${locale}: the raw message sits behind a technical disclosure`)
+      assert.equal(tech.open, false, `${locale}: the disclosure starts collapsed`)
+      assert.equal(flat(tech.querySelector('summary')?.textContent), T.I18N[locale].ovTechDetails,
+        `${locale}: the disclosure is labelled`)
+      assert.match(flat(tech.textContent), /Timed out connecting to Hermes backend/,
+        `${locale}: the disclosure keeps the exact diagnostic`)
     }
   } finally {
     T.restoreRest(raw)
@@ -481,7 +498,9 @@ test('a mid-fetch identity change keeps the tagged result and never shows it els
   let release = null
   const gate = new Promise(resolve => { release = resolve })
   let calls = 0
+  const sameStore = 'a'.repeat(64)
   T.setRest(async path => {
+    if (path === '/health') return { ...await base(path), store_id: sameStore }
     if (path !== '/analytics?days=30') return base(path)
     calls += 1
     const n = calls
@@ -530,7 +549,7 @@ test('a mid-fetch identity change keeps the tagged result and never shows it els
       'no banner while the current identity reads cleanly')
     const cachedA = queryClient.getQueryCache().findAll({
       predicate: query => query.queryKey?.[1] === 'overview-analytics'
-        && query.queryKey.includes(identityA),
+        && query.queryKey.includes(T.membershipDataIdentity(identityA)),
     })
     assert.equal(cachedA.length, 1, 'one cached read for the first identity')
     assert.equal(cachedA[0].state.data?.identity, identityA,

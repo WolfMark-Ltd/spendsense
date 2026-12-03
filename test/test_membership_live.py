@@ -10,6 +10,9 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
+from datetime import datetime, timezone
+from threading import Event
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -775,6 +778,199 @@ class StaleLiveHoldbackTests(LiveTestCase):
         served = {p["id"] for fam in payload["families"]
                   for p in fam["plans"]}
         self.assertIn("explicit-plan", served)
+
+
+class BackgroundRefreshTests(LiveTestCase):
+    def cached(self, version):
+        return book_of(feed_doc([plan("live-plan", family="live", amount=99.0)],
+                                catalogue_version=version))
+
+    def test_refresh_is_opt_in_and_respects_success_and_failure_windows(self):
+        self.assertFalse(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": False}, now=NOW))
+        self.assertTrue(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True}, now=NOW))
+
+        five_hours_ago = datetime.fromtimestamp(NOW - 5 * 3600, timezone.utc).isoformat()
+        self.write_cache(self.cached("2026-11-05.1"), fetched_at=five_hours_ago)
+        self.assertFalse(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True}, now=NOW))
+        self.assertTrue(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True},
+            now=NOW + live.FEED_CACHE_SECONDS))
+
+        target = live.cache_path(self.data)
+        target.write_text(json.dumps({"version": live.PLANS_FEED_VERSION,
+                                      "fetched_at": five_hours_ago,
+                                      "checked_at": datetime.fromtimestamp(
+                                          NOW - 30 * 60, timezone.utc).isoformat(),
+                                      "state": "stale", "error": "temporary failure",
+                                      "book": self.cached("2026-11-05.1")}),
+                          encoding="utf-8")
+        self.assertFalse(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True}, now=NOW))
+        self.assertTrue(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True},
+            now=NOW + live.FEED_RETRY_SECONDS))
+
+    def test_older_successful_feed_check_uses_checked_at_without_replacing_newer_cache(self):
+        fetched_at = datetime.fromtimestamp(NOW - 8 * 3600, timezone.utc).isoformat()
+        checked_at = datetime.fromtimestamp(NOW - 8 * 3600, timezone.utc).isoformat()
+        target = live.cache_path(self.data)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({"version": live.PLANS_FEED_VERSION,
+                                      "fetched_at": fetched_at,
+                                      "checked_at": checked_at,
+                                      "state": "ok", "error": "",
+                                      "book": self.cached("2026-11-06.2")}),
+                          encoding="utf-8")
+        older_feed = feed_doc([plan("older-live-plan", family="live", amount=99.0)],
+                              catalogue_version="2026-11-06.1")
+        with mock.patch.object(live, "urlopen", return_value=self.fake_response(older_feed)):
+            result = live.fetch_central(data_dir=self.data,
+                                        settings={"live_updates": True}, now=NOW,
+                                        force=True)
+        self.assertEqual(result["book"]["catalogue_version"], "2026-11-06.2")
+        self.assertEqual(result["fetched_at"], fetched_at)
+        self.assertFalse(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True}, now=NOW + 5 * 3600))
+        self.assertTrue(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True},
+            now=NOW + live.FEED_CACHE_SECONDS))
+
+    def test_usable_validation_warning_keeps_the_success_refresh_window(self):
+        plans = [plan(f"live-plan-{index}", family="live", amount=99.0)
+                 for index in range(live.FEED_MAX_ITEMS + 1)]
+        with mock.patch.object(live, "urlopen",
+                               return_value=self.fake_response(feed_doc(plans))):
+            result = live.fetch_central(data_dir=self.data,
+                                        settings={"live_updates": True}, now=NOW)
+        self.assertEqual(result["state"], "ok")
+        self.assertIn("truncated", result["error"])
+        self.assertFalse(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True}, now=NOW + 5 * 3600))
+        self.assertTrue(live.refresh_is_due(
+            data_dir=self.data, settings={"live_updates": True},
+            now=NOW + live.FEED_CACHE_SECONDS))
+
+    def test_queue_returns_while_the_bounded_fetch_runs_in_background(self):
+        self.enable()
+        started, release = Event(), Event()
+
+        def blocked_fetch(**_kwargs):
+            started.set()
+            release.wait(timeout=5)
+
+        try:
+            with mock.patch.object(live, "fetch_central", side_effect=blocked_fetch):
+                before = time.monotonic()
+                self.assertTrue(live.queue_due_refresh(data_dir=self.data))
+                elapsed = time.monotonic() - before
+                self.assertLess(elapsed, 1.0)
+                self.assertTrue(started.wait(timeout=2))
+                self.assertTrue(live.refresh_pending(self.data))
+        finally:
+            release.set()
+        deadline = time.monotonic() + 2
+        while live.refresh_pending(self.data) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(live.refresh_pending(self.data))
+
+    def test_failed_background_fetch_is_throttled_per_cache_without_a_check_timestamp(self):
+        self.enable()
+        other_data = self.data / "other-profile"
+        news_mod.save_settings(True, news_mod.settings_path(other_data))
+        clock = [1000.0]
+        calls = []
+
+        def failed_fetch(*_args, **_kwargs):
+            calls.append(True)
+            raise OSError("offline")
+
+        def wait_for_idle(data_dir):
+            deadline = time.monotonic() + 2
+            while live.refresh_pending(data_dir) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertFalse(live.refresh_pending(data_dir))
+
+        with mock.patch.object(live, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(live, "fetch_central", side_effect=failed_fetch):
+            self.assertTrue(live.queue_due_refresh(data_dir=self.data))
+            wait_for_idle(self.data)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(live.refresh_is_due(
+                data_dir=self.data, settings={"live_updates": True}, now=NOW))
+            self.assertFalse(live.queue_due_refresh(data_dir=self.data))
+            self.assertEqual(len(calls), 1)
+
+            self.assertTrue(live.queue_due_refresh(data_dir=other_data))
+            wait_for_idle(other_data)
+            self.assertEqual(len(calls), 2)
+
+            clock[0] += live.FEED_RETRY_SECONDS - 1
+            self.assertFalse(live.queue_due_refresh(data_dir=self.data))
+            clock[0] += 1
+            self.assertTrue(live.queue_due_refresh(data_dir=self.data))
+            wait_for_idle(self.data)
+            self.assertEqual(len(calls), 3)
+
+    def test_failed_background_cache_write_is_throttled(self):
+        self.enable()
+        clock = [2000.0]
+        opened = Event()
+        opener_calls = []
+
+        def open_feed(*_args, **_kwargs):
+            opener_calls.append(True)
+            opened.set()
+            return self.fake_response(feed_doc([plan("live-plan")]))
+
+        def wait_for_idle():
+            deadline = time.monotonic() + 2
+            while live.refresh_pending(self.data) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertFalse(live.refresh_pending(self.data))
+
+        with mock.patch.object(live, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(live, "urlopen", side_effect=open_feed), \
+                mock.patch.object(live, "_atomic_write_json", side_effect=OSError("disk full")):
+            self.assertTrue(live.queue_due_refresh(data_dir=self.data))
+            self.assertTrue(opened.wait(timeout=2))
+            wait_for_idle()
+            self.assertFalse(live.cache_path(self.data).exists())
+            self.assertTrue(live.refresh_is_due(
+                data_dir=self.data, settings={"live_updates": True}, now=NOW))
+            self.assertFalse(live.queue_due_refresh(data_dir=self.data))
+            self.assertEqual(len(opener_calls), 1)
+
+            clock[0] += live.FEED_RETRY_SECONDS
+            self.assertTrue(live.queue_due_refresh(data_dir=self.data))
+            wait_for_idle()
+            self.assertEqual(len(opener_calls), 2)
+
+    def test_caching_a_feed_never_rewrites_membership_selection_or_override(self):
+        membership_path = self.data / "memberships.json"
+        account = {
+            "id": "opencode-go:default", "family": "opencode-go", "label": "OpenCode Go",
+            "route_slugs": ["opencode-go"], "credential_present": True, "identity": None,
+            "identity_source": "provider_default_slot", "discovered_at": "2026-11-01T00:00:00Z",
+            "plan_id": "opencode-go.go", "plan_hint": "Go", "fee_overrides": [
+                {"id": "owner-price", "amount": 8.5, "currency": "GBP", "period": "month",
+                 "reason": "discount", "effective_from": "2026-01-01T00:00:00Z",
+                 "recorded_at": "2026-11-01T00:00:00Z"}],
+            "manual_exhaustions": [], "advanced": {"model_mapping": {}, "rate_override": {}},
+        }
+        store.save_account(account, membership_path)
+        before = membership_path.read_bytes()
+        with mock.patch.object(live, "urlopen",
+                               return_value=self.fake_response(feed_doc([plan("new-plan")]))):
+            result = live.fetch_central(data_dir=self.data,
+                                        settings={"live_updates": True}, now=NOW)
+        self.assertEqual(result["state"], "ok")
+        self.assertEqual(membership_path.read_bytes(), before)
+        stored = store.accounts_by_id(membership_path)["opencode-go:default"]
+        self.assertEqual(stored["plan_id"], "opencode-go.go")
+        self.assertEqual(stored["fee_overrides"][0]["amount"], 8.5)
 
 
 if __name__ == "__main__":

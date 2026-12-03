@@ -6,7 +6,10 @@ catalogue is copied into a temporary directory before anything writes to it.
 from __future__ import annotations
 
 import json
+import hashlib
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +18,11 @@ from wolfmark_ledger import catalogue_revisions as R
 from wolfmark_ledger import catalogue_sources as S
 from wolfmark_ledger import membership as M
 from wolfmark_ledger import membership_store as store
+
+try:  # unittest discover puts test/ on the path; package imports do not
+    from .approval_fixtures import seed_approved_ancestry
+except ImportError:  # pragma: no cover - exercised by discover
+    from approval_fixtures import seed_approved_ancestry
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "test" / "fixtures" / "catalogue"
@@ -140,7 +148,15 @@ class Diffing(CatalogueCase):
         self.assertNotIn("plan_removed:cline-pass.standard", keys)
 
 
-class StagingAndApproval(CatalogueCase):
+class ApprovedAncestryCase(CatalogueCase):
+    """A copied catalogue with explicit approval, for activation tests."""
+
+    def setUp(self):
+        super().setUp()
+        seed_approved_ancestry(self.catalogue_dir)
+
+
+class StagingAndApproval(ApprovedAncestryCase):
     def test_staging_writes_a_revision_and_leaves_the_active_catalogue_alone(self):
         before = (self.catalogue_dir / "plans.json").read_bytes()
         revision = self.stage("demo-change", note="october review")
@@ -181,7 +197,7 @@ class StagingAndApproval(CatalogueCase):
         self.assertIn("no decision recorded", str(ctx.exception))
 
 
-class Activation(CatalogueCase):
+class Activation(ApprovedAncestryCase):
     def _approve(self, fixture, decisions, note=""):
         revision = self.stage(fixture, note=note)
         return R.approve(self.catalogue_dir, revision["revision_id"], decisions, by="reviewer",
@@ -292,7 +308,7 @@ class Activation(CatalogueCase):
         self.assertEqual(fee["effective"]["amount"], 8.5)
 
 
-class ActivationRoundTripTests(CatalogueCase):
+class ActivationRoundTripTests(ApprovedAncestryCase):
     """Activation and rollback preserve the catalogue they were given."""
 
     def _activate_demo_change(self, catalogue=None):
@@ -456,6 +472,140 @@ class RouteEligibility(CatalogueCase):
         eligible, excluded = M.selectable_plans(self.active, "cline-pass", requires_api=True)
         self.assertEqual(eligible, [])
         self.assertEqual(excluded[0]["eligibility"]["reasons"][0][:7], "retired")
+
+
+class ProvenanceReconciliation(CatalogueCase):
+    CHANGE_KEY = "seat_pricing_structured:openai-codex.chatgpt-business"
+
+    def _reconciliation_change(self):
+        plan = next(p for p in self.active["plans"]
+                    if p["id"] == "openai-codex.chatgpt-business")
+        return {
+            "key": self.CHANGE_KEY,
+            "plan_id": plan["id"],
+            "family": "openai-codex",
+            "action": "seat_pricing_structured",
+            "materiality": "review",
+            "before": {"price": plan["price"], "seat_pricing": None},
+            "after": plan["seat_pricing"],
+            "evidence": {"source_id": "openai-business-help",
+                         "url": "https://help.openai.com/en/articles/8542115-chatgpt-business-general-faq",
+                         "retrieved_at": "2026-11-04T05:29:18Z"},
+            "summary": "Catalogue structure records annual seat pricing; the monthly price is unchanged.",
+        }
+
+    def reconcile(self, changes=None):
+        history = self.catalogue_dir / "history"
+        history.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / "catalogue" / "history" / "plans-2026-11-04.3.json",
+                    history / "plans-2026-11-04.3.json")
+        active_path = self.catalogue_dir / "plans.json"
+        digest = hashlib.sha256(active_path.read_bytes()).hexdigest()
+        return R.reconcile(
+            self.catalogue_dir, "rev-test-provenance",
+            base_version="2026-11-04.3",
+            source_ref="https://github.com/WolfMark-Ltd/spendsense/pull/30",
+            source_commit="47b76ef7f2e7ef52f6019477f60426bf8b54d2df",
+            merged_by="WolfMarkTools", merged_at="2026-11-06T12:17:06Z",
+            expected_catalogue_sha256=digest,
+            changes=changes if changes is not None else [self._reconciliation_change()],
+            note="Merge provenance only; no GitHub reviewDecision or owner approval is asserted.")
+
+    def test_reconciliation_preserves_data_without_fabricating_approval(self):
+        active_before = (self.catalogue_dir / "plans.json").read_bytes()
+        result = self.reconcile()
+        revision = R.load_revision(self.catalogue_dir, result["revision_id"])
+        self.assertEqual(revision["status"], "reconciled")
+        self.assertEqual(revision["approvals"], [])
+        self.assertEqual(revision["decisions"], {})
+        self.assertEqual(revision["reconciliation"]["review_decision"], None)
+        self.assertEqual(revision["diff"]["changes"][0]["materiality"], "review")
+        self.assertIn("monthly price is unchanged", revision["diff"]["changes"][0]["summary"])
+        self.assertEqual((self.catalogue_dir / "plans.json").read_bytes(), active_before)
+        self.assertTrue((self.catalogue_dir / "history" / "plans-2026-11-06.1.json").exists())
+        with self.assertRaises(ValueError):
+            R.publishable_revision(self.catalogue_dir)
+
+    def test_named_owner_review_is_required_before_publication(self):
+        self.reconcile()
+        approved = R.approve(self.catalogue_dir, "rev-test-provenance",
+                             {self.CHANGE_KEY: "accept"}, by="fixture-owner",
+                             note="explicit fixture review")
+        self.assertEqual(approved["status"], "reconciled")
+        self.assertTrue(approved["validation"]["ok"], approved["validation"]["problems"])
+        self.assertEqual(approved["approvals"][-1]["kind"], "owner_review")
+        self.assertTrue(approved["approvals"][-1]["complete"])
+        self.assertEqual(R.publishable_revision(self.catalogue_dir)["revision_id"],
+                         "rev-test-provenance")
+
+    def test_reconciliation_cannot_be_approved_after_active_catalogue_changes(self):
+        self.reconcile()
+        active_path = self.catalogue_dir / "plans.json"
+        active = json.loads(active_path.read_text(encoding="utf-8"))
+        active["generated_at"] = "2026-12-01T00:00:00Z"
+        active_path.write_text(json.dumps(active, sort_keys=True), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "checksum changed"):
+            R.approve(self.catalogue_dir, "rev-test-provenance",
+                      {self.CHANGE_KEY: "accept"}, by="fixture-owner")
+
+    def test_rejected_reconciled_change_is_not_publishable(self):
+        self.reconcile()
+        revision = R.approve(self.catalogue_dir, "rev-test-provenance",
+                             {self.CHANGE_KEY: "reject"}, by="fixture-owner")
+        self.assertFalse(revision["validation"]["ok"])
+        with self.assertRaises(ValueError):
+            R.publishable_revision(self.catalogue_dir)
+
+    def test_reconciliation_rejects_unreviewable_change_fields_and_non_string_keys(self):
+        for missing in ("family", "action", "summary"):
+            change = self._reconciliation_change()
+            del change[missing]
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "required for review"):
+                self.reconcile([change])
+        change = self._reconciliation_change()
+        change["key"] = 123
+        with self.assertRaisesRegex(ValueError, "non-empty strings"):
+            self.reconcile([change])
+        with self.assertRaisesRegex(ValueError, "change entries must be mappings"):
+            self.reconcile([1])
+
+    def test_complete_flag_without_named_reviewer_is_not_publishable(self):
+        self.reconcile()
+        path = self.catalogue_dir / "revisions" / "rev-test-provenance.json"
+        revision = json.loads(path.read_text(encoding="utf-8"))
+        revision["decisions"] = {self.CHANGE_KEY: "accept"}
+        revision["approvals"] = [{"complete": True, "kind": "owner_review"}]
+        path.write_text(json.dumps(revision, sort_keys=True), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            R.publishable_revision(self.catalogue_dir)
+
+    def test_reconciliation_validation_reports_publication_checks_not_activation(self):
+        self.reconcile()
+        R.approve(self.catalogue_dir, "rev-test-provenance",
+                  {self.CHANGE_KEY: "accept"}, by="fixture-owner")
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "catalogue-maintain.py"),
+             "--catalogue-dir", str(self.catalogue_dir), "validate", "rev-test-provenance"],
+            capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("PASS — reconciliation publication checks passed", result.stdout)
+        self.assertNotIn("revision can be activated", result.stdout)
+
+    def test_reconciliation_validation_rejects_active_file_digest_drift(self):
+        self.reconcile()
+        R.approve(self.catalogue_dir, "rev-test-provenance",
+                  {self.CHANGE_KEY: "accept"}, by="fixture-owner")
+        active_path = self.catalogue_dir / "plans.json"
+        active = json.loads(active_path.read_text(encoding="utf-8"))
+        active["generated_at"] = "2026-12-02T00:00:00Z"
+        active_path.write_text(json.dumps(active, sort_keys=True), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "catalogue-maintain.py"),
+             "--catalogue-dir", str(self.catalogue_dir), "validate", "rev-test-provenance"],
+            capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 1, msg=result.stderr)
+        self.assertIn("FAIL", result.stdout)
+        self.assertIn("active catalogue", result.stdout)
 
 
 if __name__ == "__main__":

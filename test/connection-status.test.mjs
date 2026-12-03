@@ -180,8 +180,8 @@ test('the pill renders in the shared header row on the far side from the logo', 
     assert.equal(group.getAttribute('role'), null, 'the wrapping group is presentational')
     assert.equal(group.nextElementSibling, block, 'the indicator follows the tab group')
     assert.ok(group.contains(brand), 'the logo belongs to the wrapping tab group')
-    assert.equal(group.querySelectorAll('[role="tab"]').length, 8,
-      'all eight destinations wrap inside the tab group')
+    assert.equal(group.querySelectorAll('[role="tab"]').length, 9,
+      'all nine destinations wrap inside the tab group')
     assert.equal(block.contains(group), false, 'the indicator is never inside the wrapping group')
     assert.equal(chip.getAttribute('data-connection'), 'live',
       'a connected, settled gateway reads Live')

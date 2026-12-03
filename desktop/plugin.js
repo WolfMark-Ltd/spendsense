@@ -34,11 +34,11 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spend-sense'
-const PLUGIN_VERSION = '0.6.54'
+const PLUGIN_VERSION = '0.6.67'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
-const DESKTOP_CONTRACT = 4
+const DESKTOP_CONTRACT = 5
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
-const REQUIRED_BACKEND_CONTRACT = 4
+const REQUIRED_BACKEND_CONTRACT = 5
 const LEDGER_KEY = 'ledger.v2'
 /** Pre-1.0 ledger. Migrated on first load and left untouched as a backup. */
 const LEGACY_LEDGER_KEY = 'ledger.v1'
@@ -1881,9 +1881,11 @@ function backendPairState(identity, health) {
 
 /** Shared by the shell banner and Settings: one key, one request, one freshness rule. */
 function backendHealthQuery(identity) {
+  const queryKey = [ID, 'health', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'health', identity],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       const result = await rest('/health')
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
@@ -1892,6 +1894,14 @@ function backendHealthQuery(identity) {
       // so Settings still shows its failure text instead of an empty verdict.
       if (!backendHealthPayload(result)) {
         throw new Error(result?.error || 'Health check failed.')
+      }
+      // A new store behind the same connection is not the read we were showing.
+      // A missing store id does not confirm the previous one and does not drop it.
+      const dataIdentity = membershipDataIdentity(identity)
+      const verdict = noteVerifiedStore(dataIdentity, result.store_id)
+      if (verdict === 'changed') {
+        dropReadsForStoreChange(dataIdentity)
+        settleRetainedStore(dataIdentity)
       }
       return result
     },
@@ -2203,7 +2213,7 @@ function liveProvider(payload, activeModel) {
 
 function catalogQuery(sessionId, model, allowRefresh = $automaticModelOptions.get()) {
   const identity = typeof membershipIdentityNow === 'function' ? membershipIdentityNow() : 'default'
-  const queryKey = [ID, 'model-options', identity, sessionId || 'global', sessionId ? String(model || '') : '']
+  const queryKey = [ID, 'model-options', membershipDataIdentity(identity), sessionId || 'global', sessionId ? String(model || '') : '']
   return {
     queryFn: () => {
       if (allowRefresh) return host.request('model.options', sessionId ? { session_id: sessionId } : {})
@@ -2238,12 +2248,14 @@ function sessionSummaryQuery(identity, sessionId, storedId = null) {
   const runtimeSid = String(sessionId || '')
   const storedSid = String(storedId || '')
   const legs = storedSid && storedSid !== runtimeSid ? [storedSid, runtimeSid] : [runtimeSid]
+  const queryKey = [ID, 'session-summary', membershipDataIdentity(identity), runtimeSid, storedSid, 'all']
   return {
-    queryKey: [ID, 'session-summary', identity, runtimeSid, storedSid, 'all'],
+    queryKey,
     retry: false,
     staleTime: 2500,
     refetchInterval: 5000,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!runtimeSid || typeof rest !== 'function') throw new Error('Session summary unavailable.')
       let first = null
       let matched = null
@@ -2539,29 +2551,26 @@ function enqueueUsage(sessionId, usage) {
 }
 
 async function writeClipboard(text) {
+  if (!text) return false
   try {
-    if (osApi && typeof osApi.writeClipboard === 'function' && (await osApi.writeClipboard(text))) return true
+    if (await osApi?.writeClipboard?.(text)) return true
   } catch {
-    /* fall through */
+    // The host clipboard can be unavailable in a browser.
   }
+
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text)
+    // Hermes 0.22.x exposes ctx.os but does not export this helper.
+    const { writeClipboardText } = await import('@hermes/plugin-sdk')
+    if (typeof writeClipboardText === 'function') {
+      await writeClipboardText(text)
       return true
     }
+    if (typeof navigator.clipboard?.writeText !== 'function') return false
+    await navigator.clipboard.writeText(text)
+    return true
   } catch {
-    /* fall through to the desktop bridge */
+    return false
   }
-  try {
-    const bridge = typeof window !== 'undefined' && window.hermesDesktop
-    if (bridge && typeof bridge.writeClipboard === 'function') {
-      await bridge.writeClipboard(text)
-      return true
-    }
-  } catch {
-    /* no clipboard */
-  }
-  return false
 }
 
 async function exportLedger(kind, t) {
@@ -3046,10 +3055,11 @@ function Chip() {
   const todayFilters = analyticsStates[todayScope]?.filters || analyticsInitialState().filters
   const todayFiltered = Object.values(todayFilters).some(Boolean)
   const todayRead = useQuery(analyticsQuery(1, todayFilters, todayScope))
-  const today = todayRead.error ? null : todayRead.data
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
+  const today = todayRead.error || !analyticsReadVisible(todayRead.data, identity) ? null : todayRead.data
   const budgetRead = useQuery(budgetQuery(identity))
-  const budgetData = budgetRead.data?.identity === identity && membershipIdentityCurrent(identity) ? budgetRead.data : null
+  const budgetData = membershipDataVisible(budgetRead.data?.identity, identity) ? budgetRead.data : null
   const latestGuard = sessionBudgetStatus(live, budgetData?.budgets)
   const guard = latestGuard && budgetRead.error ? { ...latestGuard, level: 'unavailable' } : latestGuard
   const monthlyIndicator = jsx(BudgetStatusIndicator, { data: budgetData, error: budgetRead.error, t })
@@ -3304,7 +3314,7 @@ function infoTipPlacement(anchor, pop, scope, { dir = 'down', wide = false } = {
  * a container or viewport edge never overflow or grow scrollbars; the
  * author's dir/wide props stay the preference.
  */
-function InfoTip({ dir = 'down', id, label, text, wide = false }) {
+function InfoTip({ dir = 'down', id, label, text, wide = false, floating = false, preserveWhitespace = false }) {
   const open = useValue($infoOpen)
   const isOpen = open === id
   const show = () => $infoOpen.set(id)
@@ -3319,37 +3329,59 @@ function InfoTip({ dir = 'down', id, label, text, wide = false }) {
   }, [id])
   useEffect(() => {
     if (!isOpen) { setPlaced(null); return }
-    const btn = btnRef.current
-    const pop = popRef.current
-    if (!btn || !pop || typeof btn.getBoundingClientRect !== 'function') return
-    const host = btn.closest('.wm-analytics,.wm-pane')
-    // Client box, not border box: classic (non-overlay) scrollbars occupy
-    // layout inside the border box, and scrollable overflow is measured
-    // against the client box — a popover parked in the gutter still grows
-    // scrollWidth/scrollHeight there. Neither scope surface has a border,
-    // and layout is ltr-only, so the client box starts at the border origin.
-    let scope
-    if (host) {
-      const box = host.getBoundingClientRect()
-      scope = { left: box.left, top: box.top, right: box.left + host.clientWidth,
-        bottom: box.top + host.clientHeight, width: host.clientWidth, height: host.clientHeight }
-    } else {
-      const width = document.documentElement.clientWidth || window.innerWidth
-      const height = document.documentElement.clientHeight || window.innerHeight
-      scope = { left: 0, top: 0, right: width, bottom: height, width, height }
+    const place = () => {
+      const btn = btnRef.current
+      const pop = popRef.current
+      if (!btn || !pop || typeof btn.getBoundingClientRect !== 'function') return
+      const btnBox = btn.getBoundingClientRect()
+      const popBox = pop.getBoundingClientRect()
+      const host = btn.closest('.wm-analytics,.wm-pane')
+      let scope
+      if (floating) {
+        const width = document.documentElement.clientWidth || window.innerWidth
+        const height = document.documentElement.clientHeight || window.innerHeight
+        const box = host?.getBoundingClientRect()
+        const left = Math.max(0, box?.left ?? 0), top = Math.max(0, box?.top ?? 0)
+        const right = Math.min(width, box ? box.left + host.clientWidth : width)
+        const bottom = Math.min(height, box ? box.top + host.clientHeight : height)
+        scope = right > left && bottom > top
+          ? { left, top, right, bottom, width: right - left, height: bottom - top }
+          : { left: 0, top: 0, right: width, bottom: height, width, height }
+      } else if (host) {
+        const box = host.getBoundingClientRect()
+        scope = { left: box.left, top: box.top, right: box.left + host.clientWidth,
+          bottom: box.top + host.clientHeight, width: host.clientWidth, height: host.clientHeight }
+      } else {
+        const width = document.documentElement.clientWidth || window.innerWidth
+        const height = document.documentElement.clientHeight || window.innerHeight
+        scope = { left: 0, top: 0, right: width, bottom: height, width, height }
+      }
+      const parent = pop.offsetParent
+      const anchor = floating ? btnBox : parent && parent !== document.body && parent !== document.documentElement
+        && typeof parent.getBoundingClientRect === 'function' ? parent.getBoundingClientRect() : btnBox
+      const next = infoTipPlacement(anchor, popBox, scope, { dir, wide })
+      if (floating) {
+        next.fixedLeft = anchor.left + (next.left ?? (next.x === 'right' ? anchor.width - popBox.width : 0))
+        next.fixedTop = anchor.top + (next.top ?? (next.y === 'up' ? -6 - popBox.height : anchor.height + 6))
+      }
+      setPlaced(next)
     }
-    const parent = pop.offsetParent
-    const anchor = parent && parent !== document.body && parent !== document.documentElement
-      && typeof parent.getBoundingClientRect === 'function'
-      ? parent.getBoundingClientRect() : btn.getBoundingClientRect()
-    setPlaced(infoTipPlacement(anchor, pop.getBoundingClientRect(), scope, { dir, wide }))
-  }, [isOpen, id, dir, wide, text])
+    place()
+    if (floating) {
+      window.addEventListener('scroll', place, true)
+      window.addEventListener('resize', place)
+      return () => { window.removeEventListener('scroll', place, true); window.removeEventListener('resize', place) }
+    }
+  }, [isOpen, id, dir, wide, text, floating])
   const alignRight = placed ? placed.x === 'right' : wide
   const openUp = placed ? placed.y === 'up' : dir === 'up'
   // Clamp fallback: only when neither pure alignment fits (mid-container
   // triggers in narrow scopes). Inline offsets beat the classes; the
   // opposing edge resets so left/right and top/bottom never fight.
-  const popStyle = placed && (placed.left != null || placed.top != null) ? {
+  const popStyle = floating ? {
+    position: 'fixed', left: placed?.fixedLeft ?? 0, top: placed?.fixedTop ?? 0,
+    right: 'auto', bottom: 'auto', visibility: placed ? 'visible' : 'hidden',
+  } : placed && (placed.left != null || placed.top != null) ? {
     ...(placed.left != null ? { left: `${placed.left}px`, right: 'auto' } : null),
     ...(placed.top != null ? { top: `${placed.top}px`, bottom: 'auto' } : null),
   } : undefined
@@ -3380,7 +3412,8 @@ function InfoTip({ dir = 'down', id, label, text, wide = false }) {
         children: jsx('span', { className: 'wm-info-glyph', 'aria-hidden': true, children: 'i' })
       }),
       isOpen
-        ? jsx('span', { id: `wm-info-${id}`, role: 'tooltip', ref: popRef, style: popStyle,
+        ? jsx('span', { id: `wm-info-${id}`, role: 'tooltip', ref: popRef,
+            style: preserveWhitespace ? { ...popStyle, whiteSpace: 'pre-wrap' } : popStyle,
             className: cn('wm-info-pop', openUp && 'wm-info-up',
               wide && 'wm-info-pop-wide',
               !wide && alignRight && 'wm-info-flip-x',
@@ -4221,8 +4254,9 @@ const $analytics = atom({})
 const $analyticsFocus = atom(null)
 /** Scope uses synchronous active-route state only; profileRoutes is async inventory I/O. */
 function analyticsScope(profile, gateway, connectionId = host.state.connectionId?.get()) {
-  const epoch = typeof gatewayActivationEpoch === 'function' ? gatewayActivationEpoch() : 0
-  return JSON.stringify([profile || '',gateway || '',connectionId || '',epoch])
+  // Profile, socket and connection isolate Usage. The activation generation
+  // does not: a redial of the same backend keeps filters and cached reports.
+  return JSON.stringify([profile || '', gateway || '', connectionId || ''])
 }
 function analyticsDispatch(scope, action) {
   const all = $analytics.get()
@@ -4242,15 +4276,20 @@ function openUsagePricingCoverage() {
 function analyticsQuery(days, filters, scope) {
   const parameters = new URLSearchParams({days:String(days)})
   for (const key of ['model','provider','surface','task','parent','scope']) if (filters[key]) parameters.set(key,filters[key])
-  return {queryKey:[ID,'analytics',scope,days,...['model','provider','surface','task','parent','scope'].map(k=>filters[k] || '')],
+  const generation = typeof gatewayActivationEpoch === 'function' ? gatewayActivationEpoch() : 0
+  const queryKey = [ID,'analytics',scope,days,...['model','provider','surface','task','parent','scope'].map(k=>filters[k] || '')]
+  return {queryKey,
     queryFn:async()=>{
+      const identity = membershipIdentityNow()
+      noteReadCapture(queryKey, identity)
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge (ctx.rest).')
       const currentScope = () => analyticsScope(host.state.profile?.get(), host.state.gateway?.get(), host.state.connectionId?.get())
-      if (currentScope() !== scope) throw new Error('Analytics connection changed.')
+      const accept = () => currentScope() === scope && (typeof gatewayActivationEpoch !== 'function' || gatewayActivationEpoch() === generation)
+      if (!accept()) throw new Error('Analytics connection changed.')
       const result = await rest(`/analytics?${parameters}`)
-      if (currentScope() !== scope) throw new Error('Analytics connection changed.')
+      if (!accept()) throw new Error('Analytics connection changed.')
       if (!result || result.ok === false) throw new Error(result?.error || 'Analytics response is unavailable.')
-      return result
+      return { ...result, identity }
     },retry:false,staleTime:30_000,refetchInterval:60_000}
 }
 
@@ -4921,14 +4960,19 @@ function AnalyticsFilters({data,state,dispatch}) {
 function AnalyticsBaseline({days,scope}) {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
-  const {data,error,isLoading}=useQuery({...backendQuery(days,'hybrid',identity),queryKey:[ID,'historical-baseline',identity,scope,days],refetchInterval:false})
-  if(error)return jsx('p',{className:'wm-warn',children:t('usageBaselineUnavailable', String(error.message || error))})
-  if(isLoading&&!data)return jsx('p',{className:'wm-subtle',children:t('usageBaselineLoading')})
-  const baseline=data?.baseline
+  useValue($retainedStore)
+  const {data,error}=useQuery(historicalBaselineQuery(days, scope, identity))
+  const visible = !data ? null
+    : (data.identity == null || data.identity === '')
+      ? (retainedFromEarlierActivation(identity) ? null : data)
+      : (membershipDataVisible(data.identity, identity) ? data : null)
+  if(error && !visible)return jsx('p',{className:'wm-warn',children:t('usageBaselineUnavailable', String(error.message || error))})
+  if(!visible)return jsx('p',{className:'wm-subtle',children:t('usageBaselineLoading')})
+  const baseline=visible?.baseline
   return jsxs('div',{className:'wm-subtle',style:{paddingTop:12},children:[
     jsx('p',{children:t('usageBaselineEstimateNote')}),
     jsx('p',{children:baseline?.totals?t('usageBaselineTotals', fmtTokens(baseline.totals.tokens), analyticMoney(baseline.totals.list_usd), analyticMoney(baseline.totals.billed_usd)):t('usageBaselineEmpty')}),
-    baseline?.note?jsx('p',{children:baseline.note}):null,jsx('p',{children:reconciliationText(t,data?.reconciliation)})]})
+    baseline?.note?jsx('p',{children:baseline.note}):null,jsx('p',{children:reconciliationText(t,visible?.reconciliation)})]})
 }
 function AnalyticsDashboard({data,state,dispatch,query={},scope='',profile='',productPage=false}) {
   const t = usePluginI18n(ID)
@@ -4984,15 +5028,18 @@ function AnalyticsPage({productPage=false}={}) {
   const state=states[scope] || analyticsInitialState()
   // Dispatch reads the latest atom, so rapid actions never borrow a stale render's filters.
   const dispatch=action=>analyticsDispatch(scope,action)
+  const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const query=useQuery(analyticsQuery(state.days,state.filters,scope))
+  const shown = analyticsReadVisible(query.data, identity) ? query.data : undefined
   const focusRequest=useValue($analyticsFocus)
   useEffect(()=>{
     if(!productPage||!focusRequest)return
     if(focusRequest.scope!==scope){$analyticsFocus.set(null);return}
-    if(focusRequest.target!=='pricing-coverage'||query.isFetching||query.isLoading&&!query.data&&!query.error)return
-    const targetId=query.error?'wm-usage-load-error'
-      :query.data?.totals&&num(query.data.totals.calls)?'wm-usage-pricing-coverage'
-        :query.data?.totals?'wm-usage-pricing-summary':'wm-usage-no-data'
+    if(focusRequest.target!=='pricing-coverage'||query.isFetching||!shown&&!query.error)return
+    const targetId=query.error && shown === query.data ?'wm-usage-load-error'
+      :shown?.totals&&num(shown.totals.calls)?'wm-usage-pricing-coverage'
+        :shown?.totals?'wm-usage-pricing-summary':'wm-usage-no-data'
     const target=document.getElementById(targetId)
     if(!target)return
     const disclosure=target.closest('details.wm-nerd-mode')
@@ -5004,8 +5051,9 @@ function AnalyticsPage({productPage=false}={}) {
     const reduce=typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches
     target.scrollIntoView?.({behavior:reduce?'auto':'smooth',block:'start'})
     $analyticsFocus.set(null)
-  },[productPage,focusRequest,scope,query.isFetching,query.isLoading,query.data,query.error])
-  return jsx(AnalyticsDashboard,{data:query.data,state,dispatch,query,scope,profile,productPage})
+  },[productPage,focusRequest,scope,query.isFetching,query.error,shown])
+  const shownQuery = shown === query.data ? query : { ...query, data: undefined, isLoading: true, isFetching: true, error: null }
+  return jsx(AnalyticsDashboard,{data:shown,state,dispatch,query:shownQuery,scope,profile,productPage})
 }
 
 
@@ -5163,6 +5211,7 @@ function ledgerTabForHash(hash) {
   if (/billing/.test(value)) return 'costs'
   if (/usage/.test(value)) return 'usage'
   if (/costs/.test(value)) return 'costs'
+  if (/projects/.test(value)) return 'projects'
   if (/reports/.test(value)) return 'reports'
   if (/news/.test(value)) return 'news'
   return 'overview'
@@ -5172,9 +5221,11 @@ const $billingNotice = atom(null)
 const $billingProfiles = atom({ profiles: [], loading: true, error: '' })
 
 function billingQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'billing-profiles', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'billing-profiles', identity],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       const result = await rest('/billing/profiles')
@@ -5209,9 +5260,11 @@ function billingErrorMessage(error, t = needsAttentionEn) {
 }
 
 function billingSummaryQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'billing-summary', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'billing-summary', identity],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       const result = await rest('/billing/summary')
@@ -5248,7 +5301,7 @@ function shouldWaitForAnalytics(state) {
  * parallel behaviour, never a wedge).
  */
 async function awaitOverviewAnalyticsSettled(identity, { signal, timeoutMs = 75_000 } = {}) {
-  const key = [ID, 'overview-analytics', identity]
+  const key = [ID, 'overview-analytics', membershipDataIdentity(identity)]
   const snapshot = () => {
     try {
       return queryClient.getQueryState(key) ?? null
@@ -5289,9 +5342,11 @@ async function awaitOverviewAnalyticsSettled(identity, { signal, timeoutMs = 75_
 }
 
 function economicsQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'economics-summary', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'economics-summary', identity],
+    queryKey,
     queryFn: async ({ signal } = {}) => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       await awaitOverviewAnalyticsSettled(identity, { signal })
@@ -5306,9 +5361,11 @@ function economicsQuery(identity = membershipIdentityNow()) {
 }
 
 function fxQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'fx-rates', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'fx-rates', identity],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       const result = await rest('/membership/fx')
@@ -5334,7 +5391,8 @@ async function fxWrite(rates, rev, transport = rest) {
  */
 async function invalidateEconomicsFor(identity) {
   try {
-    await queryClient.invalidateQueries({ queryKey: [ID, 'economics-summary', identity] })
+    await queryClient.invalidateQueries({ queryKey: [ID, 'economics-summary', membershipDataIdentity(identity)] })
+    await queryClient.invalidateQueries({ queryKey: [ID, 'projects', membershipDataIdentity(identity)] })
   } catch {
     /* the cached comparison simply stays until its stale time elapses */
   }
@@ -5342,7 +5400,7 @@ async function invalidateEconomicsFor(identity) {
 
 async function invalidateWeatherFor(identity) {
   try {
-    await queryClient.invalidateQueries({ queryKey: [ID, 'allowance-weather', identity] })
+    await queryClient.invalidateQueries({ queryKey: [ID, 'allowance-weather', membershipDataIdentity(identity)] })
   } catch {
     /* the cached verdicts simply stay until their stale time elapses */
   }
@@ -5875,13 +5933,14 @@ function econVerdict(headline, windowLines, t) {
 }
 
 const LEDGER_TABS = [['overview', 'Overview'], ['usage', 'Usage'], ['costs', 'Costs'],
-  ['memberships', 'Memberships'], ['reports', 'Reports'], ['news', 'Model News'],
+  ['projects', 'Projects'], ['memberships', 'Memberships'], ['reports', 'Reports'], ['news', 'Model News'],
   ['settings', 'Settings'], ['about', 'About & Support']]
 /** Tab ids to their I18N label keys. LEDGER_TABS keeps the canonical English labels. */
 const TAB_LABEL_KEYS = {
   overview: 'tabOverview',
   usage: 'tabUsage',
   costs: 'tabCosts',
+  projects: 'tabProjects',
   memberships: 'tabMemberships',
   reports: 'tabReports',
   news: 'tabNews',
@@ -6013,9 +6072,11 @@ const $budgetBusy = atom(null)
 let budgetActivityDirty = false
 const BUDGET_RANK = { disabled: -2, unavailable: -1, normal: 0, info: 1, warning: 2, exceeded: 3 }
 function budgetQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'budget-status', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'budget-status', identity],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('Budget service unavailable.')
       const result = await rest('/budgets/status')
@@ -6109,7 +6170,7 @@ async function budgetWrite(path, method, body, rev, identity, transport = rest) 
   if (!membershipIdentityCurrent(identity) || typeof transport !== 'function') throw new Error('Connection changed.')
   const result = await transport(`${path}?if_rev=${encodeURIComponent(rev)}`, { method, ...(body ? { body } : {}) })
   if (!result?.ok) throw new Error(result?.detail || result?.error || 'Budget save failed.')
-  await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', identity] })
+  await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', membershipDataIdentity(identity)] })
   return result
 }
 function budgetError(error, t) {
@@ -6136,12 +6197,13 @@ function budgetPayload(draft) {
 function BudgetPanel({ manage = false, forecasts = false }) {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const live = useLive()
   const query = useQuery(budgetQuery(identity))
   const rawDraft = useValue($budgetDraft)
   const busy = useValue($budgetBusy)
   const notice = useValue($budgetNotice)
-  const current = query.data?.identity === identity && membershipIdentityCurrent(identity) ? query.data : null
+  const current = membershipDataVisible(query.data?.identity, identity) ? query.data : null
   const draft = rawDraft?.origin === identity ? rawDraft : null
   const locked = busy?.origin === identity
   const set = (key, value) => $budgetDraft.set({ ...draft, [key]: value })
@@ -6258,11 +6320,12 @@ const BUDGET_CSS = '.wm-budget-heading{display:flex;align-items:center;gap:8px;f
 function AdvancedBillingRules() {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const profilesQuery = useQuery(billingQuery(identity))
   const rawDraft = useValue($billingDraft)
   const notice = useValue($billingNotice)
   const draft = rawDraft?.origin === identity ? rawDraft : null
-  const loaded = profilesQuery.data?.identity === identity && membershipIdentityCurrent(identity)
+  const loaded = membershipDataVisible(profilesQuery.data?.identity, identity)
     ? profilesQuery.data.profiles || [] : []
   const advanced = loaded.filter(profile => !['subscription_included', 'subscription_credits', 'free'].includes(profile.kind))
   const legacy = loaded.length - advanced.length
@@ -6434,8 +6497,9 @@ const PRODUCT_CSS = [
   '.wm-product .wm-usage-grid .wm-kpi{min-height:0}',
   '.wm-product .wm-overview-grid .wm-kpi[data-kpi="recorded-usage"]{--wm-kpi-accent:var(--ui-success)}.wm-product .wm-overview-grid .wm-kpi[data-kpi="actual-charges"]{--wm-kpi-accent:var(--ui-warning)}.wm-product .wm-overview-grid .wm-kpi[data-kpi="api-equivalent-estimate"]{--wm-kpi-accent:var(--ui-accent)}.wm-product .wm-overview-grid .wm-kpi[data-kpi="saved-fees"]{--wm-kpi-accent:var(--ui-accent)}',
   '.wm-product .wm-usage-grid .wm-kpi[data-kpi="usage-api"]{--wm-kpi-accent:var(--ui-accent)}.wm-product .wm-usage-grid .wm-kpi[data-kpi="usage-benefit"]{--wm-kpi-accent:var(--ui-success)}.wm-product .wm-usage-grid .wm-kpi[data-kpi="usage-tokens"]{--wm-kpi-accent:var(--ui-accent)}.wm-product .wm-usage-grid .wm-kpi[data-kpi="usage-calls"]{--wm-kpi-accent:var(--ui-accent)}',
-  '.wm-product .wm-overview-grid .wm-kpi-foot{margin-top:auto;gap:4px}',
-  '.wm-product .wm-overview-grid .wm-kpi-foot .wm-certainty{padding-left:6px;padding-right:6px}',
+  '.wm-product .wm-overview-tech{font-size:11.5px;color:var(--ui-text-tertiary)}',
+  '.wm-product .wm-overview-tech summary{cursor:pointer}',
+  '.wm-product .wm-overview-tech p{overflow-wrap:anywhere}',
   '.wm-product .wm-overview-icon{display:block;width:15px;height:15px;flex:0 0 auto;color:var(--ui-accent)}',
   '.wm-product .wm-overview-icon[data-tone="recorded"],.wm-product .wm-overview-icon[data-tone="fees"]{color:var(--ui-success)}.wm-product .wm-overview-icon[data-tone="charges"]{color:var(--ui-warning)}',
   '.wm-product .wm-scope-note{display:flex;align-items:center;gap:4px;margin:-7px 0 0;color:var(--ui-text-tertiary);font-size:11.5px;line-height:1.4}',
@@ -6446,7 +6510,6 @@ const PRODUCT_CSS = [
   '.wm-product .wm-kpi-figure{font-size:var(--wm-font-kpi,20px);line-height:1.25;font-weight:620;letter-spacing:-.3px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}',
   '.wm-product .wm-overview-grid .wm-kpi-figure,.wm-product .wm-usage-grid .wm-kpi-figure{font-size:clamp(22px,3.4cqi,29px);line-height:1.16;font-weight:640;letter-spacing:-.35px;color:var(--ui-text-primary)}',
   '.wm-product .wm-kpi-prov{font-size:11.5px;line-height:1.45;color:var(--ui-text-tertiary)}',
-  '.wm-product .wm-kpi-foot{margin-top:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
   '.wm-product .wm-attn-strip{display:none}',
   '.wm-product .wm-attention-rows{list-style:none;margin:10px 0 0;padding:0;display:grid}',
   '.wm-product .wm-attention-rows li{display:flex;align-items:center;gap:10px;padding:10px 4px;border-top:1px solid var(--ui-stroke-secondary);min-width:0}',
@@ -6560,6 +6623,7 @@ const PRODUCT_CSS = [
   '.wm-product .wm-product-stat small{display:block;margin-top:6px;color:var(--ui-text-tertiary);font-size:11px;line-height:1.4}',
   '.wm-product .wm-product-section p{max-width:78ch}',
   '.wm-product :focus-visible{outline:2px solid var(--wm-action);outline-offset:2px}',
+  '.wm-product .wm-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
   '@container(max-width:760px){.wm-product .wm-product-tabs{flex-wrap:wrap;padding:6px 10px;gap:2px}.wm-product .wm-product-tabs-main{flex:1 1 100%}.wm-product .wm-conn-status-block{margin-left:auto;min-width:0;padding-top:2px}.wm-product .wm-product-tab{padding:0 7px;font-size:12px;min-height:32px}.wm-product .wm-product-brand{flex:0 0 100%;min-height:37px;align-self:auto;margin:0;padding:0 0 6px;border-right:0;border-bottom:1px solid var(--wm-border)}}',
   '@media(prefers-reduced-motion:reduce){.wm-product .wm-product-tab,.wm-product .wm-button,.wm-product .wm-account-chip,.wm-product .wm-about-action,.wm-product .wm-about-kofi{transition:none!important}.wm-product .wm-button:active:not(:disabled){transform:none}}',
   '@container(max-width:760px){.wm-product .wm-overview-panels{grid-template-columns:1fr}}',
@@ -6574,9 +6638,11 @@ const PRODUCT_CSS = [
 ].join('') + BUDGET_CSS;
 
 function pricingStatusQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'pricing-status', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'pricing-status', identity],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('Pricing status is unavailable.')
       const result = await rest('/rates')
@@ -6862,15 +6928,16 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
 function CostsPage() {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const summary = useQuery(billingSummaryQuery(identity))
   const accounts = useQuery(membershipQuery(false, identity))
   const pricing = useQuery(pricingStatusQuery(identity))
-  const current = accounts.data?.identity === identity && membershipIdentityCurrent(identity)
+  const current = membershipDataVisible(accounts.data?.identity, identity)
     ? accounts.data : null
   const accountsReady = !!current
   const list = current ? membershipAccounts(current) : []
   const fees = membershipSummary(list)
-  const summaryReady = summary.data?.identity === identity && membershipIdentityCurrent(identity)
+  const summaryReady = membershipDataVisible(summary.data?.identity, identity)
   const summaryFailed = !!(summary.error && membershipIdentityCurrent(identity))
   const billing = summaryReady ? summary.data?.billing || {} : {}
   const totals = summaryReady ? summary.data?.totals || {} : {}
@@ -7407,10 +7474,11 @@ function EconomicsSection({ data, fxError, fxReady, identity, fxRates, fxRev, on
 /** Subscription economics wired to the backend. */
 function EconomicsPanel({ identity, unknownFees = null }) {
   const t = usePluginI18n(ID)
+  useValue($retainedStore)
   const economics = useQuery(economicsQuery(identity))
   const fx = useQuery(fxQuery(identity))
-  const current = economics.data?.identity === identity && membershipIdentityCurrent(identity)
-  const fxCurrent = fx.data?.identity === identity && membershipIdentityCurrent(identity)
+  const current = membershipDataVisible(economics.data?.identity, identity)
+  const fxCurrent = membershipDataVisible(fx.data?.identity, identity)
   const openFx = () => {
     if (typeof document === 'undefined') return
     const disclosure = document.getElementById('wm-cost-fx-details')
@@ -7440,7 +7508,7 @@ function EconomicsPanel({ identity, unknownFees = null }) {
     const draftRev = draft?.origin === captured && 'rev' in draft ? draft.rev : null
     try {
       await fxWrite(rates, draftRev)
-      await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', captured] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', membershipDataIdentity(captured)] })
       if (!membershipIdentityCurrent(captured) || $fxDraft.get()?.origin !== captured) return
       $fxDraft.set(null)
       $fxNotice.set({ tone: 'good', origin: captured, text: t('fxSaved') })
@@ -7453,7 +7521,7 @@ function EconomicsPanel({ identity, unknownFees = null }) {
         // uncertain write, balances may already use the new rates.
         if (/\bfx_write_uncertain\b/i.test(detail)) {
           await Promise.allSettled([fx.refetch?.(), economics.refetch?.(),
-            queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', captured] })])
+            queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', membershipDataIdentity(captured)] })])
         } else if (/409|conflict/i.test(detail)) {
           await fx.refetch?.()
         }
@@ -7633,9 +7701,11 @@ const $ledgerEraseState = atom(null)
 const $membershipClock = atom(Date.now())
 
 function overviewAnalyticsQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'overview-analytics', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'overview-analytics', identity],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('Analytics is unavailable.')
       const result = await rest('/analytics?days=30')
@@ -7687,7 +7757,7 @@ function settledDesktopMonth(ledger, now = new Date()) {
  * comparison. */
 function OverviewEconomics({ economics, identity }) {
   const t = usePluginI18n(ID)
-  const ready = economics?.data?.identity === identity && membershipIdentityCurrent(identity)
+  const ready = membershipDataVisible(economics?.data?.identity, identity)
   const data = ready ? economics.data : null
   const loading = !data && (economics?.isPending || economics?.isLoading)
   const headline = data?.headline || null
@@ -7723,24 +7793,6 @@ function overviewTopModels(rows, limit = 4) {
     .slice(0, limit)
 }
 
-/** Fee bases contributing to the membership totals, so declared fees and
- * catalogue prices are never presented as one undifferentiated figure. */
-function feeBasisMix(accounts) {
-  const bases = new Set()
-  for (const account of accounts || []) {
-    const effective = account.fee?.effective
-    if (effective && effective.amount !== null && effective.amount !== undefined) {
-      bases.add(account.fee?.basis || 'unknown')
-    }
-  }
-  return bases
-}
-function certaintyChip(certainty, text, key) {
-  const tone = certainty === 'ok' ? 'positive' : certainty === 'estimated' ? 'action'
-    : ['partial', 'lower-bound', 'unknown'].includes(certainty) ? 'attention'
-      : certainty === 'declared' ? 'declared' : 'neutral'
-  return jsx(StatusChip, { className: 'wm-certainty', 'data-certainty': certainty, tone, children: text }, key)
-}
 function OverviewIcon({ name }) {
   const paths = {
     recorded: 'M3 3v14h14 M6 13l3-3 3 2 5-6',
@@ -7758,6 +7810,7 @@ function OverviewIcon({ name }) {
 function OverviewPage() {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const analytics = useQuery(overviewAnalyticsQuery(identity))
   const accounts = useQuery(membershipQuery(false, identity))
   // The economics fetch itself waits for any in-flight overview analytics
@@ -7771,18 +7824,23 @@ function OverviewPage() {
   const weather = useQuery(weatherQuery(identity, false))
   const ledger = useValue($ledger)
   const ledgerPaused = useValue($ledgerReadError)
-  const accountsReady = accounts.data?.identity === identity && membershipIdentityCurrent(identity)
+  const accountsReady = membershipDataVisible(accounts.data?.identity, identity)
   const currentAccounts = accountsReady
     ? membershipAccounts({ accounts: accounts.data.accounts }) : []
   const fees = membershipSummary(currentAccounts)
-  const weatherCurrent = weather.data?.identity === identity && membershipIdentityCurrent(identity)
+  const weatherCurrent = membershipDataVisible(weather.data?.identity, identity)
   const weatherById = new Map(
     ((weatherCurrent ? weather.data.accounts : []) || []).map(entry => [entry.account_id, entry]))
   // Retained verdicts after a failed refresh must not read as current —
   // same identity-guarded pattern as Memberships.
   const weatherStale = weatherById.size > 0 && !!(weather.error && membershipIdentityCurrent(identity))
   const local = settledDesktopMonth(ledger)
-  const analyticsCurrent = analytics.data?.identity === identity && membershipIdentityCurrent(identity)
+  // Ledger-level gaps have no backend attention row (those read backend
+  // counters), so the recorded card states its own exclusion in the
+  // provenance line. Complete months stay quiet; no pill.
+  const recordedPartial = !ledgerPaused && (local.unpricedTokens || local.unpricedCalls
+    || local.missingUsageCalls || local.coverageUnknown)
+  const analyticsCurrent = membershipDataVisible(analytics.data?.identity, identity)
   const result = analyticsCurrent ? analytics.data?.totals || {} : {}
   // Actual-charges card: recorded provider debits when the provider reports
   // them; otherwise the applicable metered expenditure estimate (effective
@@ -7814,30 +7872,28 @@ function OverviewPage() {
     && typeof fixableDetail.provider === 'string' && fixableDetail.provider
     ? t('ovUnpricedFixableDetail', fixableDetail.model, fixableDetail.provider,
       analyticsGapReasonLabel(fixableDetail.reason, t)) : null
-  // The backend's own bound on this subtotal. A lower_bound/range/incomplete
-  // figure with fully priced rows still omits evidence, so it carries the
-  // Partial chip — the same qualifier Usage and the taskbar chip express with
-  // ≥/range/+ markers. The figure itself stays unprefixed per the accepted
-  // Overview hierarchy, and the pricing-coverage attention row stays scoped
-  // to genuinely unpriced calls.
-  const estimateBasis = result.economics?.api_equivalent_basis
-  const estimateBounded = estimateBasis != null && estimateBasis !== 'exact'
+  // Rule 62: the figures render bare. Bounds, bases and coverage live in the
+  // scope/provenance lines, the scope info control, the methodology
+  // disclosure and the actionable attention rows below — never as routine
+  // pills on the cards. Usage and the taskbar keep their own qualifiers.
   const topModels = overviewTopModels(analyticsCurrent ? analytics.data?.by_model : null)
   const topModelMax = topModels[0]?.calls || 1
   // Accounts that could carry a recurring fee but have no known amount —
   // unpriced subscriptions, unconfirmed arrangements and plan-less
-  // subscription accounts — are neither zero nor absent. Only api_only and
-  // prepaid accounts are verified to have no recurring fee.
+  // subscription accounts — are neither zero nor absent. api_only and
+  // prepaid accounts are verified to have no recurring fee, and included
+  // routes carry no separate fee by design (their owner's subscription
+  // does), so neither inflates the unknown count.
   const unknownFeeCount = currentAccounts.filter(account =>
-    !['api_only', 'prepaid'].includes(account.effective_arrangement)
+    !['api_only', 'prepaid', 'included'].includes(account.effective_arrangement)
     && (account.fee?.effective?.amount === null || account.fee?.effective?.amount === undefined)).length
   const feeEntries = Object.keys(fees.byCurrencyPeriod || {}).length
+  // Mixed known/unknown fees read as a complete total without a marker, and
+  // the unknown-fee attention row can sit behind the "N more" action — so the
+  // provenance line states the exclusion. Complete and fee-free cards stay
+  // quiet; no pill.
+  const feesPartial = feeEntries > 0 && unknownFeeCount > 0
   const items = accountsReady ? needsAttention(currentAccounts, weatherById, t) : []
-  const bases = feeBasisMix(currentAccounts)
-  const feeChips = ['declared', 'catalogue', 'custom']
-    .filter(basis => bases.has(basis))
-    .map(basis => certaintyChip(basis === 'declared' ? 'declared' : basis,
-      basis === 'declared' ? t('ovCertDeclared') : basis === 'catalogue' ? t('ovCertCatalogue') : t('ovCertCustom'), basis))
   const attentionItems = items.slice(0, unpriced ? 2 : 3)
   const remainingAttention = items.length - attentionItems.length
   const attentionCount = items.length + (unpriced ? 1 : 0)
@@ -7859,7 +7915,10 @@ function OverviewPage() {
       jsx(ProductHeader, { title: t('ovTitle'), subtitle: t('ovSubtitle') }),
       analytics.error ? jsxs('div', { className: 'wm-alert', role: 'alert', children: [
         jsx('p', { children: t('ovBackendReadFailure') }),
-        jsx('p', { className: 'wm-subtle', children: String(analytics.error?.message || analytics.error || '') }),
+        jsxs('details', { className: 'wm-overview-tech', children: [
+          jsx('summary', { children: t('ovTechDetails') }),
+          jsx('p', { children: String(analytics.error?.message || analytics.error || '') })
+        ] }),
         jsx(ProductButton, { type: 'button', disabled: analytics.isFetching,
           onClick: () => analytics.refetch?.(), children: t('econRetry') })
       ] }) : null,
@@ -7878,12 +7937,7 @@ function OverviewPage() {
           jsx('p', { className: 'wm-kpi-scope', children: t('ovRecordedScope') }),
           jsx('div', { className: 'wm-kpi-figure', children: ledgerPaused ? t('ledgerHistoryUnavailable') : !local.known ? t('ovUnknown')
           : fmtUsd(local.cost) }),
-          jsx('p', { className: 'wm-kpi-prov', children: t('ovRecordedProv') }),
-          jsxs('div', { className: 'wm-kpi-foot', children: [
-            certaintyChip('estimated', t('ovCertRecorded'), 'recorded'),
-            !ledgerPaused && (local.unpricedTokens || local.unpricedCalls || local.missingUsageCalls || local.coverageUnknown)
-              ? certaintyChip('partial', t('ovCertPartial'), 'rpart') : null
-          ].filter(Boolean) })
+          jsx('p', { className: 'wm-kpi-prov', children: recordedPartial ? t('ovRecordedProvPartial') : t('ovRecordedProv') })
         ] }),
         jsxs(ProductCard, { as: 'article', className: 'wm-product-stat wm-kpi', 'data-kpi': 'actual-charges', 'aria-label': chargesRecorded != null ? t('ovChargesLabel') : t('ovExpenditureLabel'), children: [
           jsxs('div', { className: 'wm-kpi-eyebrow', children: [
@@ -7894,16 +7948,7 @@ function OverviewPage() {
               ? t('ledgerHistoryUnavailable')
             : chargesRecorded != null ? fmtUsd(chargesRecorded)
             : meteredEstimate != null ? fmtUsd(meteredEstimate)
-            : ledgerPaused ? t('ledgerHistoryUnavailable') : t('ovNotRecorded') }),
-          jsx('div', { className: 'wm-kpi-foot', children:
-            chargesRecorded != null
-              ? (Number(result.calls || 0) > Number(billingReport?.evidence?.provider_reported?.calls || 0)
-                ? certaintyChip('partial', t('ovCertPartial'), 'charge-part')
-                : certaintyChip('recorded', t('ovCertChargesRecorded'), 'charge-recorded'))
-            : meteredEstimate != null
-              ? (Number(result.calls || 0) > Number(billingReport?.metered_calls || 0)
-                ? certaintyChip('partial', t('ovCertPartial'), 'charge-part') : null)
-            : certaintyChip('unknown', t('ovCertChargesUnknown'), 'charge-unknown') })
+            : ledgerPaused ? t('ledgerHistoryUnavailable') : t('ovNotRecorded') })
         ] }),
         jsxs(ProductCard, { as: 'article', className: 'wm-product-stat wm-kpi', 'data-kpi': 'api-equivalent-estimate', children: [
           jsxs('div', { className: 'wm-kpi-eyebrow', children: [
@@ -7914,11 +7959,7 @@ function OverviewPage() {
           jsx('p', { className: 'wm-kpi-prov', children: analytics.isLoading && !analytics.data ? t('ovBackendLoading')
             : analytics.error && !analytics.data ? t('ovBackendError')
             : !analytics.data ? t('ovBackendNone')
-            : result.calls === 0 ? t('ovBackendEmpty') : t('ovBackendProv') }),
-          jsxs('div', { className: 'wm-kpi-foot', children: [
-            certaintyChip('estimated', t('ovCertEstimated'), 'est'),
-            unpriced || estimateBounded ? certaintyChip('partial', t('ovCertPartial'), 'part') : null
-          ].filter(Boolean) })
+            : result.calls === 0 ? t('ovBackendEmpty') : t('ovBackendProv') })
         ] }),
         jsxs(ProductCard, { as: 'article', className: 'wm-product-stat wm-kpi', 'data-kpi': 'saved-fees', children: [
           jsxs('div', { className: 'wm-kpi-eyebrow', children: [
@@ -7930,12 +7971,8 @@ function OverviewPage() {
             : unknownFeeCount ? t('ovUnknown') : t('ovNoFees') }),
           jsx('p', { className: 'wm-kpi-prov', children: !accountsReady
             ? accounts.error ? t('ovFeesError') : t('ovFeesLoading')
-            : t('ovPlansConfirmed', fees.withPlan, fees.total) }),
-          jsxs('div', { className: 'wm-kpi-foot', children: [
-            ...feeChips,
-            feeEntries && unknownFeeCount ? certaintyChip('partial', t('ovCertPartial'), 'fpart') : null,
-            !feeEntries && unknownFeeCount ? certaintyChip('unknown', t('ovUnknown'), 'u') : null
-          ].filter(Boolean) })
+            : feesPartial ? t('ovPlansConfirmedPartial', fees.withPlan, fees.total)
+            : t('ovPlansConfirmed', fees.withPlan, fees.total) })
         ] })
       ] }),
       jsxs('p', { className: 'wm-scope-note', children: [
@@ -8084,6 +8121,7 @@ function jumpToSettingsSection(id) {
 function SettingsPage() {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const ledgerDiagnostics = useValue($ledgerLoadDiagnostics)
   const status = useQuery(pricingStatusQuery(identity))
   const planCatalogue = useQuery(membershipPlansQuery(identity))
@@ -8099,7 +8137,7 @@ function SettingsPage() {
   const newsSettings = useQuery(newsSettingsQuery(identity))
   const liveNewsState = useValue($newsLiveState)
   const liveNewsView = liveNewsState?.origin === identity ? liveNewsState : null
-  const liveNewsKnown = newsSettings.data?.identity === identity && membershipIdentityCurrent(identity)
+  const liveNewsKnown = membershipDataVisible(newsSettings.data?.identity, identity)
   const liveNewsOn = liveNewsKnown ? !!newsSettings.data.settings?.live_updates : null
 
   const saveLiveNews = async next => {
@@ -8189,15 +8227,16 @@ function SettingsPage() {
       // raises into the same notice path as a transport failure.
       if (!result?.ok) throw new Error(result?.detail || result?.error || 'The ledger was not erased.')
       $settingsConfirmation.set(null)
-      await queryClient.invalidateQueries({ queryKey: [ID, 'overview-analytics', captured] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'overview-analytics', membershipDataIdentity(captured)] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'analytics'] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'projects', membershipDataIdentity(captured)] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'session-summary'] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'billing-summary', captured] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'billing-summary', membershipDataIdentity(captured)] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'digest-report'] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'ledger'] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', captured] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'model-news', captured] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'news-settings', captured] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', membershipDataIdentity(captured)] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'model-news', membershipDataIdentity(captured)] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'news-settings', membershipDataIdentity(captured)] })
       await invalidateEconomicsFor(captured)
       await invalidateWeatherFor(captured)
       $ledgerEraseState.set({ origin: captured, tone: 'good',
@@ -8221,10 +8260,10 @@ function SettingsPage() {
       if (!membershipIdentityCurrent(captured)) return
       if (!result?.ok) throw new Error(result?.detail || result?.error || 'User-entered data was not reset.')
       $settingsConfirmation.set(null)
-      $membershipSnapshot.set({ identity: captured, accounts: [], store: { loaded: true, error: '' }, notes: [] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'membership-accounts', captured] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'billing-profiles', captured] })
-      await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', captured] })
+      $membershipSnapshot.set({ identity: membershipDataIdentity(captured), readActivation: captured, accounts: [], store: { loaded: true, error: '' }, notes: [] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'membership-accounts', membershipDataIdentity(captured)] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'billing-profiles', membershipDataIdentity(captured)] })
+      await queryClient.invalidateQueries({ queryKey: [ID, 'budget-status', membershipDataIdentity(captured)] })
       $budgetDraft.set(null)
       $budgetNotice.set(null)
       await invalidateEconomicsFor(captured)
@@ -8266,7 +8305,7 @@ function SettingsPage() {
       const result = await rest('/membership/plans/refresh', { method: 'POST' })
       if (!membershipIdentityCurrent(captured)) return
       if (!result || result.ok === false) throw new Error(result?.error || 'The plan catalogue is unavailable.')
-      queryClient.setQueryData([ID, 'membership-plans', captured], { ...result, identity: captured })
+      queryClient.setQueryData([ID, 'membership-plans', membershipDataIdentity(captured)], { ...result, identity: captured })
       const centralState = result?.central?.state
       const centralAlert = newsCentralAlert(result?.central, t)
       if (centralState === 'ok') $modelRefreshState.set({ origin: captured, tone: 'good', text: t('settingsNotifyCatalogueOk') })
@@ -8280,7 +8319,7 @@ function SettingsPage() {
   }
 
   const pricing = status.data
-  const membershipBook = planCatalogue.data?.identity === identity && membershipIdentityCurrent(identity)
+  const membershipBook = membershipDataVisible(planCatalogue.data?.identity, identity)
     ? planCatalogue.data : null
   const last = health.data
   return jsx(ProductShell, { children:
@@ -8504,57 +8543,32 @@ function goAboutCacheFaq() {
   goLedgerTab('about')
 }
 
-/**
- * Open an external URL through the host's audited channel.
- *
- * Hermes Desktop denies every window.open / target=_blank popup request, so
- * a plain anchor never visibly opens in the real host. The supported door is
- * the curated OS bridge — ctx.os.openExternal, captured as osApi — with the
- * desktop preload bridge as fallback and a plain window.open only for
- * contexts without a host (preview, plain browser). Resolves true when a
- * door accepted the URL.
- */
-async function openExternalUrl(url) {
-  try {
-    if (osApi && typeof osApi.openExternal === 'function' && (await osApi.openExternal(url))) return true
-  } catch {
-    /* fall through */
-  }
-  try {
-    const bridge = typeof window !== 'undefined' ? window.hermesDesktop : null
-    if (bridge && typeof bridge.openExternal === 'function' && (await bridge.openExternal(url))) return true
-  } catch {
-    /* fall through to a plain browser open */
-  }
-  try {
-    if (typeof window !== 'undefined' && typeof window.open === 'function') {
-      const opened = window.open(url, '_blank', 'noopener')
-      if (opened) return true
-    }
-  } catch {
-    /* no opener */
-  }
-  return false
+/** An external anchor whose accessible name warns that it leaves the app.
+ * The note is visually hidden: sighted users see the accepted link design,
+ * assistive technology announces the destination change. */
+function ExternalLink({ href, className, t, children }) {
+  return jsxs('a', { ...externalLinkProps(href), className, children: [children,
+    jsx('span', { className: 'wm-sr-only', children: t('externalLinkNote') }, 'external-note')] })
 }
 
-/**
- * Props for an external anchor. The href/target/rel triple stays on the
- * element (copy-link, plain-browser navigation, assertions), while a click
- * with a host door present is intercepted and routed through
- * openExternalUrl. Without a host door the native navigation proceeds.
- */
+/** Keep semantic links in browsers and use the SDK opener in Desktop,
+ * where the host blocks popups. */
 function externalLinkProps(url) {
   return {
     href: url,
     target: '_blank',
     rel: 'noreferrer',
-    onClick: event => {
-      const hostDoor = (osApi && typeof osApi.openExternal === 'function') ||
-        (typeof window !== 'undefined' && window.hermesDesktop &&
-          typeof window.hermesDesktop.openExternal === 'function')
-      if (!hostDoor || !event || typeof event.preventDefault !== 'function') return
+    onClick: async event => {
+      // The SDK exposes the same method shape in browser and Electron hosts.
+      // Leave browser clicks to the anchor while the user gesture is active.
+      const isElectron = /(?:^|\s)Electron\//i.test(navigator.userAgent)
+      if (event.defaultPrevented || !isElectron || typeof osApi?.openExternal !== 'function') return
       event.preventDefault()
-      void openExternalUrl(url)
+      try {
+        await osApi.openExternal(url)
+      } catch {
+        // The SDK normally reports an unavailable OS handler as false.
+      }
     }
   }
 }
@@ -8676,8 +8690,8 @@ function AboutPage() {
           jsxs('div', { className: 'wm-about-group', children: [
             jsx('h3', { children: t(groupKey) }),
             jsx('ul', { className: 'wm-about-actions', children: entries.map(([href, labelKey, descKey]) =>
-              jsx('li', { children: jsxs('a', { ...externalLinkProps(href),
-                className: 'wm-about-action', children: [
+              jsx('li', { children: jsx(ExternalLink, { href,
+                className: 'wm-about-action', t, children: [
                   jsx('strong', { children: t(labelKey) }),
                   jsx('span', { children: t(descKey) })
                 ] }) }, labelKey)) })
@@ -8686,8 +8700,8 @@ function AboutPage() {
       jsxs('section', { className: 'wm-product-section wm-about-support', children: [
         jsx('h2', { children: t('aboutSupportHeading') }),
         jsx('p', { children: t('aboutSupportBody') }),
-        jsx('a', { ...externalLinkProps(KOFI_URL),
-          className: 'wm-about-kofi', children: t('aboutSupportCta') }),
+        jsx(ExternalLink, { href: KOFI_URL,
+          className: 'wm-about-kofi', t, children: t('aboutSupportCta') }),
         jsx('p', { className: 'wm-subtle', children: t('aboutSupportNote') })
       ] }),
       jsxs('section', { className: 'wm-product-section wm-about-faq-section', children: [
@@ -8696,8 +8710,8 @@ function AboutPage() {
           jsx('summary', { children: t('aboutFaqMismatchQ') }),
           jsx('p', { children: t('aboutFaqMismatchA1') }),
           jsx('p', { children: t('aboutFaqMismatchA2') }),
-          jsx('p', { children: jsx('a', { ...externalLinkProps(TROUBLESHOOTING_URL),
-            className: 'wm-source-link', children: t('aboutFaqTroubleshooting') }) })
+          jsx('p', { children: jsx(ExternalLink, { href: TROUBLESHOOTING_URL,
+            className: 'wm-source-link', t, children: t('aboutFaqTroubleshooting') }) })
         ] }),
         jsxs('details', { id: 'about-faq-equivalent', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqEquivalentQ') }),
@@ -8706,6 +8720,10 @@ function AboutPage() {
         jsxs('details', { id: 'about-faq-expenditure', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqExpenditureQ') }),
           jsx('p', { children: t('aboutFaqExpenditureA') })
+        ] }),
+        jsxs('details', { id: 'about-faq-projects', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqProjectsQ') }),
+          jsx('p', { children: t('aboutFaqProjectsA') })
         ] }),
         jsxs('details', { id: 'about-faq-cache', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqCacheQ') }),
@@ -8724,10 +8742,10 @@ function AboutPage() {
           jsx('summary', { children: t('aboutFaqAppServerQ') }),
           jsx('p', { children: t('aboutFaqAppServerA1') }),
           jsx('p', { children: t('aboutFaqAppServerA2') }),
-          jsx('p', { children: jsx('a', { ...externalLinkProps(HERMES_PR_APP_SERVER_PARITY_URL),
-            className: 'wm-source-link', children: t('aboutFaqAppServerPr1') }) }),
-          jsx('p', { children: jsx('a', { ...externalLinkProps(HERMES_PR_APP_SERVER_COUNT_URL),
-            className: 'wm-source-link', children: t('aboutFaqAppServerPr2') }) })
+          jsx('p', { children: jsx(ExternalLink, { href: HERMES_PR_APP_SERVER_PARITY_URL,
+            className: 'wm-source-link', t, children: t('aboutFaqAppServerPr1') }) }),
+          jsx('p', { children: jsx(ExternalLink, { href: HERMES_PR_APP_SERVER_COUNT_URL,
+            className: 'wm-source-link', t, children: t('aboutFaqAppServerPr2') }) })
         ] }),
         jsxs('details', { id: 'about-faq-auxiliary', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqAuxiliaryQ') }),
@@ -8755,8 +8773,8 @@ function AboutPage() {
           jsx('p', { children: t('settingsAboutCatalogueNote') })
         ] }),
         jsx('p', { children: t('settingsAboutCredit') }),
-        jsx('p', { children: jsx('a', { ...externalLinkProps(CONTACT_URL),
-          className: 'wm-source-link', children: t('settingsAboutContact') }) })
+        jsx('p', { children: jsx(ExternalLink, { href: CONTACT_URL,
+          className: 'wm-source-link', t, children: t('settingsAboutContact') }) })
       ] })
     ] })
   })
@@ -8766,9 +8784,11 @@ function AboutPage() {
 
 /** Backend query for the authoritative ledger. `rest` is ctx.rest (scoped). */
 function backendQuery(days, basis, identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'ledger', membershipDataIdentity(identity), days, basis]
   return {
-    queryKey: [ID, 'ledger', identity, days, basis],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') {
         throw new Error('This desktop build has no plugin backend bridge (ctx.rest).')
@@ -8779,6 +8799,31 @@ function backendQuery(days, basis, identity = membershipIdentityNow()) {
     },
     retry: false,
     staleTime: 30_000
+  }
+}
+
+/**
+ * Same ledger read as the usage report, under its own key. Spreading
+ * backendQuery and then replacing queryKey would record the capture against
+ * the ledger key, so a refresh or a store reset would miss this read.
+ */
+function historicalBaselineQuery(days, scope, identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'historical-baseline', membershipDataIdentity(identity), scope, days]
+  return {
+    queryKey,
+    queryFn: async () => {
+      noteReadCapture(queryKey, identity)
+      if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
+      if (typeof rest !== 'function') {
+        throw new Error('This desktop build has no plugin backend bridge (ctx.rest).')
+      }
+      const result = await rest(`/ledger?days=${days}&basis=${encodeURIComponent('hybrid')}`)
+      if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
+      return { ...result, identity }
+    },
+    retry: false,
+    staleTime: 30_000,
+    refetchInterval: false
   }
 }
 
@@ -8899,6 +8944,7 @@ function reconciliationText(t, r) {
   if (!r || !r.status) return ''
   if (r.status === 'no_baseline') return t('noBaseline')
   if (r.status === 'state_db_unavailable') return t('stateUnavailable')
+  if (r.status === 'retention_limited') return t('reconcileRetention')
   if (r.delta_tokens == null) return ''
   if (r.delta_tokens === 0) return t('noGrowth')
   if (r.gap_tokens > 0) return t('reconcileGap', fmtTokens(r.gap_tokens), fmtTokens(r.delta_tokens))
@@ -8908,18 +8954,21 @@ function reconciliationText(t, r) {
 
 function LegacyAllHermesPage({ range }) {
   const t = usePluginI18n(ID)
+  useValue($retainedStore)
   const view = useValue($view)
   const group = useValue($group)
   const basis = useValue($basis)
   const days = RANGE_DAYS[range] || 30
-  const { data, error, isLoading, isFetching, refetch } = useQuery({
-    ...backendQuery(days, basis),
+  const identity = useValue($membershipIdentity)
+  const { data, error, isFetching, refetch } = useQuery({
+    ...backendQuery(days, basis, identity),
     refetchInterval: 60_000
   })
+  const visible = membershipDataVisible(data?.identity, identity) ? data : null
 
-  const totals = data && data.totals ? data.totals : null
-  const rows = data && Array.isArray(data[`by_${group}`]) ? data[`by_${group}`] : []
-  const rateCard = data && data.rate_card ? data.rate_card : null
+  const totals = visible && visible.totals ? visible.totals : null
+  const rows = visible && Array.isArray(visible[`by_${group}`]) ? visible[`by_${group}`] : []
+  const rateCard = visible && visible.rate_card ? visible.rate_card : null
 
   const header = jsxs('div', {
     className: 'flex flex-wrap items-center justify-between gap-3',
@@ -8955,7 +9004,7 @@ function LegacyAllHermesPage({ range }) {
     })
   }
 
-  if (isLoading && !data) {
+  if (!visible) {
     return jsxs('div', {
       className: 'mx-auto flex w-full max-w-3xl flex-col gap-4 p-6',
       children: [header, jsx('div', { className: 'text-xs text-(--ui-text-quaternary)', children: t('backendLoading') })]
@@ -8968,11 +9017,11 @@ function LegacyAllHermesPage({ range }) {
         .map(([kind, n]) => `${t(`class_${kind}`)} ${fmtTokens(n)}`)
         .join(' · ')
     : ''
-  const rec = data && data.recording ? data.recording : null
-  const recon = data && data.reconciliation ? data.reconciliation : null
-  const baseline = data && data.baseline ? data.baseline : null
+  const rec = visible && visible.recording ? visible.recording : null
+  const recon = visible && visible.reconciliation ? visible.reconciliation : null
+  const baseline = visible && visible.baseline ? visible.baseline : null
   const baselineTotals = baseline && baseline.totals ? baseline.totals : null
-  const eventInfo = data && data.events ? data.events : null
+  const eventInfo = visible && visible.events ? visible.events : null
   const coverage = totals ? Math.round((totals.coverage || 0) * 1000) / 10 : 0
 
   return jsxs('div', {
@@ -9188,6 +9237,29 @@ function membershipGroupToggled(accountId, group, open) {
  * and stops a click racing an empty list.
  */
 const $membershipSnapshot = atom(null)
+// Bumped when a reconnect starts waiting on /health and when that check settles,
+// so a pane that is not subscribed to the health query renders the new verdict.
+const $retainedStore = atom(0)
+/** data identity → 'pending' while this visit is waiting on its own /health. */
+const storeHoldByData = new Map()
+
+function retainedFromEarlierActivation(viewIdentity = membershipIdentityNow()) {
+  return storeHoldByData.get(membershipDataIdentity(viewIdentity)) === 'pending'
+}
+
+function holdRetainedStore(dataIdentity, liveActivation) {
+  if (!dataIdentity) return
+  storeHoldByData.set(dataIdentity, 'pending')
+  quarantineRetainedPayloads(dataIdentity, liveActivation)
+  $retainedStore.set($retainedStore.get() + 1)
+}
+
+function settleRetainedStore(dataIdentity) {
+  if (!dataIdentity || storeHoldByData.get(dataIdentity) !== 'pending') return
+  storeHoldByData.set(dataIdentity, 'open')
+  releaseQuarantinedPayloads(dataIdentity)
+  $retainedStore.set($retainedStore.get() + 1)
+}
 
 // A membership read belongs to one gateway, one profile *and* one activation of
 // that gateway. These are the identity of the read: the SDK routes every
@@ -9205,8 +9277,265 @@ const $scopeProfile = host?.state?.profile || atom('default')
  * the captured generation in step even when socket state stays unchanged.
  */
 const $membershipActivation = atom(gatewayActivationEpoch())
+let observedActivation = gatewayActivationEpoch()
+let observedDataIdentity = ''
+/**
+ * A new activation of the same connection and profile keeps the cached read
+ * and refreshes it in the background, but the cache stays hidden until this
+ * activation's health check confirms the same store. Coming back to a
+ * connection or profile that already has a completed read does the same for
+ * that identity only: another identity's health check cannot open it.
+ */
+function syncMembershipActivation() {
+  const epoch = gatewayActivationEpoch()
+  let dataIdentity = ''
+  let liveActivation = ''
+  try {
+    liveActivation = membershipIdentityNow()
+    dataIdentity = membershipDataIdentity(liveActivation)
+  } catch { dataIdentity = '' }
+  // The first observation has nothing to compare with. A later activation of
+  // that same connection and profile is the reconnect. The cached read stays
+  // in place and is not shown again until the store is verified.
+  const sameData = Boolean(dataIdentity) &&
+    (!observedDataIdentity || observedDataIdentity === dataIdentity)
+  const epochChanged = epoch !== observedActivation
+  const dataChanged = Boolean(observedDataIdentity) && observedDataIdentity !== dataIdentity
+  // An epoch change is a reconnect even when this is the first time the
+  // listener runs: the module already recorded the epoch it loaded with.
+  const reconnect = epochChanged && sameData
+  const returning = dataChanged && hasCompletedRetained(dataIdentity)
+  if (reconnect || returning) holdRetainedStore(dataIdentity, liveActivation)
+  observedActivation = epoch
+  observedDataIdentity = dataIdentity
+  $membershipActivation.set(epoch)
+  if (!queryClient?.getQueryCache) return
+  // Coming back to a connection and profile reuses an unfinished read for
+  // that same key. If that read was started by an earlier activation, drop
+  // it and let the screen fetch again. A read for a different connection or
+  // profile is left to finish into its own key. A completed read stays cached
+  // and is checked again by this identity's own health request.
+  if (dataChanged) {
+    const arrived = dataIdentity
+    const replaceStale = () => {
+      try { refetchStaleUnsettled(arrived) } catch { /* identity already moved */ }
+      if (returning) {
+        try { recheckStore(arrived) } catch { /* a missing client must not block the page */ }
+      }
+    }
+    if (typeof setTimeout === 'function') setTimeout(replaceStale, 0)
+    else replaceStale()
+  }
+  if (!epochChanged || !sameData || !queryClient?.invalidateQueries) return
+  // Wait until the pane has rendered the new activation's query functions.
+  // Invalidating in this listener would restart the in-flight read with the
+  // previous activation still closed over it.
+  const refresh = () => {
+    const matches = query => queryServesData(query, dataIdentity)
+    try {
+      cancelUnsettledReads(dataIdentity)
+      queryClient.invalidateQueries({ predicate: matches })?.catch?.(() => {})
+    } catch { /* the activation atom already moved; a missing cache is not fatal */ }
+  }
+  if (typeof setTimeout === 'function') setTimeout(refresh, 0)
+  else refresh()
+}
+
+function analyticsScopeMatchesData(scope, dataIdentity) {
+  if (typeof scope !== 'string' || !dataIdentity) return false
+  let parts
+  try { parts = JSON.parse(scope) } catch { return false }
+  if (!Array.isArray(parts)) return false
+  const profile = parts[0] || 'default'
+  const connectionId = parts[2] || 'local'
+  return `${connectionId}|${profile}` === dataIdentity
+}
+
+function queryServesData(query, dataIdentity) {
+  if (!Array.isArray(query?.queryKey) || query.queryKey[0] !== ID || !dataIdentity) return false
+  if (query.queryKey.includes(dataIdentity)) return true
+  return query.queryKey[1] === 'analytics' && analyticsScopeMatchesData(query.queryKey[2], dataIdentity)
+}
+
+function payloadIsLive(data, liveActivation) {
+  if (!data || typeof data !== 'object' || !liveActivation) return false
+  if (data.readActivation && String(data.readActivation) === String(liveActivation)) return true
+  return String(data.identity || '') === String(liveActivation)
+}
+
+/** An activation suffix that still names this connection and profile, and is not the visit on screen. */
+function retiredIdentity(dataIdentity, liveActivation) {
+  const live = String(liveActivation || '')
+  const prefix = `${dataIdentity}#`
+  const suffix = live.startsWith(prefix) ? live.slice(prefix.length) : ''
+  return `${dataIdentity}#${suffix === '0' ? '1' : '0'}`
+}
+
+function retainedQueries(dataIdentity) {
+  if (!dataIdentity || !queryClient?.getQueryCache) return []
+  try {
+    return queryClient.getQueryCache().findAll?.({
+      predicate: query => queryServesData(query, dataIdentity) && query.queryKey[1] !== 'health'
+    }) || []
+  } catch { return [] }
+}
+
+function hasCompletedRetained(dataIdentity) {
+  return retainedQueries(dataIdentity).some(query => query.state?.data !== undefined)
+}
+
+function hasRetainedFromEarlierVisit(dataIdentity, liveActivation) {
+  return retainedQueries(dataIdentity).some(query =>
+    query.state?.data !== undefined && !payloadIsLive(query.state.data, liveActivation))
+}
+
+/** Query key → identity fields this visit rewrote, restored when the check settles. */
+const quarantineOrigin = new Map()
+let snapshotQuarantine = null
+
+/**
+ * A completed read from the previous visit of this identity must not compare
+ * equal to the activation now on screen. The cache key is unchanged, so the
+ * body can be shown again once this visit's health check agrees. The original
+ * identity is put back when that check settles.
+ */
+function quarantineRetainedPayloads(dataIdentity, liveActivation) {
+  const retired = retiredIdentity(dataIdentity, liveActivation)
+  for (const query of retainedQueries(dataIdentity)) {
+    const data = query.state?.data
+    if (!payloadIsLive(data, liveActivation)) continue
+    const next = { ...data }
+    let changed = false
+    if (String(next.identity || '') === String(liveActivation)) {
+      next.identity = retired
+      changed = true
+    }
+    if (String(next.readActivation || '') === String(liveActivation)) {
+      next.readActivation = retired
+      changed = true
+    }
+    if (changed && queryClient?.setQueryData) {
+      quarantineOrigin.set(JSON.stringify(query.queryKey), {
+        identity: data.identity,
+        readActivation: data.readActivation,
+        retiredIdentity: next.identity,
+        retiredReadActivation: next.readActivation,
+      })
+      queryClient.setQueryData(query.queryKey, next)
+    }
+  }
+  const held = $membershipSnapshot.get()
+  if (held && payloadIsLive(held, liveActivation)
+      && membershipDataIdentity(held.readActivation || held.identity) === dataIdentity) {
+    snapshotQuarantine = { dataIdentity, retired, readActivation: held.readActivation }
+    $membershipSnapshot.set({ ...held, readActivation: retired })
+  }
+}
+
+function releaseQuarantinedPayloads(dataIdentity) {
+  if (queryClient?.setQueryData) {
+    for (const query of retainedQueries(dataIdentity)) {
+      const key = JSON.stringify(query.queryKey)
+      const origin = quarantineOrigin.get(key)
+      if (!origin) continue
+      quarantineOrigin.delete(key)
+      const data = query.state?.data
+      if (!data || typeof data !== 'object') continue
+      const stillHeld = String(data.identity || '') === String(origin.retiredIdentity)
+        || String(data.readActivation || '') === String(origin.retiredReadActivation)
+      if (!stillHeld) continue
+      const next = { ...data, identity: origin.identity }
+      if (origin.readActivation === undefined) delete next.readActivation
+      else next.readActivation = origin.readActivation
+      queryClient.setQueryData(query.queryKey, next)
+    }
+  }
+  if (snapshotQuarantine?.dataIdentity === dataIdentity) {
+    const held = $membershipSnapshot.get()
+    const origin = snapshotQuarantine
+    snapshotQuarantine = null
+    if (held && String(held.readActivation || '') === String(origin.retired)) {
+      $membershipSnapshot.set({ ...held, readActivation: origin.readActivation })
+    }
+  }
+}
+
+function forgetQuarantine(dataIdentity) {
+  for (const key of quarantineOrigin.keys()) {
+    let queryKey
+    try { queryKey = JSON.parse(key) } catch { continue }
+    if (queryServesData({ queryKey }, dataIdentity)) quarantineOrigin.delete(key)
+  }
+  if (snapshotQuarantine?.dataIdentity === dataIdentity) snapshotQuarantine = null
+}
+
+function dropRetainedNotCurrent(dataIdentity, liveActivation) {
+  forgetQuarantine(dataIdentity)
+  if (!queryClient?.removeQueries) return
+  try {
+    queryClient.removeQueries({
+      predicate: query => queryServesData(query, dataIdentity)
+        && query.queryKey[1] !== 'health'
+        && query.state?.data !== undefined
+        && !payloadIsLive(query.state.data, liveActivation)
+    })
+  } catch { /* a missing client must not block the health result */ }
+  const held = $membershipSnapshot.get()
+  if (held && !payloadIsLive(held, liveActivation)
+      && membershipDataIdentity(held.readActivation || held.identity) === dataIdentity) {
+    $membershipSnapshot.set(null)
+  }
+}
+
+function recheckStore(dataIdentity) {
+  if (!dataIdentity || !queryClient?.invalidateQueries) return
+  queryClient.invalidateQueries({
+    predicate: query => Array.isArray(query.queryKey)
+      && query.queryKey[0] === ID
+      && query.queryKey[1] === 'health'
+      && query.queryKey[2] === dataIdentity
+  })?.catch?.(() => {})
+}
+
+function cancelUnsettledReads(dataIdentity) {
+  if (!dataIdentity || !queryClient?.getQueryCache) return
+  try {
+    const cache = queryClient.getQueryCache()
+    for (const query of cache?.findAll?.({ predicate: query => queryServesData(query, dataIdentity) }) || []) {
+      if (query.state?.data === undefined) query.cancel?.({ silent: true })
+    }
+  } catch { /* a missing cache must not block the identity change */ }
+}
+
+/** Query key → activation that started the read. Same-key reuse can see it. */
+const readCapture = new Map()
+function noteReadCapture(queryKey, identity) {
+  readCapture.set(JSON.stringify(queryKey), identity)
+  while (readCapture.size > 256) readCapture.delete(readCapture.keys().next().value)
+}
+
+function readCaptureIdentity(queryKey) {
+  return readCapture.get(JSON.stringify(queryKey)) || ''
+}
+
+function refetchStaleUnsettled(dataIdentity) {
+  if (!dataIdentity || !queryClient?.getQueryCache || !queryClient?.invalidateQueries) return
+  let current = ''
+  try { current = membershipIdentityNow() } catch { return }
+  const matches = query => {
+    if (!queryServesData(query, dataIdentity) || query.state?.data !== undefined) return false
+    const captured = readCapture.get(JSON.stringify(query.queryKey))
+    return Boolean(captured) && captured !== current
+  }
+  try {
+    const stale = queryClient.getQueryCache().findAll({ predicate: matches })
+    if (!stale.length) return
+    for (const query of stale) query.cancel?.({ silent: true })
+    queryClient.invalidateQueries({ predicate: matches })?.catch?.(() => {})
+  } catch { /* a missing cache must not block the page */ }
+}
 for (const signal of [host?.state?.gateway, $scopeConnection, $scopeProfile]) {
-  if (signal?.listen) signal.listen(() => $membershipActivation.set(gatewayActivationEpoch()))
+  if (signal?.listen) signal.listen(syncMembershipActivation)
 }
 
 /** `${connection}|${profile}` — the scope a membership read belongs to. */
@@ -9232,8 +9561,101 @@ const membershipIdentityNow = () =>
 const membershipIdentityCurrent = identity => identity === membershipIdentityNow()
 
 /**
+ * Data identity is the verified connection and profile. The activation
+ * generation is how a request proves it still belongs to the gateway that
+ * started it; it is not part of the cache key. A redial of the same backend
+ * and profile therefore keeps the last good read reachable, while a late
+ * response from the previous activation is still refused.
+ *
+ * Only a trailing numeric generation is stripped. Anything else stays intact
+ * so a non-numeric suffix cannot be mistaken for an activation.
+ */
+function membershipDataIdentity(identity = membershipIdentityNow()) {
+  const raw = String(identity ?? '')
+  const cut = raw.lastIndexOf('#')
+  if (cut === -1) return raw
+  return /^\d+$/.test(raw.slice(cut + 1)) ? raw.slice(0, cut) : raw
+}
+
+const membershipDataIdentityNow = () => membershipDataIdentity(membershipIdentityNow())
+
+/**
+ * A stored read may be shown when its connection and profile are the ones on
+ * screen now. The activation that fetched it does not have to be current.
+ */
+function membershipDataVisible(payloadIdentity, viewIdentity = membershipIdentityNow(), readActivation = '') {
+  const shown = membershipDataIdentity(viewIdentity)
+  const payloadData = payloadIdentity == null || payloadIdentity === ''
+    ? ''
+    : membershipDataIdentity(payloadIdentity)
+  if (!shown || payloadData !== shown || shown !== membershipDataIdentityNow()) return false
+  // A read this activation accepted, or a snapshot it wrote, belongs on screen.
+  if (readActivation && readActivation === String(viewIdentity)) return true
+  if (String(payloadIdentity) === String(viewIdentity)) return true
+  // A previous activation's read stays cached. It is shown only after this
+  // activation's health check has confirmed the same store.
+  if (retainedFromEarlierActivation(viewIdentity)) return false
+  return true
+}
+
+/**
+ * A usage report with no activation stamp is an earlier cache: hidden while
+ * this visit is still waiting on /health. A report stamped by this activation
+ * is a read the page accepted, so a failed or missing health check does not
+ * leave Usage loading.
+ */
+function analyticsReadVisible(data, viewIdentity = membershipIdentityNow()) {
+  if (!data) return false
+  if (data.identity == null || data.identity === '') return !retainedFromEarlierActivation(viewIdentity)
+  return membershipDataVisible(data.identity, viewIdentity, data.readActivation || '')
+}
+
+/** Last store fingerprint accepted for a data identity. A change drops reads. */
+const verifiedStoreByData = new Map()
+
+/**
+ * @returns {'same' | 'changed' | 'missing'}
+ * Missing is not a confirmation and does not replace the recorded store.
+ */
+function noteVerifiedStore(dataIdentity, storeId) {
+  if (!dataIdentity || typeof storeId !== 'string' || !storeId) return 'missing'
+  const previous = verifiedStoreByData.get(dataIdentity)
+  let liveActivation = ''
+  try { liveActivation = membershipIdentityNow() } catch { liveActivation = '' }
+  // The first id recorded for this identity describes the reads that follow
+  // it. It does not prove a cache that was accepted while the store was unknown.
+  if (!previous) {
+    verifiedStoreByData.set(dataIdentity, storeId)
+    if (storeHoldByData.get(dataIdentity) === 'pending'
+        && hasRetainedFromEarlierVisit(dataIdentity, liveActivation)) {
+      dropRetainedNotCurrent(dataIdentity, liveActivation)
+    }
+    settleRetainedStore(dataIdentity)
+    return 'same'
+  }
+  verifiedStoreByData.set(dataIdentity, storeId)
+  if (previous !== storeId) return 'changed'
+  settleRetainedStore(dataIdentity)
+  return 'same'
+}
+
+function dropReadsForStoreChange(dataIdentity) {
+  forgetQuarantine(dataIdentity)
+  const matches = query => queryServesData(query, dataIdentity) && query.queryKey[1] !== 'health'
+  try {
+    // Reset clears the other store's payload and refetches what is on screen.
+    // Health itself is left in place: it is the observation that detected the change.
+    const pending = queryClient.resetQueries?.({ predicate: matches })
+    pending?.catch?.(() => {})
+  } catch { /* a missing client must not block the health result */ }
+  const held = $membershipSnapshot.get()
+  if (held && membershipDataIdentity(held.identity) === dataIdentity) $membershipSnapshot.set(null)
+}
+
+/**
  * Kept for callers that compare a scope plus a generation separately. The pane
  * itself uses `membershipIdentityCurrent`, which folds both into one string.
+ * Read caches use `membershipDataIdentity`; this check is request acceptance.
  */
 const membershipScopeCurrent = (scope, generation) =>
   membershipScopeNow() === scope && gatewayActivationEpoch() === generation
@@ -9455,11 +9877,14 @@ const latestMembershipRead = new Map()
 function membershipQuery(native = false, identity = membershipIdentityNow(),
                          generation = gatewayActivationEpoch(), operation = null) {
   return {
-    // The identity is in the key: a result cached for one gateway, profile or
-    // activation is not reusable by another, so a switch or a re-activation
-    // cannot serve the previous one's answer.
-    queryKey: [ID, 'membership-accounts', identity, native ? 'native' : 'stored', operation],
+    // The connection and profile are in the key. A re-activation of that same
+    // pair reuses the last accepted list; the query function still refuses a
+    // body that belongs to an earlier activation.
+    queryKey: [ID, 'membership-accounts', membershipDataIdentity(identity), native ? 'native' : 'stored', operation],
     queryFn: async () => {
+      noteReadCapture(
+        [ID, 'membership-accounts', membershipDataIdentity(identity), native ? 'native' : 'stored', operation],
+        identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Membership connection changed.')
       const read = ++membershipReadSerial
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
@@ -9471,9 +9896,11 @@ function membershipQuery(native = false, identity = membershipIdentityNow(),
       const accounts = membershipAccounts(result)   // throws on a malformed envelope
       // Only successful reads advance the watermark, and an older response
       // must never move it backwards after a newer request has succeeded.
-      if (read > (latestMembershipRead.get(identity) || 0)) {
+      const dataId = membershipDataIdentity(identity)
+      if (read > (latestMembershipRead.get(dataId) || 0)) {
+        latestMembershipRead.set(dataId, read)
         latestMembershipRead.set(identity, read)
-        if (latestMembershipRead.size > 128) latestMembershipRead.delete(latestMembershipRead.keys().next().value)
+        while (latestMembershipRead.size > 128) latestMembershipRead.delete(latestMembershipRead.keys().next().value)
       }
       // `at` is when this answer arrived: the reading's age only stays true
       // while it is measured from the answer, not from when the server priced it.
@@ -9486,9 +9913,11 @@ function membershipQuery(native = false, identity = membershipIdentityNow(),
 
 function membershipPlansQuery(identity = membershipIdentityNow(),
                               generation = gatewayActivationEpoch()) {
+  const queryKey = [ID, 'membership-plans', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'membership-plans', identity],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       membershipTrace({ method: 'GET', path: '/membership/plans', identity, generation, outcome: 'start' })
       const result = await rest('/membership/plans')
@@ -9496,14 +9925,20 @@ function membershipPlansQuery(identity = membershipIdentityNow(),
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       return { ...result, identity }
     },
-    retry: false, staleTime: 300_000
+    retry: false, staleTime: 300_000,
+    refetchInterval: query => {
+      const data = query?.state?.data || query
+      return data?.central?.refresh_pending ? 10_000 : false
+    }
   }
 }
 
 function weatherQuery(identity = membershipIdentityNow(), native = false) {
+  const queryKey = [ID, 'allowance-weather', membershipDataIdentity(identity), native ? 'native' : 'stored']
   return {
-    queryKey: [ID, 'allowance-weather', identity, native ? 'native' : 'stored'],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       const result = await rest(`/allowance/weather${native ? '?native=true' : ''}`)
@@ -9517,13 +9952,18 @@ function weatherQuery(identity = membershipIdentityNow(), native = false) {
   }
 }
 
-function digestQuery(identity = membershipIdentityNow(), days = 30, lang = 'en') {
+function digestQuery(identity = membershipIdentityNow(), days = 30, lang = 'en', selected = []) {
+  const ids = [...selected].sort()
+  const queryKey = [ID, 'digest-report', membershipDataIdentity(identity), days, lang, ...ids]
   return {
-    queryKey: [ID, 'digest-report', identity, days, lang],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
-      const result = await rest(`/reports/digest?days=${days}&lang=${lang}`)
+      const params = new URLSearchParams({ days: String(days), lang })
+      if (ids.length) params.set('selected', ids.join(','))
+      const result = await rest(`/reports/digest?${params}`)
       if (!result || result.ok === false) throw new Error(result?.error || 'Report is unavailable.')
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       return { ...result, identity }
@@ -10919,12 +11359,14 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
     ] }) : null
 
   const expandedState = useValue($membershipExpanded)
-  const expanded = expandedState.origin === identity && expandedState.ids.includes(account.id)
+  const expandedData = membershipDataIdentity(identity)
+  const expanded = membershipDataIdentity(expandedState.origin) === expandedData
+    && expandedState.ids.includes(account.id)
   const bodyId = `wm-card-body-${account.id}`
   const toggleExpanded = () => {
     const current = $membershipExpanded.get()
-    const ids = current.origin === identity ? current.ids : []
-    $membershipExpanded.set({ origin: identity,
+    const ids = membershipDataIdentity(current.origin) === expandedData ? current.ids : []
+    $membershipExpanded.set({ origin: expandedData,
       ids: ids.includes(account.id) ? ids.filter(id => id !== account.id) : [...ids, account.id] })
   }
   const identityLabel = membershipIdentityLabel(account, t)
@@ -11251,9 +11693,8 @@ function membershipReadFailures(accounts) {
 }
 
 function MembershipsPage() {
-  // The identity is reactive: switching gateway or profile, or a re-activation
-  // of the same gateway, re-renders this page with a different value, which
-  // re-keys every membership query and re-stamps every piece of local state.
+  // The identity is reactive. Switching gateway or profile selects another
+  // cache. Re-activating the same pair keeps the list and refreshes it.
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
   const plans = useQuery(membershipPlansQuery(identity))
@@ -11265,6 +11706,7 @@ function MembershipsPage() {
   const rawNotice = useValue($membershipNotice)
   const rawBusy = useValue($membershipBusy)
   const snapshot = useValue($membershipSnapshot)
+  const retainedStore = useValue($retainedStore)
   const target = useValue($membershipTarget)
   // Every hook runs on every render: no conditional useValue here.
   const catalogue = plans.data || {}
@@ -11275,15 +11717,17 @@ function MembershipsPage() {
   const draft = rawDraft && rawDraft.origin === identity ? rawDraft : null
   const notice = rawNotice && rawNotice.origin === identity ? rawNotice : null
   const busy = membershipBusyKey(rawBusy, identity)
-  const current = snapshot && snapshot.identity === identity ? snapshot : null
+  const current = snapshot && membershipDataVisible(snapshot.identity, identity, snapshot.readActivation) ? snapshot : null
 
-  // A change of identity is a different backend, not a refresh. Only state that
-  // belongs elsewhere is dropped, so the effect can never delete a draft that
-  // was opened in the identity now on screen.
+  // A different connection or profile drops the list. A re-activation of the
+  // same mounted page does not: drafts and in-flight actions stay tied to the
+  // activation that started them, and the accounts already on screen stay.
+  const paneData = useRef(null)
   useEffect(() => {
     if (!membershipIdentityCurrent(identity)) return
+    const dataId = membershipDataIdentity(identity)
     const held = $membershipSnapshot.get()
-    if (held && held.identity !== identity) $membershipSnapshot.set(null)
+    if (held && membershipDataIdentity(held.identity) !== dataId) $membershipSnapshot.set(null)
     const typed = $membershipDraft.get()
     if (typed && typed.origin !== identity) $membershipDraft.set(null)
     const custom = $customPlanDraft.get()
@@ -11296,6 +11740,8 @@ function MembershipsPage() {
     if (working && working.origin !== identity) $membershipBusy.set(null)
     const queued = $membershipTarget.get()
     if (queued && queued.origin !== identity) $membershipTarget.set(null)
+    if (paneData.current === dataId) return
+    paneData.current = dataId
     $membershipNative.set(false)
     $membershipAttentionOnly.set(false)
     $membershipExpanded.set({ origin: null, ids: [] })
@@ -11306,20 +11752,27 @@ function MembershipsPage() {
   }, [identity])
 
   useEffect(() => {
-    if (!accounts.data) return
-    // Stamped with the identity that produced it; never adopted from another.
-    if (accounts.data.identity !== identity || !membershipIdentityCurrent(identity) ||
-        accounts.data.read !== latestMembershipRead.get(identity)) return
-    $membershipSnapshot.set({ identity, accounts: accounts.data.accounts, at: accounts.data.at,
-                              store: accounts.data.store, notes: accounts.data.notes })
-  }, [accounts.data, identity])
+    if (!accounts.data || !membershipIdentityCurrent(identity)) return
+    if (!membershipDataVisible(accounts.data.identity, identity)) return
+    const dataId = membershipDataIdentity(identity)
+    const watermark = Math.max(
+      latestMembershipRead.get(dataId) || 0,
+      latestMembershipRead.get(accounts.data.identity) || 0)
+    if (accounts.data.read !== watermark) return
+    $membershipSnapshot.set({
+      identity: dataId, readActivation: identity, accounts: accounts.data.accounts, at: accounts.data.at,
+      store: accounts.data.store, notes: accounts.data.notes
+    })
+    // retainedStore: opening the store gate does not change the cached body,
+    // and this copy is what the pane renders.
+  }, [accounts.data, identity, retainedStore])
 
   // Sorted copy: membershipAccounts returns the live cached array, so sort
   // must not run on it directly. Cards, jump navigation, attention and the
   // filtered list all derive from here and share the order.
   const list = current ? [...membershipAccounts(current)].sort(compareMembershipAccounts) : []
   const accountsReady = !!current
-  const weatherCurrent = weather.data?.identity === identity && membershipIdentityCurrent(identity)
+  const weatherCurrent = membershipDataVisible(weather.data?.identity, identity)
   const weatherById = new Map(
     ((weatherCurrent ? weather.data.accounts : []) || []).map(entry => [entry.account_id, entry]))
   const weatherError = weather.error && membershipIdentityCurrent(identity) ? weather.error : null
@@ -11348,9 +11801,10 @@ function MembershipsPage() {
     }
     if (attentionOnly && !attentionIds.has(target.accountId)) $membershipAttentionOnly.set(false)
     const held = $membershipExpanded.get()
-    const ids = held.origin === identity ? held.ids : []
+    const expandedData = membershipDataIdentity(identity)
+    const ids = membershipDataIdentity(held.origin) === expandedData ? held.ids : []
     if (!ids.includes(target.accountId)) {
-      $membershipExpanded.set({ origin: identity, ids: [...ids, target.accountId] })
+      $membershipExpanded.set({ origin: expandedData, ids: [...ids, target.accountId] })
     }
     for (const group of ['plan', 'allowances', 'advanced']) membershipGroupClosed.delete(`${target.accountId}:${group}`)
     const nav = { ...target }
@@ -11411,8 +11865,9 @@ function MembershipsPage() {
         const payload = await queryClient.fetchQuery({
           ...membershipQuery($membershipNative.get(), captured, generation, operation), staleTime: 0 })
         if (membershipOperationCurrent(captured, operation)) {
-          if (payload.read === latestMembershipRead.get(captured)) {
-            $membershipSnapshot.set({ identity: captured, accounts: payload.accounts,
+          const dataId = membershipDataIdentity(captured)
+          if (payload.read === (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) {
+            $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
                                       at: payload.at, store: payload.store, notes: payload.notes })
           }
           setMembershipNotice(captured, 'good', t('memSaved'), operation, key)
@@ -11437,7 +11892,7 @@ function MembershipsPage() {
   const onAction = (kind, account, value, label) => {
     // Defence in depth: the list is already gated by identity, but a click can
     // land between a switch and the re-render.
-    if (!current || current.identity !== membershipIdentityNow()) return refuse()
+    if (!current || current.identity !== membershipDataIdentityNow()) return refuse()
     if (membershipBusyKey($membershipBusy.get(), identity)) return refuseBusy()
     // Draft-opening kinds never write, so they need no revision; every other
     // kind must prove one. An allowlist (not a writer denylist) so a future
@@ -11561,15 +12016,17 @@ function MembershipsPage() {
       const result = await membershipWrite('POST', '/membership/discover?native=true')
       if (!membershipOperationCurrent(captured, operation)) return
       if (Array.isArray(result?.accounts)) {
-        $membershipSnapshot.set({ identity: captured, accounts: result.accounts, at: Date.now(),
+        $membershipSnapshot.set({ identity: membershipDataIdentity(captured), readActivation: captured, accounts: result.accounts, at: Date.now(),
                                   store: result.store || null, notes: result.notes || [] })
       }
       const summary = t('memDiscovered', result.discovered ?? 0, result.added?.length ?? 0, result.updated?.length ?? 0)
       $membershipNative.set(true)
       try {
         const payload = await queryClient.fetchQuery({ ...membershipQuery(true, captured, generation, operation), staleTime: 0 })
-        if (!membershipOperationCurrent(captured, operation) || payload.read !== latestMembershipRead.get(captured)) return
-        $membershipSnapshot.set({ identity: captured, accounts: payload.accounts,
+        const dataId = membershipDataIdentity(captured)
+        if (!membershipOperationCurrent(captured, operation) ||
+            payload.read !== (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) return
+        $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
                                   at: payload.at, store: payload.store, notes: payload.notes })
         setMembershipNotice(captured, 'good', summary, operation)
       } catch (readError) {
@@ -11600,9 +12057,11 @@ function MembershipsPage() {
       membershipTrace({ method: 'GET', path: '/membership/accounts?native=true',
                         identity: captured, generation, outcome: 'refresh' })
       const payload = await queryClient.fetchQuery({ ...membershipQuery(true, captured, generation, operation), staleTime: 0 })
-      if (!membershipOperationCurrent(captured, operation) || payload.read !== latestMembershipRead.get(captured)) return
+      const dataId = membershipDataIdentity(captured)
+      if (!membershipOperationCurrent(captured, operation) ||
+          payload.read !== (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) return
       $membershipNative.set(true)
-      $membershipSnapshot.set({ identity: captured, accounts: payload.accounts,
+      $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
                                 at: payload.at, store: payload.store, notes: payload.notes })
       await invalidateWeatherFor(captured)
       // A refresh that could not read every account is not a clean sweep.
@@ -11859,6 +12318,7 @@ const REPORTS_CSS = `
   border-radius:5px;background:var(--ui-fill-secondary);font-size:12px;overflow-wrap:anywhere}
 .wm-report-feedback[role="alert"]{border-inline-start-color:var(--ui-error)}
 .wm-digest{display:grid;gap:10px;padding:12px 0}
+.wm-digest .wm-project-name{display:inline-flex;align-items:center;gap:5px;min-width:0}
 .wm-digest-overview{display:grid;gap:10px;padding:14px;border:1px solid var(--ui-stroke-secondary);
   border-radius:9px;background:var(--ui-fill-secondary);min-width:0}
 .wm-digest-overview h3{font-size:13px;font-weight:650;margin:0}
@@ -11972,7 +12432,29 @@ function digestStatusCell(section, rowIndex, cell, t) {
   ].filter(Boolean) })
 }
 
+// Display qualifiers belong in coverage and methodology, not on figures.
+// Keep the original report and Markdown intact for export.
+function digestDisplayValue(value) {
+  return typeof value === 'string' ? value.replace(/^[≥≈]\s*(?=[£$€¥\d−-])/, '') : value
+}
+// Project report rows retain their full export text; only the preview is shortened.
+function projectFromReportCell(cell, t) {
+  const value = String(cell ?? '')
+  for (const [kind, label] of [['repository', t('projectRepository')], ['directory', t('projectDirectory')]]) {
+    const suffix = ` (${label})`
+    if (value.endsWith(suffix)) {
+      const path = value.slice(0, -suffix.length)
+      return { id: `${kind}\0${path}`, path, kind }
+    }
+  }
+  if (value === t('projectUnattributed')) return { id: 'unattributed', path: '', kind: 'unattributed' }
+  return { id: `unknown\0${value}`, path: value, kind: 'unknown' }
+}
 function digestTable(section, t) {
+  const isProject = section.id === 'projects' || section.id === 'months'
+  const projectRows = isProject ? (section.rows || []).map((row, index) =>
+    section.row_meta?.[index]?.project || projectFromReportCell(row[0], t)) : []
+  const labels = projectLabels(projectRows, t)
   return jsx('div', { className: 'wm-digest-table-wrap', role: 'region',
     'aria-label': section.heading, tabIndex: 0, children: jsxs('table', { children: [
     jsx('thead', { children: jsx('tr', { children: (section.columns || [])
@@ -11980,12 +12462,15 @@ function digestTable(section, t) {
     jsx('tbody', { children: (section.rows || [])
       .map((row, index) => jsx('tr', { children: row
         .map((cell, cellIndex) => {
+          if (isProject && cellIndex === 0) return jsx('td', { children: jsx(ProjectDisplayName, {
+            row: projectRows[index], label: section.row_meta?.[index]?.label || labels.get(projectRows[index].id),
+            tipId: `digest-${section.id}-${index}`, t }) }, `c${cellIndex}`)
           const named = cellIndex === 0 ? digestNameCell(section.id, cell, t) : null
           if (named) return jsx('td', { title: named.title, children: named.text }, `c${cellIndex}`)
           if (section.id === 'allowances' && cellIndex === row.length - 1) {
             return jsx('td', { children: digestStatusCell(section, index, cell, t) }, `c${cellIndex}`)
           }
-          return jsx('td', { children: cell }, `c${cellIndex}`)
+          return jsx('td', { children: digestDisplayValue(cell) }, `c${cellIndex}`)
         }) }, `r${index}`)) }),
   ] }) })
 }
@@ -12002,7 +12487,7 @@ function DigestPreview({ report }) {
   const usage = sections.find(section => section.id === 'usage')
   const value = sections.find(section => section.id === 'value')
   const summary = [usage?.lines?.[0], value?.lines?.[0]].filter(Boolean)
-  const icons = { usage: '↗', models: '◈', providers: '◎', value: '≈', spending: '$',
+  const icons = { usage: '↗', models: '◈', providers: '◎', value: '↗', spending: '$',
     fees: '¤', allowances: '◷', changes: '↕', coverage: '✓', methodology: 'i' }
   return jsxs('div', { className: 'wm-digest', children: [
     jsxs('section', { className: 'wm-digest-overview', 'aria-label': t('rpSummary'), children: [
@@ -12011,11 +12496,10 @@ function DigestPreview({ report }) {
         jsx('p', { className: 'wm-digest-period', children: report?.period?.label || '' }),
         jsx('p', { className: 'wm-digest-generated', children: fmtDay(report?.generated_at) }),
       ] }),
-      jsx('p', { className: 'wm-digest-evidence', children: t('rpEvidenceNote') }),
       summary.length ? jsxs('div', { className: 'wm-digest-summary', children: summary.map((line, index) =>
         jsxs('div', { className: 'wm-digest-stat', children: [
           jsx('span', { children: line.label }),
-          jsx('strong', { children: line.value }),
+          jsx('strong', { children: digestDisplayValue(line.value) }),
         ] }, `summary${index}`)) }) : null,
     ] }),
     ...sections.map(section => section.id === 'methodology'
@@ -12048,7 +12532,7 @@ function DigestPreview({ report }) {
         (section.lines || []).length ? jsxs('ul', { className: 'wm-digest-lines',
           children: section.lines.map((line, index) => jsxs('li', { children: [
             jsx('span', { children: line.label }),
-            jsx('span', { children: line.value }),
+            jsx('span', { children: digestDisplayValue(line.value) }),
           ] }, `l${index}`)) }) : null,
         section.notes_first ? null : digestNotesList(section),
       ] }, section.id)),
@@ -12069,33 +12553,319 @@ function ReportsPeriodSwitch({ days, onChange, t }) {
         onClick: () => onChange(optionValue) }, optionValue)) })
 }
 
+const $projectDays = atom(30)
+const $projectSelection = atom([])
+function projectsQuery(identity, days, selected = [], enabled = true) {
+  const ids = [...selected].sort()
+  const key = [ID, 'projects', membershipDataIdentity(identity), days, ...ids]
+  return { queryKey: key, enabled, retry: false, staleTime: 30000, refetchInterval: 60000,
+    queryFn: async () => {
+      noteReadCapture(key, identity)
+      if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
+      const params = new URLSearchParams({ days: String(days) })
+      if (ids.length) params.set('selected', ids.join(','))
+      const result = await rest(`/projects?${params}`)
+      if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
+      if (!result || result.ok === false) throw new Error('Projects unavailable.')
+      return { ...result, identity }
+    } }
+}
+function projectName(row, t) {
+  if (row.kind === 'unattributed') return t('projectUnattributed')
+  const parts = String(row.path || '').replace(/\\/g, '/').split('/').filter(Boolean)
+  return `${parts[parts.length - 1] || row.path} · ${row.path} (${t(row.kind === 'repository' ? 'projectRepository' : 'projectDirectory')})`
+}
+function projectFriendlyName(row, t) {
+  if (row.kind === 'unattributed') return t('projectUnattributed')
+  const parts = String(row.path || '').replace(/\\/g, '/').split('/').filter(Boolean)
+  const name = (parts[parts.length - 1] || row.path || '').replace(/\s+/g, ' ').trim()
+  return name || row.path
+}
+
+// Stable suffixes distinguish equal names without exposing paths by default.
+function projectLabels(rows, t) {
+  const groups = new Map(), labels = new Map()
+  for (const row of rows) {
+    if (!row || labels.has(row.id)) continue
+    const name = projectFriendlyName(row, t)
+    labels.set(row.id, name)
+    const group = groups.get(name) || []
+    group.push(row); groups.set(name, group)
+  }
+  const used = new Set(groups.keys())
+  for (const [name, group] of groups) {
+    if (group.length < 2) continue
+    group.sort((a, b) => {
+      const left = `${a.path || ''}\0${a.kind || ''}\0${a.id}`
+      const right = `${b.path || ''}\0${b.kind || ''}\0${b.id}`
+      return left < right ? -1 : left > right ? 1 : 0
+    })
+    let suffix = 1
+    for (const row of group) {
+      let label = `${name} · ${suffix++}`
+      while (used.has(label)) label = `${name} · ${suffix++}`
+      used.add(label)
+      labels.set(row.id, label)
+    }
+  }
+  return labels
+}
+function projectKindLabel(row, t) {
+  return t(row.kind === 'repository' ? 'projectRepository'
+    : row.kind === 'directory' ? 'projectDirectory' : 'projectUnknownKind')
+}
+function ProjectDisplayName({ row, label, tipId, t }) {
+  if (!row) return null
+  const display = label || projectFriendlyName(row, t)
+  if (row.kind === 'unattributed' || !row.path) return jsx('span', { children: display })
+  const kind = projectKindLabel(row, t)
+  return jsxs('span', { className: 'wm-project-name', children: [
+    jsx('span', { children: display }),
+    jsx(InfoTip, { id: tipId, label: t('projectDetailsLabel', display),
+      text: t('projectDetailsText', row.path, kind), wide: true, floating: true, preserveWhitespace: true })
+  ] })
+}
+function ProjectPicker({ rows, selected, onChange, t, ready = true }) {
+  const labels = projectLabels(rows, t)
+  // A selection survives period changes, but the options list only covers
+  // the current period: name the invisible remainder instead of silently
+  // filtering to it. Gated on settled options so the note never flashes
+  // while the new period is still loading.
+  const absent = ready ? selected.filter(id => !rows.some(row => row.id === id)) : []
+  return jsxs('fieldset', { className: 'wm-project-picker', children: [
+    jsx('legend', { children: t('projectSelect') }),
+    jsx('button', { type: 'button', className: 'wm-button', onClick: () => onChange([]), children: t('projectAll') }),
+    absent.length ? jsx('p', { className: 'wm-subtle', role: 'status', children: t('projectSelectedAbsent', absent.length) }, 'absent-note') : null,
+    ...rows.map(row => jsxs('span', { className: 'wm-project-option', children: [
+      jsxs('label', { children: [
+        jsx('input', { type: 'checkbox', checked: selected.includes(row.id), onChange: e => onChange(e.target.checked
+          ? [...selected, row.id] : selected.filter(id => id !== row.id)) }),
+        jsx('span', { children: labels.get(row.id) })
+      ] }),
+      row.kind !== 'unattributed' && row.path ? jsx(InfoTip, { id: `project-picker-${row.id}`,
+        label: t('projectDetailsLabel', labels.get(row.id)),
+        text: t('projectDetailsText', row.path, projectKindLabel(row, t)), wide: true, preserveWhitespace: true }) : null
+    ] }, row.id))
+  ] })
+}
+const PROJECTS_CSS = `
+.wm-product .wm-project-picker{display:flex;gap:10px;flex-wrap:wrap;align-items:center;border:0;padding:0;margin:0;min-width:0}
+.wm-product .wm-project-option,.wm-product .wm-project-name{display:inline-flex;align-items:center;gap:5px;min-width:0}
+.wm-product .wm-project-picker legend{font-weight:600;margin-bottom:8px}.wm-product .wm-project-picker label{display:flex;align-items:center;gap:5px;max-width:100%;overflow-wrap:anywhere}
+.wm-product .wm-project-table{width:100%;border-collapse:collapse;font-size:12px}.wm-product .wm-project-table th,.wm-product .wm-project-table td{padding:9px;text-align:left;border-bottom:1px solid var(--wm-border)}
+.wm-product .wm-project-table th{color:var(--ui-text-secondary)}.wm-product .wm-project-scroll{overflow-x:auto}.wm-product .wm-project-grid{display:grid;gap:16px}
+`
+function projectExpenditure(row) {
+  const low = finiteValue(row?.api_expenditure_usd), high = finiteValue(row?.api_expenditure_usd_high)
+  if (low == null) return '—'
+  return high != null && high > low ? `${analyticMoney(low)}–${analyticMoney(high)}` : analyticMoney(low)
+}
+function projectCache(row) {
+  if (row.cache_read_state === 'unknown' && row.cache_write_state === 'unknown') return '—'
+  return fmtTokens(num(row.cache_read_tokens) + num(row.cache_write_tokens))
+}
+function downloadProjectsCsv(data, t) {
+  const head = [t('projectTitle'), t('projectCalls'), t('projectTokens'), t('projectApi'), t('projectSpend')]
+  const rows = (data.projects || []).map(row => [projectName(row,t), row.calls, row.tokens,
+    row.economics?.api_equivalent_basis === 'exact' ? row.list_usd : '',
+    row.api_expenditure_basis === 'exact' && !row.api_expenditure_usd_high && !row.api_expenditure_lower ? row.api_expenditure_usd : ''])
+  const csv = [head, ...rows].map(row => row.map(csvCell).join(',')).join('\n') + '\n'
+  const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}))
+  const a = document.createElement('a'); a.href = url; a.download = `spend-sense-projects-${dayKey()}.csv`
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000)
+}
+function projectTable(rows, columns, t) {
+  return jsx('div', { className: 'wm-project-scroll', role:'region', tabIndex:0, 'aria-label':t('projectTitle'), children: jsxs('table', { className: 'wm-project-table', children: [
+    jsx('thead', { children: jsx('tr', { children: columns.map(([label]) => jsx('th', { scope: 'col', children: label }, label)) }) }),
+    jsx('tbody', { children: rows.map((row, index) => jsx('tr', { children: columns.map(([label, value]) => jsx('td', { children: value(row) }, label)) }, index)) })
+  ] }) })
+}
+function ProjectsPage() {
+  const t = usePluginI18n(ID), identity = useValue($membershipIdentity)
+  useValue($retainedStore)
+  const days = useValue($projectDays), selected = useValue($projectSelection)
+  useEffect(() => { $projectSelection.set([]) }, [identity])
+  const all = useQuery(projectsQuery(identity, days))
+  const filtered = useQuery(projectsQuery(identity, days, selected, selected.length > 0))
+  const source = selected.length ? filtered : all
+  const data = membershipDataVisible(source.data?.identity, identity) ? source.data : null
+  const optionsReady = membershipDataVisible(all.data?.identity, identity)
+  const options = optionsReady ? all.data.projects || [] : []
+  const labels = projectLabels(options.length ? options : (data?.projects || []), t)
+  const [trend, setTrend] = useState({ trendMetric: 'tokens', trendIndex: null })
+  const dispatch = action => {
+    if (action.type === 'set') setTrend(v => ({ ...v, [action.key]: action.value }))
+    if (action.type === 'trend-step' && action.total) setTrend(v => ({ ...v, trendIndex: (action.index + action.direction + action.total) % action.total }))
+  }
+  const method = jsx(InfoTip, { id: 'project-method', label: t('infoLabel'), text: t('projectMethod'), wide: true })
+  const totals = data?.totals
+  return jsx(ProductShell, { pageStyles: PROJECTS_CSS, children: jsxs('main', { className: 'wm-shell wm-project-grid', children: [
+    jsx(ProductHeader, { title: t('projectTitle'), actions: jsxs('div', { className:'wm-topactions', children:[method, jsx(ProductButton, { type:'button', className:'wm-button', disabled:source.isFetching, onClick:()=>{ all.refetch(); if(selected.length) filtered.refetch() }, children:t('usageRefresh') }), jsx(ProductButton, { type:'button', className:'wm-button', disabled:!data, onClick:()=>downloadProjectsCsv(data,t), children:t('projectCsv') })] }) }),
+    jsx(AnalyticsSegments, { label: t('projectPeriod'), value: String(days), options: [['1','1d'],['7','7d'],['30','30d'],['90','90d'],['365','365d']], onChange: v => $projectDays.set(Number(v)) }),
+    jsx(ProjectPicker, { rows: options, selected, onChange: value => $projectSelection.set(value), t, ready: optionsReady }),
+    source.error ? jsx('p', { role: 'alert', children: t('projectError') }) : null,
+    !data && !source.error ? jsx('p', { role: 'status', children: t('usageLoading') }) : null,
+    data && !selected.length && !(data.projects || []).length ? jsx('p', { role: 'status', children: t('projectEmpty') }) : null,
+    totals ? jsxs('div', { className: 'wm-product-summary wm-usage-grid wm-usage-summary', children: [
+      jsx(AnalyticsKpiCard, { kpi: 'usage-api', icon: 'estimate', label: t('projectApi'), figure: analyticsListDisplay(totals, true) }),
+      jsx(AnalyticsKpiCard, { kpi: 'usage-benefit', icon: 'recorded', label: t('projectSpend'), figure: projectExpenditure(totals) }),
+      jsx(AnalyticsKpiCard, { kpi: 'usage-tokens', icon: 'models', label: t('projectTokens'), figure: fmtTokens(totals.tokens) }),
+      jsx(AnalyticsKpiCard, { kpi: 'usage-calls', icon: 'calls', label: t('projectCalls'), figure: exactTokens(totals.calls) })
+    ] }) : null,
+    data ? jsx(AnalyticsPanel, { number: '01', title: t('projectComparison'), children: projectTable(data.projects || [], [
+      [t('projectTitle'), r => jsx(ProjectDisplayName, { row:r, label:labels.get(r.id), tipId:`project-table-${r.id}`, t })], [t('projectApi'), r => analyticsListDisplay(r,true)],
+      [t('projectSpend'), r => projectExpenditure(r)], [t('projectCalls'), r => exactTokens(r.calls)],
+      [t('projectTokens'), r => fmtTokens(r.tokens)], [t('projectCache'), r => projectCache(r)]
+    ], t) }) : null,
+    data ? jsx(AnalyticsTrendChart, { data, state: trend, dispatch }) : null,
+    data ? jsx(AnalyticsPanel, { number: '03', title: t('projectModels'), children: projectTable(data.by_model || [], [
+      [t('projectModels'), r => modelDisplayName(r.model)], [t('projectProvider'), r => r.provider],
+      [t('projectCalls'), r => exactTokens(r.calls)], [t('projectApi'), r => analyticsListDisplay(r,true)]
+    ], t) }) : null
+  ].filter(Boolean) }) })
+}
+function projectReport(data, days, t, allProjects = data.projects || []) {
+  const labels = projectLabels([...allProjects, ...(data.projects || [])], t)
+  const projectsById = new Map((data.projects || []).map(row => [row.id, row]))
+  const names = new Map((data.projects || []).map(row => [row.id, projectName(row,t)]))
+  const columns = [t('projectTitle'), t('projectCalls'), t('projectTokens'), t('projectApi'), t('projectSpend'), t('projectCoverage')]
+  const rows = (data.projects || []).map(row => [names.get(row.id), exactTokens(row.calls), fmtTokens(row.tokens), analyticsListDisplay(row,true), projectExpenditure(row), `${row.expenditure_calls ?? 0}/${row.calls ?? 0}`])
+  const modelColumns = [t('projectModels'), t('projectProvider'), t('projectCalls'), t('projectApi')]
+  const modelRows = (data.by_model || []).map(row => [modelDisplayName(row.model), row.provider, exactTokens(row.calls), analyticsListDisplay(row,true)])
+  const monthColumns = [t('projectTitle'), t('projectMonth'), t('projectSpend'), t('projectCoverage')]
+  const monthRows = (data.project_months || []).map(row => [names.get(row.id), row.month, projectExpenditure(row), `${row.expenditure_calls ?? 0}/${row.calls ?? 0}`])
+  const table = (cols, values) => [cols.join(' | '), cols.map(() => '---').join(' | '), ...values.map(row => row.map(cell => String(cell ?? '').replace(/\|/g,'\\|').replace(/\n/g,' ')).join(' | '))].join('\n')
+  const markdown = `# ${t('projectReport')}\n\n${days}d\n\n## ${t('projectComparison')}\n\n${table(columns,rows)}\n\n## ${t('projectMonthly')}\n\n${table(monthColumns,monthRows)}\n\n## ${t('projectModels')}\n\n${table(modelColumns,modelRows)}\n\n## ${t('usageMethodologyTitle')}\n\n${t('projectMethod')}\n`
+  return { markdown, filename: `spend-sense-projects-${days}d.md`, generated_at: new Date().toISOString(), period: { label: `${days}d` }, sections: [
+    { id:'projects', heading:t('projectComparison'), kind:'table', columns, rows,
+      row_meta:(data.projects || []).map(project => ({project, label:labels.get(project.id)})) },
+    { id:'months', heading:t('projectMonthly'), kind:'table', columns:monthColumns, rows:monthRows,
+      row_meta:(data.project_months || []).map(row => ({project:projectsById.get(row.id), label:labels.get(row.id)})) },
+    { id:'project-models', heading:t('projectModels'), kind:'table', columns:modelColumns, rows:modelRows },
+    { id:'methodology', heading:t('usageMethodologyTitle'), kind:'notes', notes:[t('projectMethod')] }
+  ] }
+}
+function ProjectReportsPage({ onBack }) {
+  const t = usePluginI18n(ID), identity = useValue($membershipIdentity)
+  useValue($retainedStore)
+  const [days, setDays] = useState(30), [selection, setSelection] = useState({ identity, ids: [] }), [generated, setGenerated] = useState(null), [feedback, setFeedback] = useState(null)
+  const selected = selection.identity === identity ? selection.ids : []
+  const optionsQuery = useQuery(projectsQuery(identity, days))
+  const query = useQuery(projectsQuery(identity, days, selected, false))
+  const optionsReady = membershipDataVisible(optionsQuery.data?.identity, identity)
+  const options = optionsReady ? optionsQuery.data.projects || [] : []
+  const language = uiLocale(t)
+  const selectionKey = [...selected].sort().join(',')
+  const scope = useRef({ identity, language, days, selectionKey, generation: 0 })
+  if (scope.current.identity !== identity || scope.current.language !== language
+      || scope.current.days !== days || scope.current.selectionKey !== selectionKey) {
+    scope.current = { identity, language, days, selectionKey, generation: scope.current.generation + 1 }
+  }
+  const report = generated && generated.identity === identity && generated.language === language && generated.days === days && generated.selection === selectionKey ? generated.report : null
+  // Action feedback carries the digest page's scope: a late copy/download
+  // completion can never announce against a newer period, selection,
+  // language or connection. Separate from the generate guard above, so
+  // starting one action never cancels the other's in-flight work.
+  const actionGeneration = useRef(0)
+  const actionScope = useRef({ identity, language, days, selectionKey, generation: 0 })
+  actionScope.current = { ...actionScope.current, identity, language, days, selectionKey }
+  const visibleFeedback = feedback?.identity === identity && feedback?.language === language
+    && feedback?.days === days && feedback?.selection === selectionKey ? feedback : null
+  useEffect(() => {
+    actionScope.current = { identity, language, days, selectionKey, generation: ++actionGeneration.current }
+    setFeedback(null)
+  }, [identity, language, days, selectionKey])
+  const clearActionFeedback = () => {
+    actionScope.current = { identity, language, days, selectionKey, generation: ++actionGeneration.current }
+    setFeedback(null)
+  }
+  const runReportAction = action => {
+    const run = { identity, language, days, selectionKey, generation: ++actionGeneration.current }
+    actionScope.current = run
+    setFeedback(null)
+    return action(notice => {
+      const current = actionScope.current
+      if (current.generation === run.generation
+          && current.identity === run.identity && current.language === run.language
+          && current.days === run.days && current.selectionKey === run.selectionKey) {
+        setFeedback({ ...notice, identity: run.identity, language: run.language,
+          days: run.days, selection: run.selectionKey })
+        return true
+      }
+      return false
+    })
+  }
+  const generate = async () => {
+    const generation = ++scope.current.generation
+    setGenerated(null); clearActionFeedback()
+    const failure = () => setFeedback({ kind:'error', message:t('projectError'),
+      identity, language, days, selection:selectionKey })
+    try {
+      const result = await query.refetch()
+      if (scope.current.generation !== generation || !membershipIdentityCurrent(identity)) return
+      if (!result.error && !result.isError && result.data) setGenerated({ identity, language, days, selection:selectionKey, report:projectReport(result.data, days, t, options) })
+      else failure()
+    } catch {
+      if (scope.current.generation === generation && membershipIdentityCurrent(identity)) failure()
+    }
+  }
+  return jsx(ProductShell, { pageStyles:[REPORTS_CSS, PROJECTS_CSS], children: jsxs('main', { className:'wm-shell wm-reports wm-project-grid', children:[
+    jsxs('div', { className:'wm-reports-bar', children:[jsx('h2',{children:t('projectReport')}), jsx(ProductButton,{type:'button',className:'wm-button',onClick:onBack,children:t('projectDigest')}),
+      jsx(AnalyticsSegments,{label:t('projectPeriod'),value:String(days),options:[['7','7d'],['30','30d'],['90','90d'],['365','365d']],onChange:v=>{scope.current.generation++;clearActionFeedback();setDays(Number(v));setGenerated(null)}}),
+      jsx(AsyncButton,{type:'button',className:'wm-button wm-accent',status:query.isFetching?'pending':'idle',onClick:generate,children:t('rpGenerate')}),
+      jsx(ProductButton,{type:'button',className:'wm-button',disabled:!report,onClick:()=>runReportAction(onFeedback=>digestCopy(report,t,onFeedback)),children:t('rpCopy')}),
+      jsx(ProductButton,{type:'button',className:'wm-button',disabled:!report,onClick:()=>runReportAction(onFeedback=>digestDownload(report,t,onFeedback)),children:t('rpSave')})] }),
+    jsx(ProjectPicker,{rows:options,selected,onChange:v=>{scope.current.generation++;clearActionFeedback();setSelection({identity,ids:v});setGenerated(null)},t,ready:optionsReady}),
+    visibleFeedback ? jsx('p',{className:'wm-report-feedback',
+      role:visibleFeedback.kind==='error'?'alert':'status',
+      'aria-live':visibleFeedback.kind==='error'?'assertive':'polite',
+      'aria-atomic':'true',children:visibleFeedback.message}) : null,
+    report ? jsx(DigestPreview,{report}) : null
+  ].filter(Boolean) }) })
+}
 function ReportsPage() {
+  const [project, setProject] = useState(false)
+  return project ? jsx(ProjectReportsPage,{onBack:()=>setProject(false)}) : jsx(DigestReportsPage,{onProjects:()=>setProject(true)})
+}
+
+function DigestReportsPage({ onProjects } = {}) {
+  useValue($retainedStore)
   const t = usePluginI18n(ID)
   const [actionFeedback, setActionFeedback] = useState(null)
   const identity = useValue($membershipIdentity)
   const days = useValue($digestDays)
+  const lang = uiLocale(t)
+  const [selection, setSelection] = useState({ identity, ids: [] })
+  const selected = selection.identity === identity ? selection.ids : []
+  const selectionKey = [...selected].sort().join(',')
+  const allProjects = useQuery(projectsQuery(identity, days))
+  const optionsReady = membershipDataVisible(allProjects.data?.identity, identity)
+  const options = optionsReady ? allProjects.data.projects || [] : []
   const actionGeneration = useRef(0)
-  const actionScope = useRef({ identity, days, generation: 0 })
-  actionScope.current = { ...actionScope.current, identity, days }
+  const actionScope = useRef({ identity, days, lang, selectionKey, generation: 0 })
+  actionScope.current = { ...actionScope.current, identity, days, lang, selectionKey }
   const visibleActionFeedback = actionFeedback?.identity === identity && actionFeedback?.days === days
+    && actionFeedback?.lang === lang && actionFeedback?.selectionKey === selectionKey
     ? actionFeedback : null
   useEffect(() => {
-    actionScope.current = { identity, days, generation: ++actionGeneration.current }
+    actionScope.current = { identity, days, lang, selectionKey, generation: ++actionGeneration.current }
     setActionFeedback(null)
-  }, [identity, days])
+  }, [identity, days, lang, selectionKey])
   const clearActionFeedback = () => {
-    actionScope.current = { identity, days, generation: ++actionGeneration.current }
+    actionScope.current = { identity, days, lang, selectionKey, generation: ++actionGeneration.current }
     setActionFeedback(null)
   }
   const runReportAction = action => {
-    const scope = { identity, days, generation: ++actionGeneration.current }
+    const scope = { identity, days, lang, selectionKey, generation: ++actionGeneration.current }
     actionScope.current = scope
     setActionFeedback(null)
     return action(notice => {
       const current = actionScope.current
       if (current.generation === scope.generation
-          && current.identity === scope.identity && current.days === scope.days) {
-        setActionFeedback({ ...notice, identity: scope.identity, days: scope.days })
+          && current.identity === scope.identity && current.days === scope.days
+          && current.lang === scope.lang && current.selectionKey === scope.selectionKey) {
+        setActionFeedback({ ...notice, identity: scope.identity, days: scope.days,
+          lang: scope.lang, selectionKey: scope.selectionKey })
         return true
       }
       return false
@@ -12105,20 +12875,21 @@ function ReportsPage() {
     clearActionFeedback()
     return report.refetch()
   }
-  const lang = uiLocale(t)
-  const report = useQuery(digestQuery(identity, days, lang))
-  const current = report.data?.identity === identity && membershipIdentityCurrent(identity)
+  const report = useQuery(digestQuery(identity, days, lang, selected))
+  const current = membershipDataVisible(report.data?.identity, identity)
     ? report.data : null
   // A cached report only answers the period it was generated for: switching
   // period or locale withholds it until the next explicit Generate.
-  const matches = current && current.days === days && current.lang === lang ? current : null
+  const matches = current && current.days === days && current.lang === lang
+    && [...(current.project_ids || [])].sort().join(',') === selectionKey ? current : null
   const failed = !!(report.error && membershipIdentityCurrent(identity))
   const compatibilityWarning = isBackendCompatibilityError(report.error)
     && hasBackendCompatibilityFailure(identity, report.error.path, 'GET')
-  return jsx(ProductShell, { pageStyles: REPORTS_CSS, children:
+  return jsx(ProductShell, { pageStyles: [REPORTS_CSS, PROJECTS_CSS], children:
     jsxs('div', { className: 'wm-shell wm-reports', children: [
       jsxs('div', { className: 'wm-reports-bar', children: [
         jsx('h2', { children: t('reportsTitle') }),
+        jsx(ProductButton, { type:'button', className:'wm-button', onClick:onProjects, children:t('projectReport') }),
         jsx('div', { className: 'wm-reports-period', children: jsx(ReportsPeriodSwitch, {
           days, t,
           onChange: v => { clearActionFeedback(); $digestDays.set(Number(v) === 7 ? 7 : 30) },
@@ -12135,6 +12906,10 @@ function ReportsPage() {
               digestDownload(matches, t, onFeedback)), children: t('rpSave') }),
         ] }),
       ] }),
+      jsx(ProjectPicker, { rows: options, selected, t, ready: optionsReady, onChange: ids => {
+        clearActionFeedback(); setSelection({ identity, ids })
+      } }),
+      allProjects.error ? jsx('p', { role: 'alert', children: t('projectError') }) : null,
       visibleActionFeedback ? jsx('p', { className: 'wm-report-feedback',
         role: visibleActionFeedback.kind === 'error' ? 'alert' : 'status',
         'aria-live': visibleActionFeedback.kind === 'error' ? 'assertive' : 'polite',
@@ -12164,9 +12939,11 @@ function ReportsPage() {
 /* ------------------------------------------------------------- model news */
 
 function newsQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'model-news', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'model-news', identity],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       const result = await rest('/news/refresh', { method: 'POST' })
@@ -12179,9 +12956,11 @@ function newsQuery(identity = membershipIdentityNow()) {
 }
 
 function newsSettingsQuery(identity = membershipIdentityNow()) {
+  const queryKey = [ID, 'news-settings', membershipDataIdentity(identity)]
   return {
-    queryKey: [ID, 'news-settings', identity],
+    queryKey,
     queryFn: async () => {
+      noteReadCapture(queryKey, identity)
       if (!membershipIdentityCurrent(identity)) throw new Error('Connection changed.')
       if (typeof rest !== 'function') throw new Error('This desktop build has no plugin backend bridge.')
       const result = await rest('/news')
@@ -12204,7 +12983,7 @@ async function newsForceRefresh(identity = membershipIdentityNow()) {
     const result = await rest('/news/refresh', { method: 'POST', body: { force: true } })
     if (!current()) return
     if (!result || result.ok === false) throw new Error(result?.detail || result?.error || 'Model news is unavailable.')
-    queryClient.setQueryData([ID, 'model-news', captured], { ...result, identity: captured })
+    queryClient.setQueryData([ID, 'model-news', membershipDataIdentity(captured)], { ...result, identity: captured })
     $newsRefreshState.set({ origin: captured, status: 'idle' })
   } catch {
     if (current()) $newsRefreshState.set({ origin: captured, status: 'error' })
@@ -12220,9 +12999,9 @@ async function newsSaveSettings(liveUpdates, transport = rest) {
 
 async function invalidateNewsFor(identity) {
   try {
-    await queryClient.invalidateQueries({ queryKey: [ID, 'model-news', identity] })
-    await queryClient.invalidateQueries({ queryKey: [ID, 'news-settings', identity] })
-    await queryClient.invalidateQueries({ queryKey: [ID, 'membership-plans', identity] })
+    await queryClient.invalidateQueries({ queryKey: [ID, 'model-news', membershipDataIdentity(identity)] })
+    await queryClient.invalidateQueries({ queryKey: [ID, 'news-settings', membershipDataIdentity(identity)] })
+    await queryClient.invalidateQueries({ queryKey: [ID, 'membership-plans', membershipDataIdentity(identity)] })
   } catch {
     /* the cached news simply stays until its stale time elapses */
   }
@@ -15293,6 +16072,7 @@ function NewsModelGroup({ group, impacts, t, matchedOffers = null, connectionKey
 function NewsPage() {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
+  useValue($retainedStore)
   const scope = useValue($newsScope)
   const category = useValue($newsCategory)
   const search = useValue($newsSearch)
@@ -15335,7 +16115,7 @@ function NewsPage() {
     }
   })
   const query = useQuery(newsQuery(identity))
-  const current = query.data?.identity === identity && membershipIdentityCurrent(identity)
+  const current = membershipDataVisible(query.data?.identity, identity)
     ? query.data : null
   const failed = !!(query.error && membershipIdentityCurrent(identity))
   const localItems = current?.local?.items || []
@@ -15705,6 +16485,7 @@ function LedgerPage() {
   const view = useValue($view)
   const tab = useValue($ledgerTab)
   useValue($membershipIdentity)
+  useValue($retainedStore)
   const storageError = useValue($storageError)
   const ledgerReadError = useValue($ledgerReadError)
   const { rows, totals } = useSummary(range)
@@ -15738,6 +16519,7 @@ function LedgerPage() {
   }
   if (view === VIEW_ALL) {
     if (tab === 'costs' || tab === 'billing') return jsx(CostsPage, {})
+    if (tab === 'projects') return jsx(ProjectsPage, {})
     if (tab === 'memberships') return jsx(MembershipsPage, {})
     if (tab === 'reports') return jsx(ReportsPage, {})
     if (tab === 'overview') return jsx(OverviewPage, {})
@@ -16164,26 +16946,24 @@ const I18N = {
     ovRecordedLabel: 'Recorded usage',
     ovRecordedScope: 'All profiles · calendar month to date',
     ovRecordedProv: 'Desktop ledger · API-equivalent; not charges.',
-    ovCertRecorded: 'Saved rate',
+    ovRecordedProvPartial: 'Desktop ledger · API-equivalent; not charges. Some activity has incomplete coverage.',
     ovUnknown: 'Unknown',
     ovEstimatedLabel: 'API-equivalent estimate',
     ovBackendScope: 'Active profile · rolling 30 days',
-    ovCertEstimated: 'Estimated',
-    ovCertPartial: 'Partial',
     ovBackendLoading: 'Reading backend usage…',
     ovBackendError: 'Backend usage could not be read for this connection.',
     ovBackendReadFailure: 'Backend usage could not be read or processed. Retry to refresh the estimate.',
+    ovTechDetails: 'Technical details',
     ovBackendNone: 'Backend usage data is not available for this connection.',
     ovBackendEmpty: 'No backend calls recorded in the last 30 days.',
     ovBackendProv: 'Backend analytics · current catalogue rates.',
     ovChargesLabel: 'Actual provider charges',
     ovNotRecorded: 'Not recorded',
-    ovCertChargesUnknown: 'No per-call evidence',
-    ovCertChargesRecorded: 'Provider-recorded debits',
     ovExpenditureLabel: 'Estimated API expenditure',
     ovFeesLabel: 'Saved account fees',
     ovFeesScope: 'Saved entries · original currencies and billing periods',
     ovPlansConfirmed: (w, t) => `${w} of ${t} plans confirmed`,
+    ovPlansConfirmedPartial: (w, t) => `${w} of ${t} plans confirmed. Excludes unknown fee amounts.`,
     ovNoFees: 'No saved recurring fees',
     ovModelsTitle: 'Most-used models · 30 days',
     ovModelsSubtitle: 'Recorded backend calls only; this ranking does not compare spend.',
@@ -16192,7 +16972,7 @@ const I18N = {
     ovModelsEmpty: 'No model calls recorded in the last 30 days.',
     ovModelsBreakdownUnavailable: 'A model breakdown was not provided for this period.',
     ovModelCalls: n => `${n.toLocaleString('en-GB')} ${n === 1 ? 'call' : 'calls'}`,
-    ovScopeNote: 'Usage values use Hermes-recorded activity; unpriced or incomplete activity is excluded from priced subtotals. The two usage amounts cover different profiles and periods, so do not add them together.',
+    ovScopeNote: 'Usage values use Hermes-recorded activity; unpriced activity is excluded from priced subtotals. The two usage amounts cover different profiles and periods, so do not add them together.',
     ovScopeInfoLabel: 'About the usage periods',
     ovScopeInfo: 'Desktop ledger: all profiles, calendar month to date, API-equivalent at saved rates. Backend estimate: active profile, rolling 30 days, current catalogue rates. These figures cover different activity and are not like-for-like totals.',
     ovModelIdInfoLabel: 'Exact model and provider IDs',
@@ -16533,9 +17313,6 @@ const I18N = {
     memReadFailed: 'Memberships could not be read for this connection.',
     memAllClear: 'Nothing needs attention. Show all accounts to see every membership.',
     memEmptyHint: 'No memberships yet. Use "Discover accounts" to find the providers configured in this Hermes profile.',
-    ovCertDeclared: 'Declared',
-    ovCertCatalogue: 'Catalogue',
-    ovCertCustom: 'Custom plan',
     ovFeesLoading: 'Reading memberships for this connection…',
     ovFeesError: 'Memberships could not be read for this connection.',
     ovAttention: 'Needs attention',
@@ -16961,6 +17738,7 @@ const I18N = {
     reconciled: (captured, delta) => `Reconciled: captured ${captured} of ${delta} tokens since baseline.`,
     reconcileGap: (gap, delta) => `Recording gap: ${gap} of ${delta} tokens not captured.`,
     reconcileOver: n => `Captured ${n} tokens more than state.db growth (possible retries or pruning).`,
+    reconcileRetention: 'Retained history cannot establish lifetime reconciliation.',
     noBaseline: 'Historical baseline not captured yet.',
     stateUnavailable: 'state.db unavailable for reconciliation.',
     noGrowth: 'No state.db growth since baseline yet.',
@@ -17098,6 +17876,10 @@ const I18N = {
     ledgerReadErrorBody: 'SpendSense could not safely read the saved Desktop ledger. The stored data was left unchanged. Restore a known-good backup before recording resumes.',
     ledgerHistoryUnavailable: 'Desktop ledger history is unavailable while recording is paused.',
     // Ledger tabs.
+    tabProjects: 'Projects', projectTitle: 'Projects', projectSelect: 'Select projects', projectAll: 'All projects', projectPeriod: 'Date range', projectCoverage: 'Expenditure coverage (calls)',
+    projectDetailsLabel: name => `Project details: ${name}`, projectDetailsText: (path, kind) => `${kind}: ${path}`,
+    projectUnknownKind: 'Location', projectUnattributed: 'Unattributed', projectRepository: 'Repository', projectDirectory: 'Directory', projectApi: 'API Equivalent', projectSpend: 'API Expenditure', projectTokens: 'Tokens', projectCalls: 'Requests', projectCache: 'Cache tokens', projectProvider: 'Provider', projectModels: 'Models and providers', projectComparison: 'Project comparison', projectMonthly: 'Monthly expenditure', projectMonth: 'Month', projectReport: 'Project report', projectCsv: 'Download CSV', projectDigest: 'Usage report', projectError: 'Projects could not be loaded.', projectEmpty: 'No projects recorded in this period.', projectSelectedAbsent: n => n === 1 ? '1 selected project has no recorded activity in this period.' : `${n} selected projects have no recorded activity in this period.`,
+    projectMethod: 'Projects use session workspaces. Missing associations stay unattributed; membership fees are not allocated. See Help & FAQ for details.',
     tabOverview: 'Overview',
     tabUsage: 'Usage',
     tabCosts: 'Costs',
@@ -17431,10 +18213,13 @@ const I18N = {
     aboutActionsHelpGroup: 'Help resources',
     aboutActionsContributeGroup: 'Contribute',
     aboutActionsWolfmarkGroup: 'WolfMark',
+    aboutFaqProjectsQ: 'How are calls associated with projects?',
+    aboutFaqProjectsA: 'SpendSense records the session workspace observed when a call completes. Older calls use the current session workspace, which may have changed. Repositories and directories are labelled separately; worktrees with separate roots remain separate. Calls without an association are unattributed. Calls older than 180 days are pruned when a new call is recorded. Incomplete recording or prices produce subtotals, and shared membership fees are not assigned to projects.',
     aboutFaqHeading: 'Help & FAQ',
     aboutSupportHeading: 'Support WolfMark Development',
     aboutSupportBody: 'Enjoying SpendSense? A voluntary contribution helps WolfMark maintain and improve our independent tools and build more useful software.',
     aboutSupportCta: 'Support on Ko-fi',
+    externalLinkNote: ' (opens outside SpendSense)',
     aboutSupportNote: 'Voluntary contributions go to WolfMark Ltd. They are not charitable donations and come with no guaranteed rewards or privileges.',
     aboutMoreHeading: 'More information',
     aboutFaqMismatchQ: 'Why don’t my SpendSense figures match my provider’s usage or billing dashboard?',
@@ -17459,7 +18244,7 @@ const I18N = {
     aboutFaqPricingQ: 'Why is some usage unpriced, and how do I fix it?',
     aboutFaqPricingA: 'Usage stays unpriced when no catalogue rate matches its model and route — usually a new model the catalogue has not picked up yet. Refreshing the Hermes models data in Settings pulls the latest rates; anything still unmatched stays reported as unpriced, never silently priced at zero or a guessed rate.',
     aboutFaqStorageQ: 'Where is my data kept, and can I delete it?',
-    aboutFaqStorageA1: 'The backend usage ledger, memberships and budgets live in your Hermes profile; Desktop keeps a separate ledger in its local storage. These stores do not sync and need separate backups. SpendSense records accounting metadata only — identifiers, routes, models, token counts and timestamps. It never stores prompts, responses or credentials, and optional network features stay off until you enable them.',
+    aboutFaqStorageA1: 'The backend usage ledger, memberships and budgets live in your Hermes profile; Desktop keeps a separate ledger in its local storage. These stores do not sync and need separate backups. Captured usage includes accounting metadata and, when available, the session workspace or repository path. Project details and report exports can include those paths. It never stores prompts, responses or credentials, and optional network features stay off until you enable them.',
     aboutFaqStorageA2: 'Backend call rows older than 180 days are pruned when a subsequent call is recorded; an idle ledger retains them until then. Settings can erase the captured backend usage ledger at any time, which also resets the reconciliation baseline. The separate Desktop ledger is not erased by this action.',
     aboutFaqCacheQ: 'How is the cache hit rate calculated?',
     aboutFaqTroubleshooting: 'Still stuck? See the troubleshooting guide.',
@@ -18040,26 +18825,24 @@ const I18N = {
     ovRecordedLabel: '已记录用量',
     ovRecordedScope: '所有配置文件 · 本日历月至今',
     ovRecordedProv: '桌面账本 · API 等值；并非服务商费用。',
-    ovCertRecorded: '保存费率',
+    ovRecordedProvPartial: '桌面账本 · API 等值；并非服务商费用。部分活动的覆盖不完整。',
     ovUnknown: '未知',
     ovEstimatedLabel: 'API 等值估算',
     ovBackendScope: '当前配置文件 · 滚动 30 天',
-    ovCertEstimated: '估算',
-    ovCertPartial: '部分',
     ovBackendLoading: '正在读取后端用量…',
     ovBackendError: '无法读取此连接的后端用量。',
     ovBackendReadFailure: '无法读取或处理后端用量。请重试以刷新估算。',
+    ovTechDetails: '技术详情',
     ovBackendNone: '此连接没有可用的后端用量数据。',
     ovBackendEmpty: '过去 30 天没有后端调用记录。',
     ovBackendProv: '后端分析 · 当前目录价格。',
     ovChargesLabel: '实际服务商费用',
     ovNotRecorded: '未记录',
-    ovCertChargesUnknown: '没有逐次费用证据',
-    ovCertChargesRecorded: '服务商记录的扣费',
     ovExpenditureLabel: '预估 API 支出',
     ovFeesLabel: '已保存账户费用',
     ovFeesScope: '已保存条目 · 保留原币种和账单周期',
     ovPlansConfirmed: (w, t) => `${t} 个账户中 ${w} 个方案已确认`,
+    ovPlansConfirmedPartial: (w, t) => `${t} 个账户中 ${w} 个方案已确认。不含未知费用金额。`,
     ovNoFees: '没有已保存的周期性费用',
     ovModelsTitle: '使用最多的模型 · 30 天',
     ovModelsSubtitle: '仅统计已记录的后端调用；此排名不比较费用。',
@@ -18068,7 +18851,7 @@ const I18N = {
     ovModelsEmpty: '过去 30 天没有模型调用记录。',
     ovModelsBreakdownUnavailable: '此期间没有提供模型明细。',
     ovModelCalls: n => `${n.toLocaleString('zh-CN')} 次调用`,
-    ovScopeNote: '用量金额依据 Hermes 已记录的活动；未定价或证据不完整的活动不计入已定价小计。两项用量金额覆盖的配置文件和周期不同，请勿相加。',
+    ovScopeNote: '用量金额依据 Hermes 已记录的活动；未定价活动不计入已定价小计。两项用量金额覆盖的配置文件和周期不同，请勿相加。',
     ovScopeInfoLabel: '关于用量时间段',
     ovScopeInfo: '桌面账本：所有配置文件，本日历月至今，按保存费率计算 API 等值。后端估算：当前配置文件，滚动 30 天，按当前目录价格计算。两者覆盖的活动不同，不能视为同一口径的总额。',
     ovModelIdInfoLabel: '精确模型与服务商 ID',
@@ -18408,9 +19191,6 @@ const I18N = {
     memReadFailed: '该连接的会员无法读取。',
     memAllClear: '没有需要注意的事项。显示全部账户可查看所有会员。',
     memEmptyHint: '还没有会员。用“发现账户”查找该 Hermes 档案中配置的供应商。',
-    ovCertDeclared: '已申报',
-    ovCertCatalogue: '目录价格',
-    ovCertCustom: '自定义方案',
     ovFeesLoading: '正在读取此连接的会员信息…',
     ovFeesError: '无法读取此连接的会员信息。',
     ovAttention: '需要注意',
@@ -18941,6 +19721,7 @@ const I18N = {
     reconciled: (captured, delta) => `已对账：基线以来捕获了 ${delta} 个令牌中的 ${captured} 个。`,
     reconcileGap: (gap, delta) => `记录缺口：${delta} 个令牌中 ${gap} 个未捕获。`,
     reconcileOver: n => `比 state.db 增长多捕获了 ${n} 个令牌（可能是重试或清理所致）。`,
+    reconcileRetention: '保留的历史记录不足以进行全时段对账。',
     noBaseline: '尚未捕获历史基线。',
     stateUnavailable: 'state.db 不可用，无法对账。',
     noGrowth: '基线以来 state.db 尚无增长。',
@@ -18969,6 +19750,10 @@ const I18N = {
     status_empty: '空',
     src_fallback: slug => `按 ${slug} 单价估算——该线路无精确单价`,
     // 标签页。
+    tabProjects: '项目', projectTitle: '项目', projectSelect: '选择项目', projectAll: '所有项目', projectPeriod: '日期范围', projectCoverage: '支出覆盖（调用）',
+    projectDetailsLabel: name => `项目详情：${name}`, projectDetailsText: (path, kind) => `${kind}：${path}`,
+    projectUnknownKind: '位置', projectUnattributed: '未归属', projectRepository: '代码库', projectDirectory: '目录', projectApi: 'API 等价值', projectSpend: 'API 支出', projectTokens: '令牌', projectCalls: '请求', projectCache: '缓存令牌', projectProvider: '供应商', projectModels: '模型和供应商', projectComparison: '项目比较', projectMonthly: '每月支出', projectMonth: '月份', projectReport: '项目报告', projectCsv: '下载 CSV', projectDigest: '用量报告', projectError: '无法加载项目。', projectEmpty: '本周期内没有记录到项目。', projectSelectedAbsent: n => `${n} 个所选项目在本周期内没有记录的活动。`,
+    projectMethod: '项目按会话工作区关联；缺少关联的调用保持未归属，会员费用不分摊。详情请见帮助与常见问题。',
     tabOverview: '总览',
     tabUsage: '用量',
     tabCosts: '费用',
@@ -19302,10 +20087,13 @@ const I18N = {
     aboutActionsHelpGroup: '帮助资源',
     aboutActionsContributeGroup: '参与贡献',
     aboutActionsWolfmarkGroup: 'WolfMark',
+    aboutFaqProjectsQ: '调用如何关联到项目？',
+    aboutFaqProjectsA: 'SpendSense 记录调用完成时观察到的会话工作区。旧调用使用当前会话工作区，可能已经改变。代码库和目录分别标注；根目录不同的工作树分别显示。没有关联的调用保持未归属。超过 180 天的调用会在记录新调用时清理。记录或价格不完整时显示小计，共享会员费用不分配给项目。',
     aboutFaqHeading: '帮助与常见问题',
     aboutSupportHeading: '支持 WolfMark 开发',
     aboutSupportBody: '喜欢 SpendSense？自愿赞助可以帮助 WolfMark 维护和改进我们的独立工具，并开发更多实用的软件。',
     aboutSupportCta: '在 Ko-fi 上支持',
+    externalLinkNote: '（在 SpendSense 外部打开）',
     aboutSupportNote: '自愿赞助将支付给 WolfMark Ltd。这不是慈善捐赠，不附带任何保证的回报或特权。',
     aboutMoreHeading: '更多信息',
     aboutFaqMismatchQ: '为什么 SpendSense 的数据与服务商的用量或账单面板对不上？',
@@ -19330,7 +20118,7 @@ const I18N = {
     aboutFaqPricingQ: '为什么有些用量没有定价？如何解决？',
     aboutFaqPricingA: '当目录中没有与模型和路由匹配的单价时（通常是目录尚未收录的新模型），用量会保持未定价。在“设置”中刷新 Hermes 模型数据可获取最新单价；仍无法匹配的会继续报告为未定价，绝不会悄悄按零或猜测的价格计价。',
     aboutFaqStorageQ: '我的数据存放在哪里？可以删除吗？',
-    aboutFaqStorageA1: '后端用量账本、会员和预算保存在您的 Hermes 配置文件中；Desktop 在本地存储中保留独立的账本。两处存储不会同步，需要分别备份。SpendSense 只记录记账元数据——标识、路由、模型、token 计数和时间戳，从不存储提示词、回复或凭证；可选的联网功能在您开启之前保持关闭。',
+    aboutFaqStorageA1: '后端用量账本、会员和预算保存在您的 Hermes 配置文件中；Desktop 在本地存储中保留独立的账本。两处存储不会同步，需要分别备份。采集的用量包含记账元数据，以及可用时的会话工作区或代码库路径；项目详情和报告导出可能包含这些路径。SpendSense 不存储提示词、回复或凭证；可选的联网功能在您开启之前保持关闭。',
     aboutFaqStorageA2: '超过 180 天的后端调用记录会在记录后续调用时清理；闲置账本会保留这些记录直至下一次调用记录。您随时可以在“设置”中清除已采集的后端用量账本，同时重置对账基线。此操作不会清除独立的 Desktop 账本。',
     aboutFaqCacheQ: '缓存命中率是如何计算的？',
     aboutFaqTroubleshooting: '仍未解决？请参阅故障排除指南。',
@@ -19649,7 +20437,7 @@ export default {
   register(ctx) {
     pluginLifetime++
     storage = ctx.storage
-    ctx.setInterval(() => $membershipActivation.set(gatewayActivationEpoch()), 250)
+    ctx.setInterval(syncMembershipActivation, 250)
     ctx.setInterval(() => $membershipClock.set(Date.now()), 30_000)
     osApi = ctx.os || null
     $backendCompatibility.set([])
@@ -19713,7 +20501,7 @@ export default {
     ctx.setInterval(() => {
       if (!budgetActivityDirty) return
       budgetActivityDirty = false
-      queryClient.invalidateQueries?.({ queryKey: [ID, 'budget-status', membershipIdentityNow()] })?.catch?.(() => {})
+      queryClient.invalidateQueries?.({ queryKey: [ID, 'budget-status', membershipDataIdentityNow()] })?.catch?.(() => {})
     }, 2_000)
 
     // --- UI ------------------------------------------------------------
@@ -19742,6 +20530,7 @@ export default {
 
 /** Pure internals, exported for the node test-suite (the host only reads `default`). */
 export const __test = {
+  reconciliationText,
   Chip, BudgetPanel, BudgetStatusIndicator, budgetLevel, budgetColour, sessionBudgetStatus, usageValueDelta, budgetQuery, budgetWrite, budgetError, budgetPayload, newBudgetDraft, budgetTooltip, $budgetDraft, $budgetBusy, $budgetNotice, BUDGET_CSS,
   connectionStatusOf, $connectionBusyBy, $connectionLastSuccessBy, $connectionFailuresBy, ConnectionStatus, ConnectionStatusIcon, CONNECTION_STATUS_CSS, LedgerTabs, ProductShell,
   analyticsDistribution, analyticsTrend, analyticsComposition, analyticsSort, analyticsPricing, analyticsInsights, analyticsExplorerCsv, explorerUnitCosts, deltaText, TOKEN_STREAMS, CHART_COLORS, sharePercent, analyticsListPartial,
@@ -19752,7 +20541,8 @@ export const __test = {
   // Memberships: page, scope, error classification and diagnostics are exported
   // so the real-React harness can drive them without a live Desktop.
   membershipScopeOf, membershipScopeNow, membershipScopeCurrent,
-  membershipIdentityNow, membershipIdentityCurrent,
+  membershipIdentityNow, membershipIdentityCurrent, membershipDataIdentity, membershipDataVisible,
+  readCaptureIdentity,
   membershipErrorKind, membershipErrorText, membershipErrorMessage, membershipAccounts,
   membershipWrite, membershipDiagnostics,
   $membershipScope, $membershipSnapshot, $membershipNotice,
@@ -19776,7 +20566,7 @@ export const __test = {
   weatherQuery, invalidateWeatherFor, invalidateBillingDependentsFor,
   wxVerdictLabel, wxLimitLabel, wxCycleSummary, wxWindowRow, wxRuleRow,
   AllowanceWeather, WEATHER_CSS,
-  digestQuery, uiLocale, digestCopy, digestDownload, DigestPreview, ReportsPage,
+  digestQuery, uiLocale, digestCopy, digestDownload, DigestPreview, ReportsPage: DigestReportsPage, ReportsRoot: ReportsPage, ProjectsPage, ProjectReportsPage, projectReport, projectsQuery, $projectDays, $projectSelection,
   REPORTS_CSS, $digestDays,
   newsQuery, newsSettingsQuery, newsSaveSettings, invalidateNewsFor, newsFilter, newsCategoryLabel,
   newsImpactText, newsReasonLabel, newsAgeDays, newsFreshLabel, newsCentralAlert, newsIsRelevant, newsIsEligible, newsHasSignals, newsRelevanceReasons, newsRelevanceText, newsEmptyText, NEWS_RELEVANCE_ORDER, NewsPage, NewsCard, NewsRateTable, NEWS_CSS,
@@ -19819,7 +20609,7 @@ export const __test = {
   AdvancedBillingRules, profileDraft, billingQuery, billingSummaryQuery, pricingStatusQuery, membershipPlansQuery,
   CostsPage, CostsEvidenceSummary, OverviewPage, SettingsPage, AboutPage, goAboutFaq, goAboutCacheFaq, CopyableDiagnostic, LedgerPage, LEDGER_TABS, goLedgerTab, $ledgerTab, ledgerTabForHash, jumpToSettingsSection, $billingPresentation, BrandMark, PRODUCT_CSS,
   $settingsConfirmation, $modelRefreshState, $ledgerEraseState,
-  SHARED_CSS, ProductCard, StatusChip, ProductButton, ProductHeader, AsyncButton, feeBasisMix, certaintyChip,
+  SHARED_CSS, ProductCard, StatusChip, ProductButton, ProductHeader, AsyncButton,
   settledDesktopMonth, analyticsListDisplay, desktopTodayText, desktopTodayAmount, desktopTodayTooltip, overviewTopModels, OverviewEconomics, customPlanDraftFor, customPlanDraftErrors, customPlanPayload, fmtCountdown,
   analyticsInitialState, analyticsReduce, analyticsQuery, analyticsScope, analyticsDispatch, openUsagePricingCoverage, $analytics, $analyticsFocus,
   setRest: value => { $backendCompatibility.set([]); rest = wrapBackendTransport(value) },

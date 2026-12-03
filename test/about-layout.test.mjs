@@ -24,14 +24,14 @@ const ACTION_URLS = [
 const KOFI_URL = 'https://ko-fi.com/wolfmark'
 const CASES = {
   en: {
-    heads: ['SpendSense 0.6.54', 'Get help and get involved', 'Support WolfMark Development', 'Help & FAQ', 'More information'],
+    heads: ['SpendSense 0.6.67', 'Get help and get involved', 'Support WolfMark Development', 'Help & FAQ', 'More information'],
     kofi: 'Support on Ko-fi',
     faqQ: 'Why don’t my SpendSense figures match my provider’s usage or billing dashboard?',
     privacy: 'Privacy',
     licence: 'Licence & credits',
   },
   zh: {
-    heads: ['SpendSense 0.6.54', '获取帮助与参与', '支持 WolfMark 开发', '帮助与常见问题', '更多信息'],
+    heads: ['SpendSense 0.6.67', '获取帮助与参与', '支持 WolfMark 开发', '帮助与常见问题', '更多信息'],
     kofi: '在 Ko-fi 上支持',
     faqQ: '为什么 SpendSense 的数据与服务商的用量或账单面板对不上？',
     privacy: '隐私',
@@ -91,7 +91,8 @@ const measure = () => {
       actionHrefs:[...el.querySelectorAll('.wm-about-action')].map(a=>a.getAttribute('href')),
       actionTargets:[...el.querySelectorAll('.wm-about-action')].map(a=>a.getAttribute('target')+'|'+a.getAttribute('rel')),
       kofiHref:el.querySelector('.wm-about-kofi')?.getAttribute('href') || '',
-      kofiText:el.querySelector('.wm-about-kofi')?.textContent || '',
+      kofiText:el.querySelector('.wm-about-kofi')?.firstChild?.nodeValue || '',
+      kofiNote:el.querySelector('.wm-about-kofi .wm-sr-only')?.textContent || '',
       kofiTarget:(el.querySelector('.wm-about-kofi')?.getAttribute('target') || '')+'|'+(el.querySelector('.wm-about-kofi')?.getAttribute('rel') || ''),
       kofiLast:ordered.length === 7 && ordered[ordered.length-1].classList.contains('wm-about-kofi'),
       supportBelow:supportIndex > 0 && !!sections[supportIndex-1].querySelector('.wm-about-actions'),
@@ -137,18 +138,20 @@ begin()
         assert.ok(layout.actionTargets.every(t => t === '_blank|noreferrer'), `${locale} ${layout.id}`)
         assert.equal(layout.kofiHref, KOFI_URL, `${locale} ${layout.id}: exact Ko-fi URL`)
         assert.equal(layout.kofiText, CASES[locale].kofi, `${locale} ${layout.id}`)
+        assert.equal(layout.kofiNote, locale === 'en' ? ' (opens outside SpendSense)' : '（在 SpendSense 外部打开）',
+          `${locale} ${layout.id}: Ko-fi warns that it leaves the app`)
         assert.equal(layout.kofiTarget, '_blank|noreferrer', `${locale} ${layout.id}`)
         assert.equal(layout.kofiLast, true, `${locale} ${layout.id}: Ko-fi follows every action`)
         assert.equal(layout.supportBelow, true, `${locale} ${layout.id}: support sits below the actions`)
         assert.equal(layout.embeds, 0, `${locale} ${layout.id}: no payment widgets, scripts or iframes`)
         assert.equal(layout.faqQ, CASES[locale].faqQ, `${locale} ${layout.id}`)
         assert.equal(layout.faqClosed, true, `${locale} ${layout.id}`)
-        assert.equal(layout.faqCount, 10, `${locale} ${layout.id}: ten FAQ entries fit the section`)
+        assert.equal(layout.faqCount, 11, `${locale} ${layout.id}: eleven FAQ entries fit the section`)
         assert.deepEqual(layout.moreSummaries, [CASES[locale].privacy, CASES[locale].licence], `${locale} ${layout.id}`)
         assert.deepEqual(layout.overflow, [], `${locale} ${layout.id}`)
-        assert.equal(layout.tabs.length, 8, `${locale} ${layout.id}: eight-tab navigation kept`)
+        assert.equal(layout.tabs.length, 9, `${locale} ${layout.id}: nine-tab navigation kept`)
         assert.equal(layout.tabs.filter(t => t.startsWith('true:')).length, 1, `${locale} ${layout.id}`)
-        assert.equal(layout.tabs.filter(t => t === 'false:-1').length, 7, `${locale} ${layout.id}: roving tabindex`)
+        assert.equal(layout.tabs.filter(t => t === 'false:-1').length, 8, `${locale} ${layout.id}: roving tabindex`)
       }
       assert.equal(data.focusedSummary, true, `${locale}: FAQ summary is keyboard-focusable`)
       assert.equal(data.toggleWorks, true, `${locale}: FAQ disclosure toggles`)
