@@ -74,6 +74,12 @@ from typing import Any, Iterable, Mapping, Optional
 #: than this is reported as ``stale`` instead of a confident live reading.
 NATIVE_STALE_SECONDS = 15 * 60.0
 
+#: Bounds on what one native reading may put in a response. Built-in Hermes
+#: fetchers emit at most four windows and a few short detail lines.
+NATIVE_MAX_WINDOWS = 16
+NATIVE_MAX_DETAILS = 16
+NATIVE_MAX_TEXT = 1024
+
 #: A window at or above this percentage counts as exhausted.
 EXHAUSTED_PERCENT = 100.0
 
@@ -890,8 +896,11 @@ def native_usage(snapshot: Mapping[str, Any] | None, membership: Mapping[str, An
 
     reason = str(snapshot.get("unavailable_reason") or "").strip()
     windows = []
-    for raw in snapshot.get("windows") or []:
+    for raw in list(snapshot.get("windows") or [])[:NATIVE_MAX_WINDOWS]:
         if not isinstance(raw, dict):
+            continue
+        if any(isinstance(raw.get(field), str) and len(raw[field]) > NATIVE_MAX_TEXT
+               for field in ("label", "detail", "reset_at")):
             continue
         raw_scope = str(raw.get("scope") or "").strip().lower()
         scope_assumed = raw_scope not in WINDOW_SCOPES
@@ -931,7 +940,8 @@ def native_usage(snapshot: Mapping[str, Any] | None, membership: Mapping[str, An
     return {
         "state": state,
         "windows": windows,
-        "details": [str(d) for d in (snapshot.get("details") or [])],
+        "details": [text for text in (str(d) for d in list(snapshot.get("details") or [])[:NATIVE_MAX_DETAILS])
+                    if len(text) <= NATIVE_MAX_TEXT],
         "identity": identity,
         "identity_source": "native" if identity else "provider_default_slot",
         "age_seconds": age,

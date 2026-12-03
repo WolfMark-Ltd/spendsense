@@ -21,6 +21,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
@@ -113,6 +114,117 @@ def _hermes_binary() -> Optional[str]:
 #: transport timeout and read like a missing route. Eight seconds leaves room for
 #: the rest of the request and is reported as "unavailable", not "missing".
 PROBE_TIMEOUT = 8.0
+
+#: Most bytes one ``hermes usage --json`` read may print. Hermes' own document
+#: is a few kilobytes; the cap matches the news and plans feeds. Past it the
+#: child is stopped and the reading discarded unparsed.
+USAGE_MAX_BYTES = 256 * 1024
+#: Most JSON values, and the deepest nesting, one reading may carry. A real
+#: reading holds a few dozen values two or three levels deep.
+USAGE_MAX_VALUES = 4096
+USAGE_MAX_DEPTH = 32
+#: Longest integer literal a reading may carry; a usage figure is never longer.
+USAGE_MAX_INT_DIGITS = 64
+OVERSIZE_REASON = "usage output exceeded the size limit"
+
+
+class UsageOutputTooLarge(Exception):
+    """``hermes usage`` printed more than :data:`USAGE_MAX_BYTES`."""
+
+
+def _run_usage(argv: list[str], *, timeout: float, env: Mapping[str, str]) -> subprocess.CompletedProcess:
+    """Run ``hermes usage`` keeping at most ``USAGE_MAX_BYTES`` of its output.
+
+    Stderr is discarded rather than buffered. Raises ``TimeoutExpired`` when
+    the read outlasts ``timeout`` and :class:`UsageOutputTooLarge` as soon as
+    stdout passes the cap; the child is killed on every exit path.
+    """
+    deadline = time.monotonic() + timeout
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, env=dict(env))
+    chunks: list[bytes] = []
+
+    def pump() -> None:
+        try:
+            chunks.append(proc.stdout.read(USAGE_MAX_BYTES + 1))
+        except (OSError, ValueError):
+            pass
+
+    reader = threading.Thread(target=pump, name="hermes-usage-read", daemon=True)
+    try:
+        reader.start()
+        reader.join(max(0.0, deadline - time.monotonic()))
+        if reader.is_alive():
+            raise subprocess.TimeoutExpired(argv, timeout)
+        body = chunks[0] if chunks else b""
+        if len(body) > USAGE_MAX_BYTES:
+            raise UsageOutputTooLarge(f"usage output exceeded {USAGE_MAX_BYTES} bytes")
+        returncode = proc.wait(max(0.0, deadline - time.monotonic()))
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(1.0)
+            except subprocess.TimeoutExpired:
+                pass
+        # A grandchild can keep the pipe open after the kill. Its reader holds
+        # at most the capped buffer, so it is abandoned rather than awaited.
+        if reader.is_alive():
+            reader.join(0.1)
+        if not reader.is_alive():
+            proc.stdout.close()
+    return subprocess.CompletedProcess(argv, returncode, body.decode("utf-8", "replace"), None)
+
+
+def _bounded_int(literal: str) -> int:
+    if len(literal) > USAGE_MAX_INT_DIGITS:
+        raise ValueError("integer literal too long")
+    return int(literal)
+
+
+def _parse_reading(body: str) -> Optional[dict[str, Any]]:
+    """Parse one usage document; None when it exceeds the reading bounds.
+
+    Raises ValueError (or RecursionError) when the body is not JSON.
+    """
+    # Counted before parsing: a document of many tiny values stays under the
+    # byte cap yet would allocate an object for each one.
+    if body.count(",") + body.count("[") + body.count("{") > USAGE_MAX_VALUES:
+        return None
+    return _bounded_reading(json.loads(body, parse_int=_bounded_int))
+
+
+def _bounded_reading(snapshot: Any) -> Optional[dict[str, Any]]:
+    """The reading with its window and detail lists capped, or None if out of bounds.
+
+    Every string the dashboard could copy (plan, title, label, detail,
+    identity, keys) must fit :data:`mem.NATIVE_MAX_TEXT`; one that does not
+    discards the whole reading rather than storing or rendering a fragment.
+    """
+    if not isinstance(snapshot, dict):
+        return None
+    seen = 0
+    stack: list[tuple[Any, int]] = [(snapshot, 0)]
+    while stack:
+        value, depth = stack.pop()
+        seen += 1
+        if seen > USAGE_MAX_VALUES or depth > USAGE_MAX_DEPTH:
+            return None
+        if isinstance(value, str):
+            if len(value) > mem.NATIVE_MAX_TEXT:
+                return None
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if len(key) > mem.NATIVE_MAX_TEXT:
+                    return None
+                stack.append((item, depth + 1))
+        elif isinstance(value, list):
+            stack.extend((item, depth + 1) for item in value)
+    if isinstance(snapshot.get("windows"), list):
+        snapshot["windows"] = snapshot["windows"][:mem.NATIVE_MAX_WINDOWS]
+    if isinstance(snapshot.get("details"), list):
+        snapshot["details"] = snapshot["details"][:mem.NATIVE_MAX_DETAILS]
+    return snapshot
 
 
 def _usage_fetchers() -> Optional[set[str]]:
@@ -217,8 +329,12 @@ def native_snapshot(provider: str, *, home: Optional[Path | str] = None,
         return result
     env = {**os.environ, "HERMES_HOME": str(hermes_home(home)), "NO_COLOR": "1"}
     try:
-        proc = subprocess.run([binary, "usage", "--provider", provider, "--json"],
-                              capture_output=True, text=True, timeout=timeout, env=env)
+        proc = _run_usage([binary, "usage", "--provider", provider, "--json"],
+                          timeout=timeout, env=env)
+    except UsageOutputTooLarge:
+        result = {"state": "error", "snapshot": None, "reason": OVERSIZE_REASON}
+        _CACHE[key] = (now, result)
+        return result
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         # ValueError is the NUL-byte shape subprocess raises for a bad
         # argument; validation above should have caught it, but a probe
@@ -233,9 +349,13 @@ def native_snapshot(provider: str, *, home: Optional[Path | str] = None,
         _CACHE[key] = (now, result)
         return result
     try:
-        snapshot = json.loads(body)
-    except ValueError:
+        snapshot = _parse_reading(body)
+    except (ValueError, RecursionError):
         result = {"state": "error", "snapshot": None, "reason": "usage output was not JSON"}
+        _CACHE[key] = (now, result)
+        return result
+    if snapshot is None:
+        result = {"state": "error", "snapshot": None, "reason": OVERSIZE_REASON}
         _CACHE[key] = (now, result)
         return result
     for window in snapshot.get("windows") or []:
