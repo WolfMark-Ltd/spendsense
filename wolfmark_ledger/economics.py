@@ -743,7 +743,7 @@ def build_economics_report(
     analytics = build_analytics_report(
         event_db_path, state_db_path=state_db_path, days=days, now=moment,
         catalogue=book, pricing_mode="strict", profiles_path=profiles_path,
-        rate_memo=memo)
+        rate_memo=memo, include_previous=False)
     by_route = {str(r.get("provider") or ""): r for r in analytics.get("by_route", [])}
     mapping = attribute_routes(accounts, sorted(by_route))
     mapping, pending_shared_routes = _move_included_routes(mapping, included_by_route,

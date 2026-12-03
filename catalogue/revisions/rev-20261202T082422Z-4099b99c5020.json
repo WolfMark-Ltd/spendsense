@@ -1,0 +1,155 @@
+{
+  "applied_version": null,
+  "approvals": [],
+  "base_version": "2026-11-06.1",
+  "corrections": [
+    {
+      "add_plan": {
+        "access": {
+          "cli": null,
+          "provider_api": true
+        },
+        "billing_arrangement": "prepaid_metered_wallet",
+        "billing_cycle": {
+          "anchor_day": null,
+          "period": "month"
+        },
+        "effective_from": null,
+        "effective_to": null,
+        "entitlements": {
+          "models": {},
+          "reset_policy": {
+            "notes": "A wallet is drawn down, not reset. Credits never expire and roll over.",
+            "type": "none"
+          },
+          "windows": []
+        },
+        "id": "commandcode.provider-credits",
+        "kind": "prepaid",
+        "model_restrictions": [],
+        "name": "Command Code Provider API (credits)",
+        "notes": "OpenAI- and Anthropic-compatible endpoints under /provider/v1/. No monthly fee. Extra credits are never capped. Depends on the separate retirement of the historical $15/month provider plan; do not activate alone.",
+        "price": {
+          "amount": null,
+          "currency": null,
+          "period": "month"
+        },
+        "provider_family": "commandcode",
+        "route_slugs": [
+          "commandcode-provider"
+        ],
+        "seat_pricing": null,
+        "verification": {
+          "checked_at": "2026-12-02",
+          "notes": "Pay as you go from credits bought in Studio > Billing; requests bill at the underlying API rates with no markup; unused credit rolls over. GOAT and above pay API usage from plan allowance; Go needs purchased credits and gets 403 upgrade_required at zero balance.",
+          "source_id": "commandcode-provider-api",
+          "status": "verified"
+        }
+      },
+      "evidence": {
+        "retrieved_at": "2026-12-02",
+        "source_id": "commandcode-provider-api",
+        "url": "https://commandcode.ai/docs/provider"
+      },
+      "why": "The Provider API is a prepaid credit wallet with no monthly fee, so it needs its own row rather than reviving the retired $15 subscription."
+    }
+  ],
+  "created_at": "2026-12-02T08:24:22+00:00",
+  "decisions": {},
+  "diff": {
+    "blocking": [
+      "plan_added:commandcode.provider-credits"
+    ],
+    "changes": [
+      {
+        "action": "plan_added",
+        "after": {
+          "plan": {
+            "access": {
+              "cli": null,
+              "provider_api": true
+            },
+            "billing_arrangement": "prepaid_metered_wallet",
+            "billing_cycle": {
+              "anchor_day": null,
+              "period": "month"
+            },
+            "effective_from": null,
+            "effective_to": null,
+            "entitlements": {
+              "models": {},
+              "reset_policy": {
+                "notes": "A wallet is drawn down, not reset. Credits never expire and roll over.",
+                "type": "none"
+              },
+              "windows": []
+            },
+            "id": "commandcode.provider-credits",
+            "kind": "prepaid",
+            "model_restrictions": [],
+            "name": "Command Code Provider API (credits)",
+            "notes": "OpenAI- and Anthropic-compatible endpoints under /provider/v1/. No monthly fee. Extra credits are never capped. Depends on the separate retirement of the historical $15/month provider plan; do not activate alone.",
+            "price": {
+              "amount": null,
+              "currency": null,
+              "period": "month"
+            },
+            "provider_family": "commandcode",
+            "route_slugs": [
+              "commandcode-provider"
+            ],
+            "seat_pricing": null,
+            "verification": {
+              "checked_at": "2026-12-02",
+              "notes": "Pay as you go from credits bought in Studio > Billing; requests bill at the underlying API rates with no markup; unused credit rolls over. GOAT and above pay API usage from plan allowance; Go needs purchased credits and gets 403 upgrade_required at zero balance.",
+              "source_id": "commandcode-provider-api",
+              "status": "verified"
+            }
+          }
+        },
+        "authored": true,
+        "before": null,
+        "evidence": {
+          "retrieved_at": "2026-12-02",
+          "source_id": "commandcode-provider-api",
+          "url": "https://commandcode.ai/docs/provider"
+        },
+        "family": "commandcode",
+        "key": "plan_added:commandcode.provider-credits",
+        "materiality": "material",
+        "plan_id": "commandcode.provider-credits",
+        "summary": "New plan Command Code Provider API (credits) at no published price \u2014 The Provider API is a prepaid credit wallet with no monthly fee, so it needs its own row rather than reviving the retired $15 subscription."
+      }
+    ],
+    "counts": {
+      "ambiguous": 0,
+      "cosmetic": 0,
+      "material": 1,
+      "review": 0
+    },
+    "requires_owner": true
+  },
+  "history": [],
+  "note": "CommandCode Provider API as a prepaid credit wallet, restaged 2 Dec 2026. Requires rev-20261202T082417Z-59e54a16dbd7 and refuses activation until that revision is active, its retirement decision is accepted, and commandcode.provider.verification.status is retired in the active catalogue. Once the retirement lands at 2026-12-02.1, re-stage this wallet against that catalogue and keep requires and preconditions. No monthly fee, no invented credit rate, disputed Go values unchanged.",
+  "observations": [],
+  "preconditions": [
+    {
+      "key": "verification_changed:commandcode.provider",
+      "kind": "decision",
+      "revision_id": "rev-20261202T082417Z-59e54a16dbd7"
+    },
+    {
+      "field": "verification.status",
+      "kind": "plan_field",
+      "plan_id": "commandcode.provider",
+      "value": "retired"
+    }
+  ],
+  "proposed_version": "2026-12-02.2",
+  "requires": [
+    "rev-20261202T082417Z-59e54a16dbd7"
+  ],
+  "revision_id": "rev-20261202T082422Z-4099b99c5020",
+  "sources": [],
+  "status": "staged"
+}

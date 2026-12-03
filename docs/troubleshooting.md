@@ -148,7 +148,10 @@ hermes plugins install https://github.com/WolfMark-Ltd/spendsense.git --force --
 
 A pinned plugin may refuse `hermes plugins update spend-sense`. That refusal
 protects its pin; it does not verify installed bytes or a running process.
-After reinstalling, identify and restart the actual API owner below.
+`hermes plugins check-updates` likewise reports a pinned plugin as up to date
+with no Latest version: pin moves are always manual, via the force-ref
+command above. After reinstalling, identify and restart the actual API owner
+below.
 
 ### Identify and restart the API process
 

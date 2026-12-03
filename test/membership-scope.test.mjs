@@ -106,6 +106,7 @@ function deferred() {
 const transportCtl = controller()
 const intervalHandles = []
 
+const os = {}
 plugin.register({
   rest: transportCtl.transport,
   storage: { get: (_k, d) => d, set() {}, delete() {} },
@@ -117,7 +118,7 @@ plugin.register({
     return () => clearInterval(handle)
   },
   addEventListener: () => () => {},
-  os: {}, pet: null, i18n: { register() {}, t: key => key },
+  os, pet: null, i18n: { register() {}, t: key => key },
 })
 
 const account = (id, extra = {}) => ({
@@ -675,10 +676,12 @@ test('a rejected fee save keeps what the owner typed', async () => {
 test('A → B → A: the return trip shows A again and drops B\'s late reply', async () => {
   $testConnectionId.set('gateway-a'); $testProfile.set('default')
   const pendingB = deferred()
+  const sameStore = { ok: true, version: 'test', db_present: true, store_id: 'a'.repeat(64) }
+  const accountA = call => call.path === '/health' ? sameStore
+    : call.path.startsWith('/membership/plans') ? plansOk()
+    : { ok: true, accounts: [account('a:acct', { label: 'A account' })] }
   transportCtl.reset()
-  transportCtl.respond(call => call.path.startsWith('/membership/plans')
-    ? plansOk()
-    : { ok: true, accounts: [account('a:acct', { label: 'A account' })] })
+  transportCtl.respond(accountA)
   const { container } = await boot()
   await flush(2)
   assert.match(container.textContent, /A account/)
@@ -688,10 +691,9 @@ test('A → B → A: the return trip shows A again and drops B\'s late reply', a
   $testConnectionId.set('gateway-b')
   await flush(2)
 
-  // come back to A while B is still in flight
-  transportCtl.respond(call => call.path.startsWith('/membership/plans')
-    ? plansOk()
-    : { ok: true, accounts: [account('a:acct', { label: 'A account' })] })
+  // come back to A while B is still in flight. The same store id lets the
+  // retained rows show; a different id would drop them.
+  transportCtl.respond(accountA)
   $testConnectionId.set('gateway-a')
   await flush(3)
   assert.match(container.textContent, /A account/, 'A\'s rows are shown again on return')
@@ -1151,10 +1153,11 @@ test('a rule save refreshes dependents even when the draft moves mid-write', asy
   queryClient.clear(); transportCtl.reset()
   $testConnectionId.set('gateway-a'); $testProfile.set('default')
   const identity = T.membershipIdentityNow()
+  const dataId = T.membershipDataIdentity(identity)
   T.$billingDraft.set(null)
   T.$billingNotice.set(null)
-  queryClient.setQueryData([plugin.id, 'economics-summary', identity], { identity })
-  queryClient.setQueryData([plugin.id, 'allowance-weather', identity], { identity })
+  queryClient.setQueryData([plugin.id, 'economics-summary', dataId], { identity })
+  queryClient.setQueryData([plugin.id, 'allowance-weather', dataId], { identity })
   const draft = { id: 'cap', kind: 'api', provider: 'test', model: '', monthly_fee_usd: '',
     allowance_usd: '10', allowance_model: '', cycle_day: 1, overage_paid: false,
     rate_input: '', rate_output: '', rate_cache: '', label: '',
@@ -1186,8 +1189,8 @@ test('a rule save refreshes dependents even when the draft moves mid-write', asy
   await flush(4)
   try {
     // The backend write landed, so both dependents refresh despite the moved draft.
-    assert.equal(queryClient.getQueryState([plugin.id, 'economics-summary', identity])?.isInvalidated, true)
-    assert.equal(queryClient.getQueryState([plugin.id, 'allowance-weather', identity])?.isInvalidated, true)
+    assert.equal(queryClient.getQueryState([plugin.id, 'economics-summary', dataId])?.isInvalidated, true)
+    assert.equal(queryClient.getQueryState([plugin.id, 'allowance-weather', dataId])?.isInvalidated, true)
     // The draft check still protects UI state: no Saved notice, no cleared draft.
     assert.equal(T.$billingDraft.get().allowance_usd, '20')
     assert.equal(T.$billingNotice.get(), null)
@@ -1201,10 +1204,11 @@ test('a rule save refreshes dependents even when the connection switches mid-wri
   queryClient.clear(); transportCtl.reset()
   $testConnectionId.set('gateway-a'); $testProfile.set('default')
   const identity = T.membershipIdentityNow()
+  const dataId = T.membershipDataIdentity(identity)
   T.$billingDraft.set(null)
   T.$billingNotice.set(null)
-  queryClient.setQueryData([plugin.id, 'economics-summary', identity], { identity })
-  queryClient.setQueryData([plugin.id, 'allowance-weather', identity], { identity })
+  queryClient.setQueryData([plugin.id, 'economics-summary', dataId], { identity })
+  queryClient.setQueryData([plugin.id, 'allowance-weather', dataId], { identity })
   const draft = { id: 'cap', kind: 'api', provider: 'test', model: '', monthly_fee_usd: '',
     allowance_usd: '10', allowance_model: '', cycle_day: 1, overage_paid: false,
     rate_input: '', rate_output: '', rate_cache: '', label: '',
@@ -1235,8 +1239,8 @@ test('a rule save refreshes dependents even when the connection switches mid-wri
   await flush(4)
   try {
     // The write landed for the captured identity, so its dependents refresh.
-    assert.equal(queryClient.getQueryState([plugin.id, 'economics-summary', identity])?.isInvalidated, true)
-    assert.equal(queryClient.getQueryState([plugin.id, 'allowance-weather', identity])?.isInvalidated, true)
+    assert.equal(queryClient.getQueryState([plugin.id, 'economics-summary', dataId])?.isInvalidated, true)
+    assert.equal(queryClient.getQueryState([plugin.id, 'allowance-weather', dataId])?.isInvalidated, true)
     // The identity check still protects UI state on the new connection.
     assert.equal(T.$billingDraft.get().allowance_usd, '10')
     assert.equal(T.$billingNotice.get(), null)
@@ -1300,11 +1304,12 @@ test('Overview renders its settled Desktop cost summary without a React render e
   await flush(3)
   assert.match(summary.textContent, /USD 30\.00\/mo/)
   assert.match(summary.textContent, /2 of 2 plans confirmed/)
-  // Fee-basis honesty: both effective fees are catalogue prices, so the card
-  // shows a Catalogue chip and never claims they are declared.
-  const chips = [...summary.querySelectorAll('.wm-certainty')].map(el => el.textContent)
-  assert.ok(chips.includes('Catalogue'), `catalogue basis is labelled (${chips})`)
-  assert.ok(!chips.includes('Declared'), `catalogue fees are not called declared (${chips})`)
+  assert.doesNotMatch(summary.textContent, /Excludes unknown fee amounts/,
+    'fully known fees stay quiet')
+  // Fee-basis honesty without routine pills: the subtotal and plan count
+  // stay on the card; each account's basis lives in Memberships.
+  assert.equal(summary.querySelectorAll('.wm-certainty').length, 0,
+    'no fee-basis pills on the Overview cards')
   assert.match(container.textContent, /How these figures are calculated/)
   assert.ok(summary.classList.contains('wm-overview-grid'), 'the 2x2 grid is scoped to Overview')
   const method = container.querySelector('details.wm-method > summary')
@@ -1345,6 +1350,13 @@ test('Overview labels the cross-profile API-equivalent month total', async () =>
   assert.match(recorded.textContent, /API-equivalent/)
   assert.match(recorded.textContent, /all profiles/i)
   assert.match(recorded.textContent, /not charges/i)
+  assert.doesNotMatch(recorded.textContent, /Some activity has incomplete coverage/,
+    'a fully priced month stays quiet')
+  assert.match(container.querySelector('.wm-scope-note').textContent,
+    /unpriced activity is excluded from priced subtotals\./,
+    'the unconditional note stays true for a fully covered month')
+  assert.doesNotMatch(container.querySelector('.wm-scope-note').textContent, /incomplete coverage/i,
+    'the unconditional note claims no incomplete coverage')
   await React.act(async () => T.$ledger.set(T.emptyLedger()))
 })
 
@@ -1396,12 +1408,14 @@ test('Overview keeps the subtotal visible and explains unknown legacy coverage',
   await React.act(async () => root.render(React.createElement(QueryClientProvider, { client: queryClient },
     React.createElement(T.OverviewPage))))
   await flush(4)
-  const recorded = container.querySelector('[data-kpi="recorded-usage"]').textContent
-  assert.match(recorded, /\$0\.42/, 'the measured subtotal remains visible')
-  assert.doesNotMatch(recorded, /At least/i, 'the amount stays prominent without a qualifier prefix')
-  assert.match(recorded, /Partial/, 'unknown legacy coverage is flagged in the card footer')
+  const recorded = container.querySelector('[data-kpi="recorded-usage"]')
+  assert.match(recorded.textContent, /\$0\.42/, 'the measured subtotal remains visible')
+  assert.doesNotMatch(recorded.textContent, /At least/i, 'the amount stays prominent without a qualifier prefix')
+  assert.equal(recorded.querySelector('.wm-certainty'), null, 'unknown legacy coverage adds no footer pill')
+  assert.match(recorded.querySelector('.wm-kpi-prov').textContent, /Some activity has incomplete coverage/,
+    'unknown legacy coverage is stated in the provenance line')
   const scopeNote = container.querySelector('.wm-scope-note').textContent
-  assert.match(scopeNote, /incomplete activity is excluded from priced subtotals/i)
+  assert.match(scopeNote, /unpriced activity is excluded from priced subtotals/)
   const method = container.querySelector('details.wm-method')
   assert.ok(method)
   assert.equal(method.open, false, 'the calculation explanation remains collapsed by default')
@@ -1490,7 +1504,8 @@ test('Overview keeps provider charges not recorded because analytics has no per-
   assert.match(chargeCard.textContent, /Not recorded/)
   assert.doesNotMatch(chargeCard.textContent, /Per-call actual-charge evidence is not in analytics/i,
     'the card no longer repeats its explanatory caveat')
-  assert.match(chargeCard.textContent, /No per-call evidence/)
+  assert.equal(chargeCard.querySelector('.wm-certainty'), null,
+    'the card states Not recorded once, with no repeated evidence pill')
   assert.doesNotMatch(chargeCard.textContent, /\$0\.50|1 of 2 records|evidence covers/i,
     'aggregate totals and billing classifications do not imply per-call charge evidence')
   assert.match(container.querySelector('[data-kpi="api-equivalent-estimate"]').textContent, /\$47\.90/)
@@ -1571,7 +1586,7 @@ test('Overview ranks backend model call counts without displaying per-model cost
     'Most-used models does not repeat the Usage navigation action')
 })
 
-test('Overview marks a partly priced Desktop month as a lower bound', async () => {
+test('Overview shows a partly priced Desktop month bare, with coverage in the scope note', async () => {
   assert.deepEqual(
     T.settledDesktopMonth({ days: { [`${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`]: {
       session: { cost: 0.42, pricedTokens: 1200, unpricedTokens: 300, unpricedCalls: 1, missingUsageCalls: 0 } } } }),
@@ -1590,14 +1605,18 @@ test('Overview marks a partly priced Desktop month as a lower bound', async () =
   await React.act(async () => root.render(React.createElement(QueryClientProvider, { client: queryClient },
     React.createElement(T.OverviewPage))))
   await flush(4)
-  const recorded = container.querySelector('[data-kpi="recorded-usage"]').textContent
-  assert.match(recorded, /\$0\.42/, 'the priced subtotal is shown')
-  assert.doesNotMatch(recorded, /At least/i, 'the figure stays prominent without a qualifier prefix')
-  assert.match(recorded, /Partial/, 'a partly priced month carries Partial')
+  const recorded = container.querySelector('[data-kpi="recorded-usage"]')
+  assert.match(recorded.textContent, /\$0\.42/, 'the priced subtotal is shown')
+  assert.doesNotMatch(recorded.textContent, /At least/i, 'the figure stays prominent without a qualifier prefix')
+  assert.equal(recorded.querySelector('.wm-certainty'), null, 'a partly priced month carries no Partial pill')
+  assert.match(recorded.querySelector('.wm-kpi-prov').textContent, /Some activity has incomplete coverage/,
+    'the provenance line states the exclusion')
+  assert.match(container.querySelector('.wm-scope-note').textContent, /unpriced activity is excluded from priced subtotals/,
+    'the scope note carries the coverage caveat once')
   await React.act(async () => T.$ledger.set(T.emptyLedger()))
 })
 
-test('Overview keeps a known subtotal partial when a call has missing usage data', async () => {
+test('Overview shows a known subtotal bare when a call has missing usage data', async () => {
   const month = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`
   const days = { [`${month}-01`]: {
     session: { cost: 0.42, pricedTokens: 1200, unpricedTokens: 0, unpricedCalls: 0, missingUsageCalls: 1 }
@@ -1624,10 +1643,14 @@ test('Overview keeps a known subtotal partial when a call has missing usage data
   await React.act(async () => root.render(React.createElement(QueryClientProvider, { client: queryClient },
     React.createElement(T.OverviewPage))))
   await flush(4)
-  const recorded = container.querySelector('[data-kpi="recorded-usage"]').textContent
-  assert.match(recorded, /\$0\.42/, 'the priced subtotal is shown')
-  assert.doesNotMatch(recorded, /At least/i, 'the figure stays prominent without a qualifier prefix')
-  assert.match(recorded, /Partial/, 'the subtotal is explicitly partial')
+  const recorded = container.querySelector('[data-kpi="recorded-usage"]')
+  assert.match(recorded.textContent, /\$0\.42/, 'the priced subtotal is shown')
+  assert.doesNotMatch(recorded.textContent, /At least/i, 'the figure stays prominent without a qualifier prefix')
+  assert.equal(recorded.querySelector('.wm-certainty'), null, 'the subtotal carries no Partial pill')
+  assert.match(recorded.querySelector('.wm-kpi-prov').textContent, /Some activity has incomplete coverage/,
+    'missing usage data is stated in the provenance line')
+  assert.match(container.querySelector('.wm-scope-note').textContent, /unpriced activity is excluded from priced subtotals/,
+    'the scope note carries the coverage caveat once')
   await React.act(async () => T.$ledger.set(T.emptyLedger()))
 })
 
@@ -1678,8 +1701,10 @@ test('Overview distinguishes unknown subscription fees from having no recurring 
   await flush(4)
   const fees = container.querySelector('[data-kpi="saved-fees"]').textContent
   assert.match(fees, /Unknown/, 'an unknown subscription fee is Unknown, not a dash')
-  assert.match(container.querySelector('[data-kpi="saved-fees"] .wm-kpi-foot').textContent, /Unknown/,
-    'the fee status remains explicitly unknown')
+  assert.equal(container.querySelector('[data-kpi="saved-fees"] .wm-kpi-foot'), null,
+    'the fee card carries no routine status pill')
+  assert.match(container.querySelector('[data-kpi="saved-fees"] .wm-kpi-figure').textContent, /Unknown/,
+    'the fee figure itself remains explicitly unknown')
   assert.doesNotMatch(fees, /fee unknown; excluded/i, 'the card avoids a repeated exclusion sentence')
 
   // Genuinely fee-free accounts are a different state, not Unknown.
@@ -1699,12 +1724,11 @@ test('Overview distinguishes unknown subscription fees from having no recurring 
   const fees2 = container2.querySelector('[data-kpi="saved-fees"]').textContent
   assert.match(fees2, /No saved recurring fees/)
   assert.doesNotMatch(fees2, /fee unknown; excluded/)
-  const chips2 = [...container2.querySelector('[data-kpi="saved-fees"]')
-    .querySelectorAll('.wm-certainty')].map(el => el.textContent)
-  assert.ok(!chips2.includes('Unknown'), `a fee-free state carries no Unknown chip (${chips2})`)
+  assert.equal(container2.querySelector('[data-kpi="saved-fees"] .wm-certainty'), null,
+    'a fee-free state carries no status pill')
 })
 
-test('Overview shows a known fee subtotal as Partial when some fees are unknown', async () => {
+test('Overview shows a known fee subtotal bare when some fees are unknown', async () => {
   queryClient.clear(); transportCtl.reset()
   $testConnectionId.set('gateway-a'); $testProfile.set('default')
   T.$ledger.set(T.emptyLedger())
@@ -1731,8 +1755,44 @@ test('Overview shows a known fee subtotal as Partial when some fees are unknown'
   await flush(4)
   const card = container.querySelector('[data-kpi="saved-fees"]')
   assert.match(card.textContent, /USD 20\.00\/mo/, 'the known subtotal keeps its amount, currency and period')
-  assert.match(card.textContent, /Partial/, 'an unknown subscription marks the subtotal Partial')
-  assert.doesNotMatch(card.textContent, /fee unknown; excluded/i, 'the partial chip replaces a repeated exclusion sentence')
+  assert.equal(card.querySelector('.wm-certainty'), null, 'no Partial pill on the fee card')
+  assert.match(card.querySelector('.wm-kpi-prov').textContent, /Excludes unknown fee amounts/,
+    'the provenance line states the exclusion')
+  assert.doesNotMatch(card.textContent, /fee unknown; excluded/i, 'the card avoids a repeated exclusion sentence')
+  assert.match(container.querySelector('.wm-overview-attention').textContent, /No fee set for the chosen plan\./,
+    'the unknown fee keeps an actionable attention row instead')
+})
+
+test('Overview does not count an included route as an unknown fee', async () => {
+  queryClient.clear(); transportCtl.reset()
+  $testConnectionId.set('gateway-a'); $testProfile.set('default')
+  T.$ledger.set(T.emptyLedger())
+  T.$ledgerTab.set('overview')
+  const owner = account('openai-codex:default', {
+    family: 'openai-codex', label: 'ChatGPT Plus', plan_id: 'openai-codex.chatgpt-plus',
+    plan: { name: 'ChatGPT Plus' }, effective_arrangement: 'subscription',
+    fee: { basis: 'declared', effective: { amount: 20, currency: 'USD', period: 'month' } }
+  })
+  const route = account('commandcode-anthropic:default', {
+    family: 'commandcode-anthropic', label: 'CommandCode Anthropic',
+    effective_arrangement: 'included',
+    fee: { basis: 'included', effective: { amount: null, currency: null, period: null } }
+  })
+  transportCtl.respond(call => call.path.startsWith('/analytics')
+    ? { ok: true, totals: { list_usd: 0, calls: 0 } }
+    : call.path === '/membership/accounts'
+      ? { ok: true, accounts: [owner, route], store: { loaded: true, error: '' }, notes: [] }
+      : { ok: true })
+  const container = document.createElement('div'); document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container); roots.push(root)
+  await React.act(async () => root.render(React.createElement(QueryClientProvider, { client: queryClient },
+    React.createElement(T.OverviewPage))))
+  await flush(4)
+  const card = container.querySelector('[data-kpi="saved-fees"]')
+  assert.match(card.textContent, /USD 20\.00\/mo/, 'the owner fee subtotal is shown')
+  assert.doesNotMatch(card.textContent, /Excludes unknown fee amounts/,
+    'a route with no separate fee by design is not unknown')
+  assert.doesNotMatch(card.textContent, /Unknown/, 'nothing reads as unknown')
 })
 
 test('Overview never treats an unconfirmed or plan-less account as a zero fee', async () => {
@@ -1757,8 +1817,10 @@ test('Overview never treats an unconfirmed or plan-less account as a zero fee', 
   const fees = container.querySelector('[data-kpi="saved-fees"]').textContent
   assert.match(fees, /Unknown/, 'unconfirmed and plan-less accounts are Unknown, not zero')
   assert.doesNotMatch(fees, /No recurring fees/)
-  assert.match(container.querySelector('[data-kpi="saved-fees"] .wm-kpi-foot').textContent, /Unknown/,
-    'an unconfirmed or plan-less account stays explicitly unknown')
+  assert.equal(container.querySelector('[data-kpi="saved-fees"] .wm-kpi-foot'), null,
+    'the fee card carries no routine status pill')
+  assert.match(container.querySelector('[data-kpi="saved-fees"] .wm-kpi-figure').textContent, /Unknown/,
+    'an unconfirmed or plan-less account stays explicitly unknown in the figure')
   assert.doesNotMatch(fees, /fees unknown; excluded/i, 'the card avoids a repeated exclusion sentence')
 })
 
@@ -1863,10 +1925,10 @@ test('Overview attention rows route to Memberships and Usage', async () => {
   const estimate = summary.querySelector('[data-kpi="api-equivalent-estimate"]')
   assert.match(estimate.querySelector('.wm-kpi-figure').textContent, /\$47\.90/,
     'the estimate remains prominent without a qualifier prefix')
-  const chips = [...summary.querySelectorAll('.wm-certainty')].map(el => el.textContent)
-  assert.ok(chips.includes('Partial'), `partial certainty is labelled (${chips})`)
-  assert.ok(chips.includes('Declared'), `the declared fee keeps its own chip (${chips})`)
-  assert.ok(!chips.includes('Catalogue'), `no catalogue fee means no catalogue chip (${chips})`)
+  assert.equal(summary.querySelectorAll('.wm-certainty').length, 0,
+    'no routine certainty pills on the Overview cards')
+  assert.match(summary.querySelector('[data-kpi="saved-fees"] .wm-kpi-figure').textContent, /USD 20\.00\/mo/,
+    'the declared fee subtotal stays visible without its basis pill')
 
   assert.match(container.querySelector('.wm-attn-strip').textContent, /2 need attention/)
   const rows = [...container.querySelectorAll('.wm-attention-rows li')]
@@ -1962,7 +2024,7 @@ test('every tab keeps the shared tab bar as a direct child of the page root', as
   T.$digestDays.set(30)
   // Membership reads succeed with an empty list; everything else fails, so
   // each page renders its error state — the tab bar must still sit outside
-  // the content shell in exactly the same place on all eight tabs.
+  // the content shell in exactly the same place on all nine tabs.
   transportCtl.respond(call => call.path === '/membership/accounts'
     ? { ok: true, accounts: [], store: { loaded: true, error: '' }, notes: [] }
     : call.path === '/membership/plans' ? plansOk()
@@ -1989,7 +2051,7 @@ test('every tab keeps the shared tab bar as a direct child of the page root', as
         React.createElement(Component, props)))
     })
     await flush(4)
-    assert.equal(container.querySelectorAll('[role="tab"]').length, 8, `${tab} shows all eight tabs`)
+    assert.equal(container.querySelectorAll('[role="tab"]').length, 9, `${tab} shows all nine tabs`)
     const pageRoot = container.firstElementChild
     const tablist = container.querySelector('[role="tablist"]')
     assert.ok(tablist, `${tab} renders the tab bar`)
@@ -3267,7 +3329,7 @@ test('recovery clipboard includes raw seat history and membership documents', as
     : call.path === '/membership/plans' ? plansOk()
       : { ok: true, profiles: [], loaded: true, error: '' })
   let copied = ''
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copied = text } } })
+  os.writeClipboard = async text => { copied = text; return true }
   try {
     const container = document.createElement('div'); document.body.appendChild(container)
     const root = ReactDOMClient.createRoot(container); roots.push(root)
@@ -3280,5 +3342,5 @@ test('recovery clipboard includes raw seat history and membership documents', as
     assert.deepEqual(bundle.route_entitlements, entitlementStore)
     assert.deepEqual(bundle.budget_guardrails.budgets, [])
     assert.equal(bundle.budget_guardrails.rev, 'fixture')
-  } finally { delete navigator.clipboard }
+  } finally { delete os.writeClipboard }
 })

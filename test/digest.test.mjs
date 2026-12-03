@@ -51,6 +51,14 @@ test('digestQuery keys by identity, window and language', () => {
   assert.equal(S.digestQuery('id-a', 30, 'en').enabled, false)
 })
 
+test('digestQuery separates project selections while normalising their order', () => {
+  const all = S.digestQuery('id-a', 7, 'en')
+  const selected = S.digestQuery('id-a', 7, 'en', ['b', 'a'])
+  assert.notDeepEqual(all.queryKey, selected.queryKey)
+  assert.deepEqual(selected.queryKey, S.digestQuery('id-a', 7, 'en', ['a', 'b']).queryKey)
+  assert.notDeepEqual(selected.queryKey, S.digestQuery('id-a', 7, 'en', ['a']).queryKey)
+})
+
 test('uiLocale follows the rendered catalogue', () => {
   const en = key => S.I18N.en[key]
   const zh = key => S.I18N.zh[key]

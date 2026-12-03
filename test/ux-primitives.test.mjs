@@ -1,6 +1,6 @@
 // Run: node --test --test-force-exit test/*.test.mjs
 // Phase A shared primitives (design/proposal.md §3–§4): token roles, product
-// header, eight-tab navigation, opaque tooltips and async-button feedback.
+// header, nine-tab navigation, opaque tooltips and async-button feedback.
 // Real React + jsdom harness, same as sidebar/membership tests. No production
 // page is rebuilt here; these tests pin the shared layer PR-B/C/D build on.
 import assert from 'node:assert/strict'
@@ -49,6 +49,7 @@ const enT = (key, ...args) => {
   return typeof entry === 'function' ? entry(...args) : entry ?? key
 }
 i18nBackend.t = enT
+const os = {}
 // Register with a benign transport so LedgerPage can mount its real pages.
 lib.plugin.register({
   rest: async path => {
@@ -66,7 +67,7 @@ lib.plugin.register({
   setTimeout: fn => { const t = setTimeout(fn, 0); return () => clearTimeout(t) },
   setInterval: () => () => {},
   addEventListener: () => () => {},
-  os: {}, pet: null, i18n: { register() {}, t: key => key },
+  os, pet: null, i18n: { register() {}, t: key => key },
 })
 const roots = []
 after(async () => { for (const r of roots) await React.act(async () => r.unmount()) })
@@ -137,28 +138,28 @@ test('layout breakpoints use container queries on the plugin root, not the viewp
   assert.match(T.PRODUCT_CSS, /\.wm-product-tabs-main\{[^}]*flex-wrap:wrap[^}]*min-width:0/)
 })
 
-test('LedgerTabs: eight tabs in order, roving tabindex, click and arrow navigation', async () => {
+test('LedgerTabs: nine tabs in order, roving tabindex, click and arrow navigation', async () => {
   T.$ledgerTab.set('overview')
   const container = await renderEl(React.createElement(T.LedgerTabs))
   const tabs = [...container.querySelectorAll('[role="tab"]')]
-  assert.deepEqual(tabs.map(el => el.getAttribute('aria-label')), ['Overview', 'Usage', 'Costs', 'Memberships', 'Reports', 'Model News', 'Settings', 'About & Support'])
+  assert.deepEqual(tabs.map(el => el.getAttribute('aria-label')), ['Overview', 'Usage', 'Costs', 'Projects', 'Memberships', 'Reports', 'Model News', 'Settings', 'About & Support'])
   assert.ok(tabs.every(el => !el.querySelector('.wm-product-tab-number')),
     'section numbers belong in Usage, not on the top-level navigation tabs')
   assert.equal(tabs[0].getAttribute('aria-selected'), 'true')
-  assert.deepEqual(tabs.map(el => el.tabIndex), [0, -1, -1, -1, -1, -1, -1, -1], 'only the active tab is tabbable')
+  assert.deepEqual(tabs.map(el => el.tabIndex), [0, -1, -1, -1, -1, -1, -1, -1, -1], 'only the active tab is tabbable')
 
   await React.act(async () => tabs[2].click()); await flush()
   assert.equal(T.$ledgerTab.get(), 'costs')
   const after = [...container.querySelectorAll('[role="tab"]')]
   assert.equal(after[2].getAttribute('aria-selected'), 'true')
-  assert.deepEqual(after.map(el => el.tabIndex), [-1, -1, 0, -1, -1, -1, -1, -1])
+  assert.deepEqual(after.map(el => el.tabIndex), [-1, -1, 0, -1, -1, -1, -1, -1, -1])
 
-  // ArrowRight from Costs moves selection and focus to Memberships.
+  // ArrowRight from Costs moves selection and focus to Projects.
   await React.act(async () => {
     after[2].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
   }); await flush()
-  assert.equal(T.$ledgerTab.get(), 'memberships')
-  assert.equal(document.activeElement.getAttribute('aria-label'), 'Memberships')
+  assert.equal(T.$ledgerTab.get(), 'projects')
+  assert.equal(document.activeElement.getAttribute('aria-label'), 'Projects')
 
   // End / Home bound the list.
   const current = [...container.querySelectorAll('[role="tab"]')]
@@ -168,7 +169,7 @@ test('LedgerTabs: eight tabs in order, roving tabindex, click and arrow navigati
   assert.equal(T.$ledgerTab.get(), 'about')
   const last = [...container.querySelectorAll('[role="tab"]')]
   await React.act(async () => {
-    last[7].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+    last[8].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
   }); await flush()
   assert.equal(T.$ledgerTab.get(), 'overview')
 })
@@ -183,7 +184,7 @@ test('LedgerTabs: Chinese labels render through the dictionary', async () => {
     const container = await renderEl(React.createElement(T.LedgerTabs))
     const tabs = [...container.querySelectorAll('[role="tab"]')]
     assert.deepEqual(tabs.map(el => el.getAttribute('aria-label')),
-      ['总览', '用量', '费用', '会员', '报告', '模型动态', '设置', '关于与支持'])
+      ['总览', '用量', '费用', '项目', '会员', '报告', '模型动态', '设置', '关于与支持'])
   } finally {
     i18nBackend.t = enT
   }
@@ -203,7 +204,7 @@ test('ProductHeader renders one h1, subtitle and actions in the shared heading',
   assert.equal(bare.querySelector('p'), null, 'subtitle is optional')
 })
 
-test('ProductShell shares themed chrome and keeps the eight-tab bar outside page content', async () => {
+test('ProductShell shares themed chrome and keeps the nine-tab bar outside page content', async () => {
   T.$ledgerTab.set('memberships')
   const container = await renderEl(React.createElement(T.ProductShell, {
     pageStyles: '.wp01-test{display:block}',
@@ -212,7 +213,7 @@ test('ProductShell shares themed chrome and keeps the eight-tab bar outside page
   const shell = container.querySelector('.wm-analytics.wm-product')
   assert.ok(shell)
   assert.equal(shell.querySelector('style').textContent.includes('.wp01-test'), true)
-  assert.equal(shell.querySelectorAll('.wm-product-tabs [role="tab"]').length, 8)
+  assert.equal(shell.querySelectorAll('.wm-product-tabs [role="tab"]').length, 9)
   assert.equal(shell.querySelector('.wm-product-tabs').nextElementSibling.tagName, 'MAIN')
   assert.equal(shell.querySelector('main').textContent, 'Page content')
 })
@@ -568,10 +569,6 @@ test('hash navigation honours the legacy settings-about link and ignores unknown
 
 test('CopyableDiagnostic reports copies, resets on value change and ignores stale results', async () => {
   await resetDom()
-  // Deterministic clipboard: the desktop bridge is the only route, so every
-  // outcome below is driven, never host-dependent.
-  const previousClipboard = Object.getOwnPropertyDescriptor(dom.window.navigator, 'clipboard')
-  Object.defineProperty(dom.window.navigator, 'clipboard', { value: undefined, configurable: true })
   try {
     const container = document.createElement('div'); document.body.appendChild(container)
     const root = ReactDOMClient.createRoot(container); roots.push(root)
@@ -589,19 +586,17 @@ test('CopyableDiagnostic reports copies, resets on value change and ignores stal
     assert.equal(container.querySelector('.wm-diagnostic-copy'), null, 'a new value clears the old feedback')
 
     let release
-    window.hermesDesktop = { writeClipboard: () => new Promise(res => { release = res }) }
+    os.writeClipboard = () => new Promise(res => { release = res })
     await React.act(async () => { container.querySelector('button').click() })
     await show('rev-three'); await flush(2)
-    await React.act(async () => { release() }); await flush(2)
+    await React.act(async () => { release(true) }); await flush(2)
     assert.equal(container.querySelector('.wm-diagnostic-copy'), null, 'a stale success never lands')
-    delete window.hermesDesktop
   } finally {
-    if (previousClipboard) Object.defineProperty(dom.window.navigator, 'clipboard', previousClipboard)
-    else delete dom.window.navigator.clipboard
+    delete os.writeClipboard
   }
 })
 
-test('narrow containers densify the tab strip for eight tabs', () => {
+test('narrow containers densify the tab strip for nine tabs', () => {
   assert.ok(T.PRODUCT_CSS.includes('.wm-product .wm-product-tab{padding:0 7px;font-size:12px;min-height:32px}'),
     'narrow tabs stay compact so eight fit the rows seven used')
 })

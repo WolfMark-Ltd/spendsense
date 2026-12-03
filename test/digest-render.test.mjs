@@ -26,7 +26,7 @@ writeFileSync(entry, `
 export { default as plugin, __test as T } from '${join(ROOT, 'desktop', 'plugin.js')}'
 export * as React from 'react'
 export * as ReactDOMClient from 'react-dom/client'
-export { QueryClientProvider, queryClient, host, $testConnectionId, $testProfile, gatewayActivationEpoch, i18nCalls, i18nBackend } from '@hermes/plugin-sdk'
+export { QueryClientProvider, queryClient, host, $testConnectionId, $testProfile, gatewayActivationEpoch, i18nCalls, i18nBackend, setClipboardWriter } from '@hermes/plugin-sdk'
 `)
 const bundle = join(work, 'bundle.mjs')
 const esbuild = (await import(pathToFileURL(join(HARNESS_MODULES, 'esbuild', 'lib', 'main.js')).href)).default
@@ -62,7 +62,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const lib = await import(pathToFileURL(bundle).href)
 const { plugin, T, React, ReactDOMClient, QueryClientProvider, queryClient,
-  host, $testConnectionId, $testProfile, i18nCalls, i18nBackend } = lib
+  host, $testConnectionId, $testProfile, i18nCalls, i18nBackend, setClipboardWriter } = lib
 const enT = (key, ...args) => {
   const entry = T.I18N.en[key]
   return typeof entry === 'function' ? entry(...args) : entry ?? key
@@ -121,6 +121,7 @@ const controller = () => {
   }
 }
 const transportCtl = controller()
+const os = {}
 plugin.register({
   rest: transportCtl.transport,
   storage: { get: (_k, d) => d, set() {}, delete() {} },
@@ -128,7 +129,7 @@ plugin.register({
   setTimeout: (fn) => { const t = setTimeout(fn, 0); return () => clearTimeout(t) },
   setInterval: () => () => {},
   addEventListener: () => () => {},
-  os: {}, pet: null, i18n: { register() {}, t: key => key },
+  os, pet: null, i18n: { register() {}, t: key => key },
 })
 
 const roots = []
@@ -204,7 +205,7 @@ test('the preview renders sections, tables and methodology disclosure', async ()
   assert.match(text, /Top models by priced API-equivalent subtotal/)
   assert.match(text, /At a glance/)
   assert.match(text, /Current allowance cycle, as of 2026-10-31/)
-  assert.match(text, /Report totals cover timestamped captured backend calls/)
+  assert.doesNotMatch(text, /Report totals cover timestamped captured backend calls/)
   assert.match(text, /\$5\.00/)
   assert.equal(container.querySelectorAll('.wm-digest-section').length, 5)
   assert.equal(container.querySelector('[data-section="models"] table tbody').querySelectorAll('tr').length, 2)
@@ -227,6 +228,8 @@ test('the preview renders sections, tables and methodology disclosure', async ()
 
 test('value, spending and coverage sections keep their accent rails when host warning/error tokens are missing', async () => {
   const report = digestFixture()
+  report.sections.find(section => section.id === 'value').lines[0].value = '≥$5.00'
+  report.markdown = 'API-equivalent: ≥$5.00'
   report.sections.push(
     { id: 'spending', heading: 'API expenditure and cash', window: report.period.label, kind: 'lines',
       lines: [{ label: 'API expenditure', value: '≥$5.38' }], notes: [] },
@@ -240,6 +243,11 @@ test('value, spending and coverage sections keep their accent rails when host wa
   await React.act(async () => {
     root.render(React.createElement(T.DigestPreview, { report }))
   })
+  assert.equal(container.querySelector('.wm-digest-summary .wm-digest-stat:last-child strong').textContent, '$5.00')
+  assert.equal(container.querySelector('.wm-digest-evidence'), null)
+  assert.match(report.markdown, /≥\$5\.00/)
+  assert.match(container.querySelector('[data-section=spending]').textContent, /\$5\.38/)
+  assert.doesNotMatch(container.querySelector('[data-section=spending]').textContent, /≥\$5\.38/)
   for (const [id, heading] of [['value', 'Usage value'], ['spending', 'API expenditure and cash'],
       ['coverage', 'Attribution and reconciliation']]) {
     const section = container.querySelector(`.wm-digest-section[data-section="${id}"]`)
@@ -286,6 +294,37 @@ test('page entry fetches nothing until Generate', async () => {
   assert.match(text(), /\$5\.00/)
 })
 
+test('project selection filters generated reports and invalidates copy and download', async () => {
+  queryClient.clear(); transportCtl.reset()
+  $testConnectionId.set('gateway-a'); $testProfile.set('default')
+  T.$digestDays.set(30)
+  const ids = ['a'.repeat(64), 'b'.repeat(64)]
+  transportCtl.respond(call => {
+    if (call.path.startsWith('/projects?')) return { ok: true, projects: [
+      { id: ids[0], path: '/synthetic/one', kind: 'repository' },
+      { id: ids[1], path: '/synthetic/two', kind: 'directory' },
+    ] }
+    const url = new URL(call.path, 'http://localhost')
+    return { ...digestFixture(Number(url.searchParams.get('days')), url.searchParams.get('lang')),
+      project_ids: (url.searchParams.get('selected') || '').split(',').filter(Boolean).sort() }
+  })
+  const { container } = await renderPage()
+  await flush(5)
+  await clickByText(container, 'Generate report'); await flush(5)
+  const checkboxes = container.querySelectorAll('.wm-project-picker input')
+  assert.equal(checkboxes.length, 2)
+  await React.act(async () => { checkboxes[0].click(); checkboxes[1].click() })
+  await flush(2)
+  assert.equal(container.querySelector('.wm-digest'), null)
+  assert.ok([...container.querySelectorAll('button')].find(b => b.textContent.includes('Copy')).disabled)
+  await clickByText(container, 'Generate report'); await flush(5)
+  assert.deepEqual(new URL(digestCalls().at(-1).path, 'http://localhost').searchParams.get('selected').split(','), ids)
+  assert.ok(container.querySelector('.wm-digest'))
+  await clickByText(container, 'All projects'); await flush(2)
+  assert.equal(checkboxes[0].checked, false)
+  assert.equal(checkboxes[1].checked, false)
+})
+
 test('switching period withholds the older report until Generate', async () => {
   const { container, text } = await bootReports()
   assert.match(text(), /Usage/)
@@ -320,7 +359,7 @@ test('a failed refresh keeps the cached report behind a stale warning', async ()
 test('the reports page keeps the shared tab navigation', async () => {
   const { container } = await bootReports()
   const tabs = [...container.querySelectorAll('[role="tab"]')].map(tab => tab.getAttribute('aria-label'))
-  assert.deepEqual(tabs, ['Overview', 'Usage', 'Costs', 'Memberships', 'Reports', 'Model News', 'Settings', 'About & Support'])
+  assert.deepEqual(tabs, ['Overview', 'Usage', 'Costs', 'Projects', 'Memberships', 'Reports', 'Model News', 'Settings', 'About & Support'])
   const pageRoot = container.firstElementChild
   const tablist = container.querySelector('[role="tablist"]')
   assert.ok(tablist, 'reports renders the tab bar')
@@ -383,9 +422,7 @@ test('generate refetches the current digest', async () => {
 
 test('copy writes the markdown and notifies success', async () => {
   const copied = []
-  Object.defineProperty(window.navigator, 'clipboard', {
-    value: { writeText: async text => { copied.push(text) } }, configurable: true,
-  })
+  os.writeClipboard = async text => { copied.push(text); return true }
   const notices = []
   const originalNotify = host.notify
   host.notify = notice => notices.push(notice)
@@ -401,7 +438,43 @@ test('copy writes the markdown and notifies success', async () => {
       'Markdown report copied to the clipboard.')
   } finally {
     host.notify = originalNotify
-    delete window.navigator.clipboard
+    delete os.writeClipboard
+  }
+})
+
+test('browser report copy uses the SDK clipboard fallback when the OS method returns false', async () => {
+  const copied = []
+  os.writeClipboard = async () => false
+  setClipboardWriter(async text => { copied.push(text) })
+  try {
+    const { container } = await bootReports()
+    await clickByText(container, 'Copy Markdown')
+    await flush(2)
+    assert.equal(copied.length, 1)
+    assert.match(copied[0], /^# SpendSense digest/)
+    assert.match(container.querySelector('[role="status"]')?.textContent, /copied to the clipboard/)
+  } finally {
+    setClipboardWriter(undefined)
+    delete os.writeClipboard
+  }
+})
+
+test('browser report copy uses the standard clipboard on Hermes without the SDK helper', async () => {
+  const copied = []
+  os.writeClipboard = async () => false
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { writeText: async text => { copied.push(text) } },
+  })
+  try {
+    const { container } = await bootReports()
+    await clickByText(container, 'Copy Markdown')
+    await flush(2)
+    assert.equal(copied.length, 1)
+    assert.match(copied[0], /^# SpendSense digest/)
+    assert.match(container.querySelector('[role="status"]')?.textContent, /copied to the clipboard/)
+  } finally {
+    delete navigator.clipboard
+    delete os.writeClipboard
   }
 })
 
@@ -422,17 +495,14 @@ test('copy without a clipboard notifies failure', async () => {
 })
 
 test('late report action feedback is ignored after its period or connection changes', async () => {
-  const originalClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
   const originalNotify = host.notify
   const notices = []
   host.notify = notice => notices.push(notice)
   let resolveWrite
-  Object.defineProperty(window.navigator, 'clipboard', {
-    value: { writeText: () => new Promise(resolve => { resolveWrite = resolve }) }, configurable: true,
-  })
+  os.writeClipboard = () => new Promise(resolve => { resolveWrite = resolve })
   const resolvePendingWrite = async () => {
     assert.equal(typeof resolveWrite, 'function')
-    await React.act(async () => { resolveWrite() })
+    await React.act(async () => { resolveWrite(true) })
     await flush(4)
   }
   try {
@@ -454,8 +524,7 @@ test('late report action feedback is ignored after its period or connection chan
     assert.deepEqual(notices, [], 'a completion for the old connection is not announced')
   } finally {
     host.notify = originalNotify
-    if (originalClipboard) Object.defineProperty(window.navigator, 'clipboard', originalClipboard)
-    else delete window.navigator.clipboard
+    delete os.writeClipboard
   }
 })
 
@@ -486,9 +555,7 @@ test('download starts the markdown file and reports the filename', async () => {
 
 test('download falls back to the clipboard when downloads fail', async () => {
   const copied = []
-  Object.defineProperty(window.navigator, 'clipboard', {
-    value: { writeText: async text => { copied.push(text) } }, configurable: true,
-  })
+  os.writeClipboard = async text => { copied.push(text); return true }
   const originalCreate = URL.createObjectURL
   URL.createObjectURL = () => { throw new Error('no downloads') }
   const notices = []
@@ -505,7 +572,7 @@ test('download falls back to the clipboard when downloads fail', async () => {
   } finally {
     host.notify = originalNotify
     URL.createObjectURL = originalCreate
-    delete window.navigator.clipboard
+    delete os.writeClipboard
   }
 })
 

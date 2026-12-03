@@ -19,6 +19,11 @@ from wolfmark_ledger import catalogue_revisions as R
 from wolfmark_ledger import catalogue_sources as S
 from wolfmark_ledger import membership as M
 
+try:  # unittest discover puts test/ on the path; package imports do not
+    from .approval_fixtures import seed_approved_ancestry
+except ImportError:  # pragma: no cover - exercised by discover
+    from approval_fixtures import seed_approved_ancestry
+
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "test" / "fixtures" / "catalogue"
 CATALOGUE = ROOT / "catalogue"
@@ -360,6 +365,7 @@ class CorrectionTests(unittest.TestCase):
         shutil.copytree(CATALOGUE, self.dir,
                         ignore=shutil.ignore_patterns("revisions", "history", "__pycache__"))
         self.active = M.load_plan_catalogue(self.dir / "plans.json")
+        seed_approved_ancestry(self.dir)
         self.umans = json.loads(
             (self.dir / "corrections" / "2026-10-30-umans-wallet.json").read_text())["corrections"]
         self.notes = json.loads(
@@ -369,6 +375,8 @@ class CorrectionTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _rewind_umans_to_subscription(self):
+        # The rewind rewrites plans.json; approval is bound to its bytes.
+        # Re-seeding keeps the fixture's explicit ancestry consistent.
         # The live catalogue already carries the approved wallet
         # reclassification; rewind the temp copy so the mechanism is exercised
         # deterministically instead of depending on the live catalogue.
@@ -382,6 +390,7 @@ class CorrectionTests(unittest.TestCase):
             plan["name"] = "Umans Coding Plan"
         path.write_text(json.dumps(doc), encoding="utf-8")
         self.active = M.load_plan_catalogue(path)
+        seed_approved_ancestry(self.dir)
 
     def test_umans_becomes_a_prepaid_wallet(self):
         self._rewind_umans_to_subscription()

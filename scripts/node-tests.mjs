@@ -6,16 +6,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 // into force-exit only for React/jsdom harnesses with lingering handles.
 const suites = {
   browserless: [
-    ['about', 20, true],
+    ['about', 21, true],
     ['analytics', 59], ['budgets', 32, true], ['cache-savings', 37],
-    ['compatibility', 16], ['dashboard-entry', 1], ['digest', 2],
-    ['digest-render', 24, true], ['economics', 32], ['economics-render', 64, true],
-    ['membership', 40], ['membership-scope', 100, true], ['memberships-reading', 7, true],
+    ['compatibility', 16], ['dashboard-entry', 1], ['digest', 3],
+    ['digest-render', 27, true], ['economics', 32], ['economics-render', 64, true],
+    ['membership', 40], ['membership-scope', 101, true], ['memberships-reading', 7, true],
     ['news', 24],
     ['news-editorial', 51], ['news-groups', 52], ['news-layout.chromium', 16],
     ['news-layout.harness', 4],
-    ['news-render', 61, true], ['node-runner', 5], ['plugin', 70], ['query-retention', 12, true], ['recount', 16],
-    ['overview-render', 11, true],
+    ['news-render', 61, true], ['node-runner', 5], ['plugin', 71], ['query-retention', 21, true], ['recount', 16],
+    ['overview-render', 11, true], ['projects-render', 24, true],
     ['overview-scheduling', 6, true],
     ['reports-layout.chromium', { posix: 19, win32: 17 }], ['reports-layout.devtools', 11],
     ['sidebar', 62, true], ['ui-labels', 58], ['connection-status', 9, true],
@@ -28,7 +28,7 @@ const suites = {
     ['budgets-layout', 1], ['costs-layout', 1], ['memberships-cards', 1],
     ['memberships-clarity', 1], ['memberships-disclosure', 1],
     ['memberships-layout', 1], ['memberships-polish', 1], ['memberships-visibility', 1],
-    ['news-layout', 7], ['overview-layout', 1], ['reports-layout', 1],
+    ['news-layout', 7], ['projects-layout', 1], ['overview-layout', 1], ['reports-layout', 1],
     ['settings-layout', 1], ['sidebar-layout', 1], ['tooltip-layout', 1], ['usage-layout', 1],
   ],
 }
