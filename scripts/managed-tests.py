@@ -36,7 +36,10 @@ async def run(args, directory):
         os.environ['HERMES_HOME'] = str(home)
         os.environ['HERMES_MODELS_DEV_CACHE'] = str(home / 'models-dev-cache.json')
 
-    if args.suite in ('python', 'all'):
+    if args.suite in ('python', 'all') and not args.test:
+        # The full discovery needs the API test dependencies; a single-file run
+        # (the macOS safety job runs two harness files with no requirements)
+        # must not be blocked by them.
         try:
             import fastapi  # noqa: F401
             import httpx  # noqa: F401
