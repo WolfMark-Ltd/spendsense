@@ -12724,7 +12724,6 @@ function ProjectsPage() {
     ], t) }) : null
   ].filter(Boolean) }) })
 }
-// Matches wolfmark_ledger/digest.py _escape: stored names render as literal text.
 function markdownLiteral(value) {
   let text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
   for (const char of ['\\', '|', '<', '>', '*', '_', '`', '[', ']', '!', '~']) text = text.replaceAll(char, `\\${char}`)
