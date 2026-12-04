@@ -1,11 +1,23 @@
 {
   "active_catalogue_sha256": "b3c4cd3fe6f77443e3af7fe9499c4675d65f8d2bb45f5c3e4d337c6711f16dde",
   "applied_version": "2026-11-06.1",
-  "approvals": [],
+  "approvals": [
+    {
+      "at": "2026-12-03T20:17:57+00:00",
+      "by": "Mark",
+      "complete": true,
+      "kind": "owner_review",
+      "note": "Owner review 2026-12-03 (WP63): historical 06.1 reconciliation approved; 2-seat minimum preserved as the usual value, single-seat configuration stays a conditional note.",
+      "outstanding": []
+    }
+  ],
   "base_version": "2026-11-04.3",
   "corrections": [],
   "created_at": "2026-12-01T09:35:22+00:00",
-  "decisions": {},
+  "decisions": {
+    "seat_pricing_structured:openai-codex.chatgpt-business": "accept",
+    "seat_pricing_structured:openai-codex.chatgpt-business-premium": "accept"
+  },
   "diff": {
     "blocking": [],
     "changes": [
@@ -102,6 +114,16 @@
       "action": "reconciled",
       "at": "2026-12-01T09:35:22+00:00",
       "catalogue_sha256": "b3c4cd3fe6f77443e3af7fe9499c4675d65f8d2bb45f5c3e4d337c6711f16dde"
+    },
+    {
+      "action": "owner_reviewed",
+      "at": "2026-12-03T20:17:57+00:00",
+      "by": "Mark",
+      "decisions": {
+        "seat_pricing_structured:openai-codex.chatgpt-business": "accept",
+        "seat_pricing_structured:openai-codex.chatgpt-business-premium": "accept"
+      },
+      "note": "Owner review 2026-12-03 (WP63): historical 06.1 reconciliation approved; 2-seat minimum preserved as the usual value, single-seat configuration stays a conditional note."
     }
   ],
   "note": "PR #30 added structured seat pricing fields. Monthly prices were unchanged from the parent commit. GitHub reviewDecision was null; this records merge provenance only and does not assert owner approval.",
@@ -120,7 +142,7 @@
   "sources": [],
   "status": "reconciled",
   "validation": {
-    "method": "catalogue loader and exact active-file SHA-256; approval pending",
+    "method": "active catalogue loader and exact reconciled-file SHA-256",
     "ok": true,
     "problems": []
   }
