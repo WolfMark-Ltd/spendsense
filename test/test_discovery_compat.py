@@ -344,6 +344,44 @@ class HostGenerations(unittest.TestCase):
             slots = discovery.credential_slots(self.home)
         self.assertEqual(slots, {"openai-codex": {"slots": 1, "route_slugs": ["openai-codex"]}})
 
+    def test_cli_malformed_headers_fail_closed(self):
+        bodies = [
+            # Singular count noun: a format this build does not know.
+            "openai-codex (1 credentials):\nblah (1 credential):\n",
+            # Non-numeric and negative counts.
+            "openai-codex (two credentials):\n",
+            "openai-codex (-1 credentials):\n",
+            # Empty provider slug.
+            "   (2 credentials):\n",
+        ]
+        for body in bodies:
+            completed = subprocess.CompletedProcess([], 0, body, "")
+            with self.subTest(body=body), self._old_host(), \
+                    mock.patch.object(discovery, "_hermes_binary",
+                                      return_value="/usr/bin/hermes"), \
+                    mock.patch.object(discovery, "_run_usage", return_value=completed):
+                with self.assertRaises(discovery.CredentialInventoryUnavailable):
+                    discovery.credential_slots(self.home)
+            discovery._CLI_CACHE.clear()
+
+    def test_explicit_home_never_inherits_active_verdict(self):
+        other = Path(self.tmp.name) / "other-home"
+        other.mkdir()
+        auth = ModuleType("hermes_cli.auth")
+        auth.configured_credential_slot_counts = mock.Mock(return_value={"x": 1})
+        usage = ModuleType("agent.account_usage")
+        usage.supports_account_usage = lambda slug: False
+        modules = {"hermes_cli": ModuleType("hermes_cli"), "hermes_cli.auth": auth,
+                   "agent": ModuleType("agent"), "agent.account_usage": usage}
+        def fake_home(h=None):
+            return Path(h) if h is not None else self.home
+
+        with mock.patch.dict(sys.modules, modules), \
+                mock.patch.object(discovery, "hermes_home", side_effect=fake_home):
+            self.assertEqual(discovery.usage_support("x"), "unsupported")
+            self.assertEqual(discovery.usage_support("x", home=other), "unknown")
+            self.assertEqual(discovery.usage_support("x", home=self.home), "unsupported")
+
 
 if __name__ == "__main__":
     unittest.main()

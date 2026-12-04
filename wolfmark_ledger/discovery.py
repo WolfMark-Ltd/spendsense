@@ -75,6 +75,10 @@ class CredentialInventoryUnavailable(RuntimeError):
 #: credentials):``. Only headers are ever parsed: entry lines carry labels
 #: and ids the plugin must not ingest, so they are ignored entirely.
 _CLI_SLOT_HEADER = re.compile(r"^(.+?) \((\d+) credentials\):$")
+#: A line that talks about credential counts but is not a strict header
+#: (singular "credential", non-numeric or negative count, empty slug)
+#: means the format drifted: fail closed rather than certify the rest.
+_CLI_SLOT_MALFORMED = re.compile(r"\(\s*[^()\n]{0,60}credential")
 
 #: Brief CLI inventory cache by resolved home: one bounded subprocess per
 #: burst of discovery/ranking calls, same TTL as usage snapshots.
@@ -113,10 +117,12 @@ def _slot_counts_from_cli(home: Optional[Path | str]) -> Mapping[str, int]:
     for line in body.splitlines():
         match = _CLI_SLOT_HEADER.match(line)
         if not match:
+            if _CLI_SLOT_MALFORMED.search(line):
+                raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
             continue
         slug = match.group(1).strip().lower()
         if not slug or any(char.isspace() or ord(char) < 32 for char in slug):
-            continue
+            raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
         try:
             total = int(match.group(2))
         except ValueError:
@@ -495,14 +501,28 @@ def _bounded_reading(snapshot: Any) -> Optional[dict[str, Any]]:
     return snapshot
 
 
-def usage_support(provider: str) -> str:
-    """Return the active profile's capability, or unknown on older hosts."""
+def usage_support(provider: str, home: Optional[Path | str] = None) -> str:
+    """Return the profile's capability, or unknown on older hosts.
+
+    The capability API only sees the active profile, so an explicit
+    foreign home answers unknown (its probes run fail-open) rather than
+    inheriting another profile's unsupported verdict and skipping reads
+    that might succeed.
+    """
     slug = str(provider or "").strip().lower()
-    key = (hermes_home(), slug)
+    try:
+        same_home = home is None or Path(home).resolve() == hermes_home().resolve()
+    except OSError:
+        same_home = False
+    target = hermes_home() if same_home else hermes_home(home)
+    key = (target, slug)
     now = time.time()
     cached = _SUPPORT_CACHE.get(key)
     if cached and now - cached[0] < SUPPORT_CACHE_SECONDS:
         return cached[1]
+    if not same_home:
+        _SUPPORT_CACHE[key] = (now, "unknown")
+        return "unknown"
     try:
         from agent.account_usage import supports_account_usage
 
@@ -539,7 +559,7 @@ def native_snapshot(provider: str, *, home: Optional[Path | str] = None,
     cached = _CACHE.get(key)
     if cached and now - cached[0] < cache_seconds:
         return cached[1]
-    if usage_support(provider) == "unsupported":
+    if usage_support(provider, home=home) == "unsupported":
         # No subprocess: Hermes has no usage endpoint for this family, so a
         # probe would only burn seconds (and discovery budget) relearning
         # that. The verdict itself re-verifies when its own TTL expires.
@@ -628,7 +648,7 @@ def probe_providers(providers: Iterable[str], *, home: Optional[Path | str] = No
     results = {}
     for provider in providers:
         remaining = deadline - time.monotonic()
-        if remaining <= 0 and usage_support(provider) != "unsupported":
+        if remaining <= 0 and usage_support(provider, home=home) != "unsupported":
             results[provider] = {"state": "unavailable", "snapshot": None,
                                  "reason": "discovery time budget exhausted"}
         else:
