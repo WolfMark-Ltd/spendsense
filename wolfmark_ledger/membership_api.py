@@ -10,6 +10,7 @@ account usage, observed inference and theoretical API-equivalent value.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
@@ -169,8 +170,14 @@ def accounts_payload(*, native: bool = False, path: Optional[Path | str] = None,
                      home: Optional[Path | str] = None, at: Any = None,
                      data_dir: Optional[Path | str] = None,
                      native_snapshots: Optional[Mapping[str, Any]] = None,
-                     native_probes: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
-    """Stored accounts with quota. ``native`` uses Hermes' own readings."""
+                     native_probes: Optional[Mapping[str, Any]] = None,
+                     probe_budget_seconds: Optional[float] = None) -> dict[str, Any]:
+    """Stored accounts with quota. ``native`` uses Hermes' own readings.
+
+    ``probe_budget_seconds`` caps the saved-family probes this call runs
+    itself; callers that already spent time (inventory, discovery probes)
+    pass what remains of the shared request budget. None keeps the default.
+    """
     book, _source = active_catalogue(catalogue or None, data_dir=data_dir)
     data = store.load_with_seats(path)
     if data.get("error"):
@@ -189,7 +196,8 @@ def accounts_payload(*, native: bool = False, path: Optional[Path | str] = None,
     if native and native_snapshots is None:
         families = list(dict.fromkeys(str(account.get("family") or "")
                                       for account in data.get("accounts", []) if account.get("family")))
-        probes = dict(discovery.probe_providers(families, home=home))
+        probe_kwargs = {} if probe_budget_seconds is None else {"budget_seconds": probe_budget_seconds}
+        probes = dict(discovery.probe_providers(families, home=home, **probe_kwargs))
         for family, probe in probes.items():
             snapshots[family] = probe.get("snapshot")
             if probe["state"] == "unavailable":
@@ -368,6 +376,7 @@ def discover_payload(*, include_native: bool = False, path: Optional[Path | str]
                      data_dir: Optional[Path | str] = None) -> dict[str, Any]:
     """Find configured accounts and merge them into the store."""
     book, _source = active_catalogue(catalogue or None, data_dir=data_dir)
+    started = time.monotonic()
     found = discovery.discover(book, include_native=include_native, home=home)
     merged = store.upsert_discovered(found["accounts"], path)
     # Empty mappings from a completed inventory share real probe outcomes;
@@ -375,10 +384,16 @@ def discover_payload(*, include_native: bool = False, path: Optional[Path | str]
     # saved-family probes accounts_payload runs on its own.
     inventory_ok = (found or {}).get("native_inventory", "ok") == "ok"
     shared_snapshots = (found or {}).get("snapshots") if include_native and inventory_ok else None
+    # One shared deadline for the whole request: whatever the inventory and
+    # discovery probes spent comes off the saved-family probes, so a slow
+    # inventory failure cannot push the request past the transport limit.
+    # Floor at zero: exhausted budgets report per-family instead of probing.
+    remaining = max(0.0, discovery.PROBE_BUDGET_SECONDS - (time.monotonic() - started))
     payload = accounts_payload(native=include_native, path=path, catalogue=book, home=home,
                                native_snapshots=shared_snapshots,
                                native_probes=(found or {}).get("probes")
-                               if include_native and inventory_ok else None)
+                               if include_native and inventory_ok else None,
+                               probe_budget_seconds=remaining)
     payload.update({
         "discovered": len(found["accounts"]),
         "added": merged.get("added", []),
