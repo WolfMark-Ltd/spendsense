@@ -12029,7 +12029,13 @@ function MembershipsPage() {
         const payload = await queryClient.fetchQuery({ ...membershipQuery(true, captured, generation, operation), staleTime: 0 })
         const dataId = membershipDataIdentity(captured)
         if (!membershipOperationCurrent(captured, operation) ||
-            payload.read !== (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) return
+            payload.read !== (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) {
+          // A newer read already supplied the accounts; still surface that
+          // discovery itself was unavailable (no-op when this operation went
+          // stale, since the notice setter checks currency too).
+          if (inventoryDown) setMembershipNotice(captured, 'warn', summary, operation)
+          return
+        }
         $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
                                   at: payload.at, store: payload.store, notes: payload.notes })
         setMembershipNotice(captured, inventoryDown ? 'warn' : 'good', summary, operation)
