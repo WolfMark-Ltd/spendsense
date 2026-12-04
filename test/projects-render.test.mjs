@@ -483,6 +483,50 @@ test('project report Markdown escapes workspace, model, and provider markup', as
   assertEscapedMarkdown(report.markdown, captured)
 })
 
+test('project report Markdown breaks bare urls and emails in names', () => {
+  // The leaf of a workspace path is the first cell text, and provider ids are
+  // copied unchanged. modelDisplayName keeps an email address (it only
+  // capitalises the first letter), so that address is still an autolink.
+  const wwwPath = '/home/victim/src/www.workspace.example'
+  const emailPath = '/home/victim/notes/owner@workspace.example'
+  const httpsProvider = 'https://provider.example/phish'
+  const httpProvider = 'http://provider.example/bill'
+  const emailModel = 'owner@model.example'
+  const data = {
+    ...sample,
+    projects: [
+      {...totals, id: 'c'.repeat(64), kind: 'repository', path: wwwPath},
+      {...totals, id: 'd'.repeat(64), kind: 'directory', path: emailPath},
+    ],
+    project_months: [],
+    by_model: [
+      {...totals, model: emailModel, provider: httpsProvider},
+      {...totals, model: 'plain', provider: httpProvider},
+    ],
+  }
+  const t = translatorFor(T.I18N, 'en')
+  const report = T.projectReport(data, 30, t)
+  const projects = report.sections.find(section => section.id === 'projects')
+  const modelSection = report.sections.find(section => section.id === 'project-models')
+  assert.equal(projects.rows[0][0].includes('www.workspace.example'), true)
+  assert.equal(projects.rows[1][0].includes('owner@workspace.example'), true)
+  assert.equal(modelSection.rows.some(row => row[1] === httpsProvider), true)
+  assert.equal(modelSection.rows.some(row => row[1] === httpProvider), true)
+  const shownEmail = T.modelDisplayName(emailModel)
+  assert.equal(shownEmail.includes('@'), true)
+  assert.equal(modelSection.rows.some(row => row[0] === shownEmail), true)
+  const visible = report.markdown.replaceAll('\\', '')
+  for (const address of [
+    'www.workspace.example', 'owner@workspace.example', httpsProvider, httpProvider, shownEmail,
+  ]) {
+    assert.equal(report.markdown.includes(address), false, address)
+    assert.equal(visible.includes(address), true, address)
+  }
+  assert.equal(/https?:\/\//.test(report.markdown), false)
+  assert.equal(/(?<!\\)www\./.test(report.markdown), false)
+  assert.equal(/(?<!\\)@/.test(report.markdown), false)
+})
+
 test('copy and save write the escaped project report, not the workspace markup', async () => {
   const el = await boot('en', T.ProjectReportsPage, captured.report)
   const generate = [...el.querySelectorAll('button')].find(node => node.textContent === 'Generate report')
