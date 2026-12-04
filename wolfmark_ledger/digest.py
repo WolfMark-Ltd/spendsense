@@ -35,6 +35,7 @@ Model rules (each has a regression test):
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
@@ -374,6 +375,17 @@ def _signed_money(amount: Any, currency: str | None = "USD") -> Optional[str]:
     return f"+{text}" if float(amount or 0) > 0 else text
 
 
+#: Matched against the original text, so each character is escaped once.
+#: ``mail`` is an at-sign followed by a dotted domain: GFM renderers such as
+#: cmark-gfm match email autolinks after backslash escapes are resolved, so
+#: only a visible character before the at-sign stops the match. The other
+#: autolink triggers are the dot after ``www``, a ``scheme://`` colon and a
+#: double slash (protocol-relative links in some linkifiers).
+_LITERAL_MARKDOWN = re.compile(
+    r"(?P<mail>@(?=[A-Za-z0-9._-]*\.[A-Za-z0-9]))"
+    r"|[\\|<>*_`\[\]!~@]|(?<=[Ww][Ww][Ww])\.|:(?=//)|/(?=/)")
+
+
 def _escape(cell: Any) -> str:
     """Render data as literal Markdown text.
 
@@ -381,12 +393,13 @@ def _escape(cell: Any) -> str:
     inline-formatting characters that would otherwise change how a stored
     name looks once rendered, so exports read exactly like the preview.
     Characters that are harmless mid-line in table cells and list values
-    (dashes, dots, hashes) are left alone to keep the raw file readable.
+    (dashes, dots, hashes) are left alone to keep the raw file readable,
+    except where a viewer would autolink a bare web or email address; an
+    email-shaped address keeps a visible backslash before its at-sign.
     """
     text = str(cell).replace("\r", "").replace("\n", " ")
-    for char in ("\\", "|", "<", ">", "*", "_", "`", "[", "]", "!", "~"):
-        text = text.replace(char, "\\" + char)
-    return text
+    return _LITERAL_MARKDOWN.sub(
+        lambda match: "\\\\\\@" if match.group("mail") else "\\" + match.group(), text)
 
 
 def _utc_date(value: Any) -> str:

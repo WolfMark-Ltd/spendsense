@@ -12724,10 +12724,12 @@ function ProjectsPage() {
     ], t) }) : null
   ].filter(Boolean) }) })
 }
+// Same pattern as wolfmark_ledger/digest.py _LITERAL_MARKDOWN: an email-shaped
+// at-sign keeps a visible backslash because GFM matches emails after escapes resolve.
+const MARKDOWN_LITERAL = /(@(?=[A-Za-z0-9._-]*\.[A-Za-z0-9]))|[\\|<>*_`[\]!~@]|(?<=[Ww][Ww][Ww])\.|:(?=\/\/)|\/(?=\/)/g
 function markdownLiteral(value) {
-  let text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
-  for (const char of ['\\', '|', '<', '>', '*', '_', '`', '[', ']', '!', '~']) text = text.replaceAll(char, `\\${char}`)
-  return text
+  const text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
+  return text.replace(MARKDOWN_LITERAL, (char, mail) => mail ? '\\\\\\@' : `\\${char}`)
 }
 function projectReport(data, days, t, allProjects = data.projects || []) {
   const labels = projectLabels([...allProjects, ...(data.projects || [])], t)
