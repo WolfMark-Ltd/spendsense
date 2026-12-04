@@ -60,9 +60,11 @@ class HostGenerations(unittest.TestCase):
         self.catalogue = api.load_plans()
         discovery._CACHE.clear()
         discovery._SUPPORT_CACHE.clear()
+        discovery._CLI_CACHE.clear()
         provider_native.reset_for_tests()
         self.addCleanup(discovery._CACHE.clear)
         self.addCleanup(discovery._SUPPORT_CACHE.clear)
+        self.addCleanup(discovery._CLI_CACHE.clear)
         self.addCleanup(provider_native.reset_for_tests)
         home = self.home
         active = mock.patch.object(discovery, "hermes_home", return_value=home)
@@ -118,7 +120,8 @@ class HostGenerations(unittest.TestCase):
 
     def test_old_host_degrades_without_families_or_guesses(self):
         self._plant_secrets()
-        with self._old_host():
+        with self._old_host(), \
+                mock.patch.object(discovery, "_hermes_binary", return_value=None):
             found = discovery.discover(self.catalogue, include_native=False, home=self.home)
         self.assertEqual(found["native_inventory"], "unavailable")
         self.assertEqual(found["accounts"], [])
@@ -130,7 +133,8 @@ class HostGenerations(unittest.TestCase):
     def test_released_host_never_touches_secrets(self):
         self._plant_secrets()
         patcher, auth = self._released_host()
-        with patcher:
+        with patcher, \
+                mock.patch.object(discovery, "_hermes_binary", return_value=None):
             found = discovery.discover(self.catalogue, include_native=False, home=self.home)
             payload = api.discover_payload(path=self.store, catalogue=self.catalogue,
                                            home=self.home)
@@ -174,8 +178,54 @@ class HostGenerations(unittest.TestCase):
     def test_news_unqualifies_configuration_without_an_inventory(self):
         news = importlib.import_module("wolfmark_ledger.news")
         self._plant_secrets()
-        with self._old_host():
+        with self._old_host(), \
+                mock.patch.object(discovery, "_hermes_binary", return_value=None):
             self.assertEqual(news.configured_tokens(self.home), set())
+
+    def test_cli_fallback_parses_headers_and_ignores_entries(self):
+        out = ("openai-codex (2 credentials):\n"
+               "  #1  device-label       api_key id=a5a0b0 priority=0\n"
+               "  #2  other-label        api_key id=b7c1d2 priority=1\n"
+               "\n"
+               "custom:office (1 credentials):\n"
+               "  #1  secretish-label    oauth id=zzz priority=0\n"
+               "\n")
+        completed = subprocess.CompletedProcess([], 0, out, "")
+        with self._old_host(), \
+                mock.patch.object(discovery, "_hermes_binary",
+                                  return_value="/usr/bin/hermes"), \
+                mock.patch.object(discovery, "_run_usage",
+                                  return_value=completed) as run:
+            found = discovery.discover(self.catalogue, include_native=False, home=self.home)
+        run.assert_called_once()
+        self.assertEqual(found["native_inventory"], "ok")
+        self.assertEqual({a["family"] for a in found["accounts"]},
+                         {"openai-codex", "custom:office"})
+        self.assertEqual(found["slots"]["openai-codex"]["slots"], 2)
+        blob = json.dumps(found)
+        self.assertNotIn("device-label", blob)
+        self.assertNotIn("a5a0b0", blob)
+        self.assertNotIn("secretish-label", blob)
+
+    def test_cli_fallback_fails_closed_on_unparseable_output(self):
+        for body, code in (("totally unexpected prose\n", 0),
+                           ("openai-codex (2 credentials):\n", 1)):
+            completed = subprocess.CompletedProcess([], code, body, "")
+            with self._old_host(), \
+                    mock.patch.object(discovery, "_hermes_binary",
+                                      return_value="/usr/bin/hermes"), \
+                    mock.patch.object(discovery, "_run_usage", return_value=completed):
+                with self.assertRaises(discovery.CredentialInventoryUnavailable):
+                    discovery.credential_slots(self.home)
+            discovery._CLI_CACHE.clear()
+
+    def test_cli_fallback_empty_output_means_verified_empty(self):
+        completed = subprocess.CompletedProcess([], 0, "", "")
+        with self._old_host(), \
+                mock.patch.object(discovery, "_hermes_binary",
+                                  return_value="/usr/bin/hermes"), \
+                mock.patch.object(discovery, "_run_usage", return_value=completed):
+            self.assertEqual(discovery.credential_slots(self.home), {})
 
 
 if __name__ == "__main__":
