@@ -39,11 +39,37 @@ def install(ctx: Any) -> None:
         store.bootstrap()
     except Exception:
         log.debug("spend-sense: baseline bootstrap failed")
+    else:
+        try:
+            store.prune_existing(max_seconds=1.0)
+        except Exception:
+            log.debug("spend-sense: startup retention maintenance failed")
     for name in _HOOKS:
         try:
             register(name, _HANDLERS[name])
         except Exception:
             log.warning("spend-sense: could not register %s; continuing", name)
+    register_idle_task = getattr(ctx, "register_idle_task", None)
+    if callable(register_idle_task):
+        try:
+            register_idle_task(
+                "usage-retention",
+                _run_idle_retention,
+                interval_hours=6,
+                min_idle_hours=0,
+                first_run="immediate",
+            )
+        except Exception:
+            log.debug("spend-sense: idle retention maintenance could not be registered")
+
+
+def _run_idle_retention(_run: Any) -> str:
+    try:
+        deleted = store.prune_existing(max_seconds=3.0)
+    except Exception:
+        log.warning("spend-sense: idle retention maintenance failed")
+        raise RuntimeError("usage retention maintenance failed") from None
+    return f"removed {deleted} expired usage rows" if deleted else "no expired usage rows"
 
 
 def _text(value: Any, limit: int = 160) -> str:

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { loadPageHarness, translatorFor } from './render-harness.mjs'
+import { loadPageHarness, translatorFor, ROOT } from './render-harness.mjs'
 import { usageTransport } from './usage-fixtures.mjs'
 
 const h = await loadPageHarness({extraExports:"export { $testConnectionId, $testProfile, host } from '@hermes/plugin-sdk'"})
@@ -394,4 +398,127 @@ test('a failed Projects refresh keeps the retained export with the error visible
     const csv=await blob.text()
     assert.match(csv,/project · \/synthetic\/project \(Repository\)/,'the export carries the retained rows')
   } finally { URL.createObjectURL=originalCreate;dom.window.HTMLAnchorElement.prototype.click=originalClick }
+})
+
+// Same character set and order as wolfmark_ledger/digest.py _escape. Newlines
+// collapse first, then each inline marker is escaped once, backslash first.
+function literalMarkdown(value) {
+  let text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
+  for (const char of ['\\', '|', '<', '>', '*', '_', '`', '[', ']', '!', '~']) {
+    text = text.replaceAll(char, '\\' + char)
+  }
+  return text
+}
+
+function capturedProjectReport() {
+  const python = process.env.SPENDSENSE_TEST_PYTHON || process.env.SPENDSENSE_PYTHON || 'python3'
+  const fixtureRoot = mkdtempSync(join(tmpdir(), 'spendsense-project-markdown-'))
+  const fixtureHome = join(fixtureRoot, 'hermes-home')
+  mkdirSync(fixtureHome)
+  const env = {
+    PATH: process.env.PATH || '', HOME: fixtureHome, USERPROFILE: fixtureHome,
+    HERMES_HOME: fixtureHome,
+    HERMES_MODELS_DEV_CACHE: join(fixtureHome, 'models-dev-cache.json'),
+    PYTHONPATH: ROOT, PYTHONNOUSERSITE: '1',
+    SPENDSENSE_MARKDOWN_FIXTURE_ROOT: fixtureRoot,
+    TMPDIR: fixtureRoot, TMP: fixtureRoot, TEMP: fixtureRoot,
+    ...(process.env.SYSTEMROOT ? { SYSTEMROOT: process.env.SYSTEMROOT } : {}),
+    ...(process.env.WINDIR ? { WINDIR: process.env.WINDIR } : {}),
+    ...(process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
+  }
+  try {
+    const result = spawnSync(python, ['test/project_markdown_capture.py'], {
+      cwd: ROOT, encoding: 'utf8', env,
+      timeout: 15_000, maxBuffer: 1_048_576, killSignal: 'SIGKILL',
+    })
+    assert.equal(result.error, undefined, result.error?.message || 'fixture process failed')
+    assert.equal(result.status, 0, result.stderr || result.stdout)
+    return JSON.parse(result.stdout)
+  } finally {
+    rmSync(fixtureRoot, { recursive: true, force: true })
+  }
+}
+
+const captured = capturedProjectReport()
+
+function escapedProjectCells(captured) {
+  const escaped = [
+    ...captured.project_cells,
+    T.modelDisplayName(captured.model),
+    captured.provider,
+  ].map(literalMarkdown)
+  assert.deepEqual(escaped.slice(0, captured.project_cells.length), captured.escaped_project_cells,
+    'the desktop literal-text escape must match the usage digest')
+  return escaped
+}
+
+function assertEscapedMarkdown(markdown, captured) {
+  const escaped = escapedProjectCells(captured)
+  for (const cell of escaped) assert.ok(markdown.includes(cell), cell)
+  for (const raw of captured.raw_active) assert.equal(markdown.includes(raw), false, raw)
+}
+
+test('project report Markdown escapes workspace, model, and provider markup', async () => {
+  // A slashless image id survives modelDisplayName; the report must still escape it.
+  assert.equal(T.modelDisplayName(captured.model), captured.model)
+  const t = translatorFor(T.I18N, 'en')
+  const report = T.projectReport(captured.report, 30, t)
+  const projects = report.sections.find(section => section.id === 'projects')
+  assert.equal(projects.kind, 'table')
+  assert.equal(projects.rows[0][0], captured.project_cells[0], 'structured preview data keeps the original path')
+  const previewHost = document.createElement('div')
+  document.body.appendChild(previewHost)
+  const preview = ReactDOMClient.createRoot(previewHost)
+  i18nBackend.t = t
+  try {
+    await React.act(async () => preview.render(React.createElement(QueryClientProvider, { client: queryClient },
+      React.createElement(T.DigestPreview, { report }))))
+    assert.equal(previewHost.querySelector('img'), null)
+    assert.equal(previewHost.querySelector('a'), null)
+    assert.ok(previewHost.querySelector('[data-section="projects"] table'))
+  } finally {
+    await React.act(async () => preview.unmount())
+    previewHost.remove()
+  }
+  assertEscapedMarkdown(report.markdown, captured)
+})
+
+test('copy and save write the escaped project report, not the workspace markup', async () => {
+  const el = await boot('en', T.ProjectReportsPage, captured.report)
+  const generate = [...el.querySelectorAll('button')].find(node => node.textContent === 'Generate report')
+  await React.act(async () => generate.click())
+  await flush(6)
+  assert.equal(el.querySelector('img'), null)
+  assert.equal(el.querySelector('a[href]'), null)
+  const expected = T.projectReport(captured.report, 30, translatorFor(T.I18N, 'en')).markdown
+  const copied = []
+  os.writeClipboard = async text => { copied.push(text); return true }
+  try {
+    const copy = [...el.querySelectorAll('button')].find(node => node.textContent === 'Copy Markdown')
+    await React.act(async () => copy.click())
+    await flush(4)
+  } finally {
+    delete os.writeClipboard
+  }
+  const originalCreate = URL.createObjectURL
+  const originalClick = dom.window.HTMLAnchorElement.prototype.click
+  let blob, downloadedLink
+  try {
+    URL.createObjectURL = value => { blob = value; return 'blob:fixture' }
+    dom.window.HTMLAnchorElement.prototype.click = function () { downloadedLink = this }
+    const save = [...el.querySelectorAll('button')].find(node => node.textContent === 'Download Markdown')
+    await React.act(async () => save.click())
+    await flush(2)
+  } finally {
+    URL.createObjectURL = originalCreate
+    dom.window.HTMLAnchorElement.prototype.click = originalClick
+  }
+  assert.ok(downloadedLink, 'download action clicked an anchor')
+  assert.equal(downloadedLink.download, 'spend-sense-projects-30d.md')
+  const downloaded = await blob.text()
+  assert.equal(copied.length, 1)
+  assert.equal(copied[0], expected)
+  assert.equal(downloaded, expected)
+  assertEscapedMarkdown(copied[0], captured)
+  assertEscapedMarkdown(downloaded, captured)
 })

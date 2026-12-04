@@ -71,7 +71,7 @@ class ConnectReaderTests(unittest.TestCase):
         conn = store.connect_reader(target)
         self.assertIsNotNone(conn)
         try:
-            rows = store.query_calls(conn, since=0.0, until=NOW + 1)
+            rows = store.query_calls(conn, since=0.0, until=NOW + 1, now=NOW + 1)
         finally:
             conn.close()
         self.assertEqual(len(rows), 1)
@@ -152,7 +152,7 @@ class ConnectReaderTests(unittest.TestCase):
         conn = store.connect_reader(target)
         self.assertIsNotNone(conn)
         try:
-            rows = store.query_calls(conn, since=0.0, until=NOW + 1)
+            rows = store.query_calls(conn, since=0.0, until=NOW + 1, now=NOW + 1)
         finally:
             conn.close()
         self.assertEqual(len(rows), 1)
@@ -189,7 +189,7 @@ class ConnectReaderTests(unittest.TestCase):
             sabotage.commit()
             sabotage.close()
             with self.assertRaises(LedgerUnavailable):
-                store.query_calls(conn, since=0.0, until=NOW + 1)
+                store.query_calls(conn, since=0.0, until=NOW + 1, now=NOW + 1)
         finally:
             conn.close()
 

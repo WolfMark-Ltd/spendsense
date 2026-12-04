@@ -368,13 +368,13 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
         conn = store.connect_reader(event_db_path)
         try:
             if conn is not None:
-                info = store.recording_info(conn)
+                info = store.recording_info(conn, now=now)
                 # A baseline is observation evidence; first usage is only a
                 # lower bound when an older store has no baseline.
                 observed_since = info['baseline_at'] or info['since']
                 starts = [cycle_bounds(b, now)['since'] for b in monthly]
                 since = min(starts + [now - 32 * 86400])
-                raw = store.query_calls(conn, since=since, until=now)
+                raw = store.query_calls(conn, since=since, until=now, now=now)
                 book = catalogue if catalogue is not None else load_catalogue()
                 memo = RateMemo(book)
                 cache_prices = len(raw) <= _PRICE_CACHE_MAX_ENTRIES

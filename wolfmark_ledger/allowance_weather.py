@@ -505,8 +505,8 @@ def build_weather_report(
 
     conn = ustore.connect_reader(event_db_path)
     try:
-        recording = ustore.recording_info(conn)
-        recon = ustore.reconciliation(conn, state_db_path)
+        recording = ustore.recording_info(conn, now=moment)
+        recon = ustore.reconciliation(conn, state_db_path, now=moment)
     finally:
         if conn is not None:
             conn.close()
@@ -544,7 +544,7 @@ def build_weather_report(
                     "start_ts": start_ts, "end_ts": end_ts}
             key = (start_ts, end_ts)
             if key not in rows_by_span:
-                raw = ustore.query_calls(reader, since=start_ts, until=end_ts) \
+                raw = ustore.query_calls(reader, since=start_ts, until=end_ts, now=moment) \
                     if reader is not None else []
                 rows_by_span[key] = [
                     _event_result(row, book, "list", statuses, at=row.get("ts"), rate_memo=memo)

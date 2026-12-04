@@ -849,12 +849,12 @@ def build_analytics_report(
     prev_since = since - (until - since)
     conn = store.connect_reader(event_db_path)
     try:
-        rows = store.query_calls(conn, since=since, until=until) if conn is not None else []
+        rows = store.query_calls(conn, since=since, until=until, now=now) if conn is not None else []
         # Economics never reads this comparison. Callers that only need the
         # current window skip the second scan and its pricing pass.
-        prev_rows = (store.query_calls(conn, since=prev_since, until=since)
+        prev_rows = (store.query_calls(conn, since=prev_since, until=since, now=now)
                      if include_previous and conn is not None else [])
-        recording = store.recording_info(conn)
+        recording = store.recording_info(conn, now=now)
     finally:
         if conn is not None:
             conn.close()
@@ -1096,8 +1096,9 @@ def build_analytics_report(
         "by_route": [{"provider": route, **acc.as_dict()} for route, acc in sorted(routes.items())],
         "trend": {"granularity": granularity, "buckets": buckets},
         "economics": totals["economics"],
-        "recording": {"since": _iso(recording["since"]), "last": _iso(recording["last"]),
-                      "calls": recording["calls"]},
+        "recording": {"since": _iso(recording["since"]),
+                      "retained_since": _iso(recording["retained_since"]),
+                      "last": _iso(recording["last"]), "calls": recording["calls"]},
         "notes": [
             "Only timestamped calls in [since, until) are counted; no historical usage is inferred. Buckets follow local calendar boundaries and carry explicit UTC timestamps, including across DST.",
             "Options describe the unfiltered selected window; recording describes all retained calls, independent of filters. The collector retains calls for 180 days, so longer windows may be incomplete.",
@@ -1157,8 +1158,8 @@ def build_session_summary(
     conn = store.connect_reader(event_db_path)
     try:
         rows = [] if conn is None else [dict(row) for row in conn.execute(
-            "SELECT * FROM calls WHERE session_id = ? ORDER BY ts ASC",
-            (str(session_id),)).fetchall()]
+            "SELECT * FROM calls WHERE session_id = ? AND ts >= ? ORDER BY ts ASC",
+            (str(session_id), store._retention_cutoff(now))).fetchall()]
     except sqlite3.Error as exc:
         raise store.LedgerUnavailable(f"could not query session calls: {exc}") from exc
     finally:

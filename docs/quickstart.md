@@ -154,7 +154,7 @@ The Desktop-recorded ledger is not in that directory. It lives in Hermes Desktop
 
 | File | Contents | Back up? |
 | --- | --- | --- |
-| `usage.db` | Recorded per-call ledger (180-day retention). | Yes |
+| `usage.db` | Recorded per-call ledger with a 180-day retention window. | Yes |
 | `memberships.json` | Plans, fee overrides, exhaustion marks. | Yes |
 | `membership-seats.json` | Seat quantity history. | Yes |
 | `membership-entitlements.json` | Route-to-account entitlement relationships. | Yes |
@@ -167,7 +167,7 @@ Two more safety nets:
 
 - **Settings recovery export.** Settings can copy a JSON bundle to the clipboard. Three entries restore directly: `membership_store` as `memberships.json`, `seat_history` as `membership-seats.json`, `route_entitlements` as `membership-entitlements.json`. The other two need reshaping — never save them as-is: wrap `advanced_rules` as `{"version": 1, "profiles": <array>}`, and keep only `version`, `budgets` and `dismissals` from `budget_guardrails` (drop the `ok`/`rev` response fields). The export cannot restore billing defaults, FX rates, either usage ledger, or credentials. Retain it securely.
 - **Settings reset.** Reset clears memberships, route entitlements, budgets and advanced rules for the current profile. Captured usage records, Hermes data, provider credentials and catalogues are left untouched.
-- **Erase captured backend usage.** Settings offers a separate, explicitly confirmed erasure of the backend usage ledger (`usage.db`) and its reconciliation baseline. Memberships, plans, fees, billing rules, budgets, FX rates, news and display preferences stay. The Desktop-recorded ledger is separate and is not touched by this action. Calls older than 180 days are pruned automatically on the next recorded call; erasure is for removing newer history on demand.
+- **Erase captured backend usage.** Settings offers a separate, explicitly confirmed erasure of the backend usage ledger (`usage.db`) and its reconciliation baseline. Memberships, plans, fees, billing rules, budgets, FX rates, news and display preferences stay. The Desktop-recorded ledger is separate and is not touched by this action. Expired rows are pruned at startup and when calls are recorded; hosts exposing Hermes idle maintenance also prune every six hours while idle. Hosts without that API may retain expired rows until startup or the next call. Erasure removes newer history on demand.
 
 When upgrading: back up first, keep the existing `spend-sense` plugin ID and `/spend-sense` route (changing them orphans stored data), and never install over an existing plugin without a verified backup. Releases older than 0.6.0 may not recognise newer membership fields, so keep the pre-upgrade backup until the new version is confirmed working.
 
