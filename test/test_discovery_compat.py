@@ -227,6 +227,48 @@ class HostGenerations(unittest.TestCase):
                 mock.patch.object(discovery, "_run_usage", return_value=completed):
             self.assertEqual(discovery.credential_slots(self.home), {})
 
+    def test_degraded_discovery_still_probes_saved_families(self):
+        body = json.dumps({"provider": "openai-codex", "windows": []})
+        completed = subprocess.CompletedProcess([], 0, body, "")
+        with self._old_host(), \
+                mock.patch.object(discovery, "_hermes_binary",
+                                  return_value="/usr/bin/hermes"), \
+                mock.patch.object(discovery, "_run_usage",
+                                  return_value=completed) as run:
+            payload = api.discover_payload(include_native=True, path=self.store,
+                                           catalogue=self.catalogue, home=self.home)
+        # One CLI inventory attempt (unparseable usage JSON is not a slot
+        # listing, so it fails closed) plus one saved-family usage probe.
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(payload["native_inventory"], "unavailable")
+        self.assertEqual(len(payload["accounts"]), 1)
+
+    def test_slow_inventory_shrinks_the_probe_budget(self):
+        with self._old_host(), \
+                mock.patch.object(discovery, "_slot_counts",
+                                  return_value={"openai-codex": 1}), \
+                mock.patch.object(discovery.time, "monotonic",
+                                  side_effect=[100.0, 105.0]), \
+                mock.patch.object(discovery, "probe_providers", side_effect=lambda providers, **kw: (
+                    {p: {"state": "unsupported", "snapshot": None, "reason": "x"}
+                     for p in providers})) as probes:
+            discovery.discover(self.catalogue, include_native=True, home=self.home)
+        _, kwargs = probes.call_args
+        self.assertEqual(kwargs["budget_seconds"], 7.0)
+
+    def test_exhausted_inventory_leaves_no_probe_budget(self):
+        with self._old_host(), \
+                mock.patch.object(discovery, "_slot_counts",
+                                  return_value={"openai-codex": 1}), \
+                mock.patch.object(discovery.time, "monotonic",
+                                  side_effect=[100.0, 120.0]), \
+                mock.patch.object(discovery, "probe_providers", side_effect=lambda providers, **kw: (
+                    {p: {"state": "unsupported", "snapshot": None, "reason": "x"}
+                     for p in providers})) as probes:
+            discovery.discover(self.catalogue, include_native=True, home=self.home)
+        _, kwargs = probes.call_args
+        self.assertEqual(kwargs["budget_seconds"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

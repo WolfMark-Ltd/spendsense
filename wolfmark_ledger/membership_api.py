@@ -370,10 +370,15 @@ def discover_payload(*, include_native: bool = False, path: Optional[Path | str]
     book, _source = active_catalogue(catalogue or None, data_dir=data_dir)
     found = discovery.discover(book, include_native=include_native, home=home)
     merged = store.upsert_discovered(found["accounts"], path)
-    shared_snapshots = (found or {}).get("snapshots") if include_native else None
+    # Empty mappings from a completed inventory share real probe outcomes;
+    # empty mappings from an unavailable inventory must NOT suppress the
+    # saved-family probes accounts_payload runs on its own.
+    inventory_ok = (found or {}).get("native_inventory", "ok") == "ok"
+    shared_snapshots = (found or {}).get("snapshots") if include_native and inventory_ok else None
     payload = accounts_payload(native=include_native, path=path, catalogue=book, home=home,
                                native_snapshots=shared_snapshots,
-                               native_probes=(found or {}).get("probes") if include_native else None)
+                               native_probes=(found or {}).get("probes")
+                               if include_native and inventory_ok else None)
     payload.update({
         "discovered": len(found["accounts"]),
         "added": merged.get("added", []),

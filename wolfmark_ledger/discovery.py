@@ -601,13 +601,18 @@ def _slot_only(family: str, slots: Mapping[str, Any], catalogue: Mapping[str, An
     }
 
 
+#: Whole-request probe budget. Twelve seconds stays inside the 15 s
+#: transport call; `discover` deducts the inventory read first so a slow
+#: inventory cannot push slow-but-working probes past the transport limit.
+PROBE_BUDGET_SECONDS = 12.0
+
+
 def probe_providers(providers: Iterable[str], *, home: Optional[Path | str] = None,
-                    budget_seconds: float = 12.0) -> dict[str, dict[str, Any]]:
+                    budget_seconds: float = PROBE_BUDGET_SECONDS) -> dict[str, dict[str, Any]]:
     """Bound the whole Desktop request and retain per-provider partial results.
 
-    Twelve seconds stays inside the 15 s transport call while giving the
-    (usually two or three) eligible families room for slow-but-working
-    reads; unsupported families never consume the budget at all.
+    The budget gives the (usually two or three) eligible families room for
+    slow-but-working reads; unsupported families never consume it at all.
     """
     deadline = time.monotonic() + budget_seconds
     results = {}
@@ -643,6 +648,7 @@ def discover(catalogue: Mapping[str, Any] | None, *, include_native: bool = True
     callers can tell an empty inventory from an unreadable one without
     parsing notes.
     """
+    started = time.monotonic()
     try:
         slots = credential_slots(home)
     except CredentialInventoryUnavailable:
@@ -658,7 +664,9 @@ def discover(catalogue: Mapping[str, Any] | None, *, include_native: bool = True
                      "saved accounts are unaffected.")
 
     families = [family for family in sorted(slots) if wanted is None or family in wanted]
-    probes = probe_providers(families, home=home) if include_native else {}
+    probe_budget = max(0.0, PROBE_BUDGET_SECONDS - (time.monotonic() - started))
+    probes = probe_providers(families, home=home,
+                             budget_seconds=probe_budget) if include_native else {}
     snapshots: dict[str, Any] = {}
     for family in families:
         snapshot = None
