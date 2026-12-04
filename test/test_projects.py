@@ -1,5 +1,6 @@
 """Project association keeps the same per-call accounting as Usage."""
 import sqlite3
+import time
 from contextlib import closing
 import tempfile
 import unittest
@@ -12,6 +13,41 @@ from wolfmark_ledger.pricing import Catalogue, Rate
 
 
 class ProjectTests(unittest.TestCase):
+    def test_expired_project_rows_stay_out_before_and_after_maintenance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            events = Path(directory) / "usage.db"
+            now = time.time()
+            with closing(sqlite3.connect(events)) as conn, conn:
+                store._ensure_schema(conn)
+                conn.execute("INSERT INTO baseline VALUES (1, ?, 0, 0, 0)", (now - 10 * 86400,))
+                conn.executemany(
+                    "INSERT INTO calls (event_id, ts, session_id, model, provider, outcome, "
+                    "recorded_at, input_tokens, total_tokens, project_path, project_kind) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        ("expired", now - 181 * 86400, "old", "m", "test", "ok",
+                         now - 181 * 86400, 50, 50, "/private/expired", "repository"),
+                        ("recent", now - 10 * 86400, "active", "m", "test", "ok",
+                         now - 10 * 86400, 25, 25, "/work/active", "repository"),
+                    ],
+                )
+            state = Path(directory) / "missing-state.db"
+            book = Catalogue({"test": {"m": Rate(2, 4, .5, 3)}}, "fixture", "test", "", "1")
+            kwargs = dict(event_db_path=events, state_db_path=state, now=now, days=365,
+                          catalogue=book, include_previous=False)
+            ordinary_before = build_analytics_report(**kwargs)
+            projects_before = build_analytics_report(project_data=True, **kwargs)
+            self.assertEqual(ordinary_before["totals"]["calls"], 1)
+            self.assertEqual(ordinary_before["totals"], projects_before["totals"])
+            self.assertEqual([row["path"] for row in projects_before["projects"]], ["/work/active"])
+
+            self.assertEqual(store.prune_existing(path=events, now=now), 1)
+            ordinary_after = build_analytics_report(**kwargs)
+            projects_after = build_analytics_report(project_data=True, **kwargs)
+            self.assertEqual(ordinary_after["totals"], ordinary_before["totals"])
+            self.assertEqual(projects_after["totals"], projects_before["totals"])
+            self.assertEqual([row["path"] for row in projects_after["projects"]], ["/work/active"])
+
     def test_snapshot_session_fallback_and_unattributed_reconcile(self):
         with tempfile.TemporaryDirectory() as directory:
             events, state = Path(directory) / 'calls.db', Path(directory) / 'state.db'

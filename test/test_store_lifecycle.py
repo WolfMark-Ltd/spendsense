@@ -12,6 +12,7 @@ import stat
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -110,6 +111,137 @@ class EraseTests(StoreLifecycleCase):
 
 
 class RetentionTests(StoreLifecycleCase):
+    def test_prune_existing_removes_expired_rows_without_recreating_baseline(self) -> None:
+        now = 2_000_000_000.0
+        state = self.dir / "missing-state.db"
+        store.bootstrap(state_db_path=state, path=self.db)
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.executemany(
+                "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
+                [
+                    ("expired", now - 181 * 86_400, "ok", now - 181 * 86_400),
+                    ("boundary", now - 180 * 86_400, "ok", now - 180 * 86_400),
+                    ("recent", now - 10, "ok", now - 10),
+                ],
+            )
+        self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 1)
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            ids = [row[0] for row in conn.execute("SELECT event_id FROM calls ORDER BY event_id")]
+            baseline = conn.execute("SELECT 1 FROM baseline WHERE id=1").fetchone()
+            history_complete = conn.execute(
+                "SELECT history_complete FROM retention_reconciliation WHERE id=1"
+            ).fetchone()[0]
+        self.assertEqual(ids, ["boundary", "recent"])
+        self.assertIsNone(baseline)
+        self.assertEqual(history_complete, 0)
+
+    def test_prune_existing_does_not_create_or_migrate_missing_store(self) -> None:
+        self.assertEqual(store.prune_existing(path=self.db), 0)
+        self.assertFalse(self.db.exists())
+
+    def test_read_queries_hide_expired_rows_without_mutating_the_store(self) -> None:
+        now = 2_000_000_000.0
+        store.bootstrap(state_db_path=self.dir / "missing-state.db", path=self.db)
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.executemany(
+                "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
+                [
+                    ("expired", now - 181 * 86_400, "ok", now - 181 * 86_400),
+                    ("recent", now - 10, "ok", now - 10),
+                ],
+            )
+        conn = store.connect_reader(self.db)
+        assert conn is not None
+        try:
+            rows = store.query_calls(conn, since=now - 365 * 86_400, until=now, now=now)
+            info = store.recording_info(conn, now=now)
+            stored_count = conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual([row["event_id"] for row in rows], ["recent"])
+        self.assertEqual(info["calls"], 1)
+        self.assertEqual(stored_count, 2)
+
+    def test_prune_existing_skips_a_busy_writer_and_retries(self) -> None:
+        now = 2_000_000_000.0
+        store.bootstrap(state_db_path=self.dir / "missing-state.db", path=self.db)
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute(
+                "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
+                ("expired", now - 181 * 86_400, "ok", now - 181 * 86_400),
+            )
+        blocker = sqlite3.connect(self.db, timeout=0)
+        blocker.execute("BEGIN IMMEDIATE")
+        try:
+            self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 0)
+        finally:
+            blocker.rollback()
+            blocker.close()
+        self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 1)
+
+    def test_prune_existing_skips_while_local_erasure_lock_is_held(self) -> None:
+        now = 2_000_000_000.0
+        store.bootstrap(state_db_path=self.dir / "missing-state.db", path=self.db)
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute(
+                "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
+                ("expired", now - 181 * 86_400, "ok", now - 181 * 86_400),
+            )
+        self.assertTrue(store._WRITE_LOCK.acquire(blocking=False))
+        try:
+            self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 0)
+        finally:
+            store._WRITE_LOCK.release()
+        self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 1)
+
+    def test_prune_existing_fences_a_generation_change_while_opening_store(self) -> None:
+        now = 2_000_000_000.0
+        store.bootstrap(state_db_path=self.dir / "missing-state.db", path=self.db)
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute(
+                "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
+                ("expired", now - 181 * 86_400, "ok", now - 181 * 86_400),
+            )
+        generation = store._read_generation(self.db)
+        with patch.object(store, "_read_generation", side_effect=[generation, generation + 1]):
+            self.assertEqual(store.prune_existing(path=self.db, now=now, max_seconds=1), 0)
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+
+    def test_prune_existing_is_profile_scoped_and_batches_large_expiry(self) -> None:
+        now = 2_000_000_000.0
+        first = self.db
+        second = self.dir / "profile-b" / "usage.db"
+        for path in (first, second):
+            store.bootstrap(state_db_path=self.dir / "missing-state.db", path=path)
+        expired = [
+            (f"expired-{i}", now - 181 * 86_400, "ok", now - 181 * 86_400)
+            for i in range(2_500)
+        ]
+        with closing(sqlite3.connect(first)) as conn, conn:
+            conn.executemany(
+                "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
+                expired,
+            )
+        with closing(sqlite3.connect(second)) as conn, conn:
+            conn.execute(
+                "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
+                ("other-profile", now - 181 * 86_400, "ok", now - 181 * 86_400),
+            )
+        with patch.object(store, "time") as maintenance_clock:
+            maintenance_clock.monotonic.return_value = 0.0
+            maintenance_clock.time.return_value = now
+            self.assertEqual(
+                store.prune_existing(
+                    path=first, now=now, batch_size=250, max_seconds=2
+                ),
+                2_500,
+            )
+        with closing(sqlite3.connect(first)) as conn, conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+        with closing(sqlite3.connect(second)) as conn, conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+
     def test_one_new_call_prunes_rows_past_retention(self) -> None:
         # F122: no 500-insert wait. Rows that aged past retention while the
         # install was idle are pruned by the very next write.
