@@ -189,6 +189,7 @@ class UsageSupportTest(unittest.TestCase):
     def test_unsupported_families_are_reported_without_a_subprocess(self) -> None:
         self.stub_hermes({"openai-codex"})
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
+             mock.patch.object(discovery, "hermes_home", return_value=self.home), \
              mock.patch.object(discovery, "_run_usage") as run:
             result = discovery.native_snapshot("commandcode-anthropic", home=self.home)
         run.assert_not_called()
@@ -227,6 +228,7 @@ class UsageSupportTest(unittest.TestCase):
         self.stub_hermes({"openai-codex"})
         counts = {"openai-codex": 1, "commandcode-anthropic": 1}
         with mock.patch.object(discovery, "_slot_counts", return_value=counts), \
+             mock.patch.object(discovery, "hermes_home", return_value=self.home), \
              mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
              mock.patch.object(discovery, "_run_usage",
                                return_value=subprocess.CompletedProcess(
@@ -255,6 +257,7 @@ class UsageSupportTest(unittest.TestCase):
         # misdiagnosis from earlier slow reads.
         self.stub_hermes({"openai-codex"})
         with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
+             mock.patch.object(discovery, "hermes_home", return_value=self.home), \
              mock.patch.object(discovery, "_run_usage") as run:
             out = discovery.probe_providers(["commandcode-anthropic"], home=self.home,
                                             budget_seconds=0)
