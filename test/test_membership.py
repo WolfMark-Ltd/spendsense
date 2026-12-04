@@ -168,7 +168,10 @@ class CatalogueLoadingTests(unittest.TestCase):
     def test_seed_catalogue_loads_with_families_and_kinds(self):
         """Verify seed catalogue loads with families and kinds."""
         catalogue_data = catalogue()
-        self.assertEqual(catalogue_data["catalogue_version"], "2026-11-06.1")
+        # The live catalogue advances whenever a revision is activated; pinning
+        # one version here would only assert the checkout date. The shape is
+        # what matters: dated versions, known families and kinds.
+        self.assertRegex(catalogue_data["catalogue_version"], r"^\d{4}-\d{2}-\d{2}\.\d+$")
         families = {p["provider_family"] for p in catalogue_data["plans"]}
         for expected in ("openai-codex", "anthropic", "commandcode", "xai-oauth",
                          "github-copilot", "nous", "openrouter", "zai-coding-plan"):

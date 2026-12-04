@@ -60,10 +60,19 @@ async function main([action, mode, selected, ...args]) {
   if (!Object.hasOwn(suites, mode) || args.length || !['--plan', '--run'].includes(action)) {
     throw new Error('invalid managed Node test request')
   }
-  // The isolation flag arrived in 22.8; the locked jsdom requires 22.13 on Node 22.
-  const [major, minor] = process.versions.node.split('.').map(Number)
-  if (!(major === 22 && minor >= 13) && major < 24) {
-    throw new Error(`Node.js 22.13+ on the 22.x line, or 24+, is required (found ${process.version})`)
+  // Mirror test/harness/package.json's engines range exactly: a runtime the
+  // harness refuses must fail here, with a clear message, rather than later
+  // inside jsdom with a syntax or API error.
+  const [major, minor, patch] = process.versions.node.split('.').map(Number)
+  const atLeast = (wantMajor, wantMinor, wantPatch = 0) => major > wantMajor
+    || (major === wantMajor
+        && (minor > wantMinor || (minor === wantMinor && patch >= wantPatch)))
+  const supported = (atLeast(22, 22, 2) && major < 23)
+    || (atLeast(24, 15, 0) && major < 25)
+    || major >= 26
+  if (!supported) {
+    throw new Error('Node.js 22.22.2+ on the 22.x line, 24.15+ on the 24.x line, or 26+, '
+      + `is required (found ${process.version})`)
   }
   const isolationFlag = process.allowedNodeEnvironmentFlags.has('--test-isolation')
     ? '--test-isolation=none' : '--experimental-test-isolation=none'

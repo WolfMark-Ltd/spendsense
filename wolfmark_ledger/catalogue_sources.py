@@ -45,7 +45,9 @@ def load_sources(path: Optional[Path | str] = None) -> dict[str, Any]:
     if not target.exists():
         return {"version": 1, "sources": [], "error": f"no source register at {target}"}
     try:
-        data = json.loads(target.read_text())
+        # JSON is UTF-8. read_text() would use the platform default (cp1252 on
+        # Windows) and corrupt any non-ASCII note in the register.
+        data = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return {"version": 1, "sources": [], "error": f"source register unreadable: {type(exc).__name__}"}
     rows = [s for s in (data.get("sources") or []) if isinstance(s, dict) and s.get("id")]

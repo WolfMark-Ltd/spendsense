@@ -35,6 +35,14 @@ class CatalogueCase(unittest.TestCase):
         self.catalogue_dir = self.dir / "catalogue"
         shutil.copytree(ROOT / "catalogue", self.catalogue_dir,
                         ignore=shutil.ignore_patterns("revisions", "history", "__pycache__"))
+        # Pin the revision workflow to the same fixed anchor the ancestry suite
+        # uses: activating the live catalogue must not change what these tests
+        # mean, only what they would be measuring by accident.
+        shutil.copyfile(FIXTURES / "anchor" / "plans.json", self.catalogue_dir / "plans.json")
+        # The register is evidence metadata, not part of the catalogue bytes.
+        # Pin it with the anchor so a future live source-register change cannot
+        # silently alter which sources these historical fixtures exercise.
+        shutil.copyfile(FIXTURES / "anchor" / "sources.json", self.catalogue_dir / "sources.json")
         self.register = S.load_sources(self.catalogue_dir / "sources.json")
         self.active = M.load_plan_catalogue(self.catalogue_dir / "plans.json")
 
@@ -69,6 +77,13 @@ class CatalogueCase(unittest.TestCase):
 
 
 class SourceParsing(CatalogueCase):
+    def test_the_source_register_is_pinned_with_the_anchor(self):
+        pinned = json.loads((FIXTURES / "anchor" / "sources.json").read_text(encoding="utf-8"))
+        self.assertEqual(self.register["sources"], pinned["sources"])
+        self.assertEqual(sorted(s["id"] for s in self.register["sources"] if s.get("parsed")),
+                         ["commandcode-pricing", "huggingface-pricing", "kilocode-pricing",
+                          "ollama-pricing", "opencode-go-plan"])
+
     def test_a_fixture_snapshot_records_what_was_read(self):
         snapshots, observations = self.observe("baseline")
         self.assertEqual(len(snapshots), 2, "the two fixture-backed sources")

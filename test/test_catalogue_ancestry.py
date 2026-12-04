@@ -30,6 +30,7 @@ except ImportError:  # pragma: no cover - exercised by discover
     from approval_fixtures import seed_approved_ancestry
 
 ROOT = Path(__file__).resolve().parents[1]
+ANCHOR = ROOT / "test" / "fixtures" / "catalogue" / "anchor"
 RECONCILED = "rev-reconciled-20261106-2026-11-06.1"
 
 
@@ -58,7 +59,13 @@ class AncestryCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name) / "catalogue"
         shutil.copytree(ROOT / "catalogue", self.dir,
-                        ignore=shutil.ignore_patterns("history", "__pycache__"))
+                        ignore=shutil.ignore_patterns("revisions", "history", "__pycache__"))
+        # Run against a fixed, unapproved historical anchor. Copying the live
+        # revisions would import whatever approval state the repository is in:
+        # once the anchor is approved, the negative tests below would stop
+        # exercising the refusal they exist to prove.
+        shutil.copyfile(ANCHOR / "plans.json", self.dir / "plans.json")
+        shutil.copytree(ANCHOR / "revisions", self.dir / "revisions")
         self.active = M.load_plan_catalogue(self.dir / "plans.json")
         self._rebind_reconciled_digest()
 
@@ -95,6 +102,19 @@ class AncestryCase(unittest.TestCase):
 
 
 class AncestryApproval(AncestryCase):
+    def test_the_suite_runs_against_an_unapproved_fixture_anchor(self):
+        """Guard the fixture, not the checkout.
+
+        If this suite copied live revisions, approving the catalogue in the
+        repository would silently turn every refusal test below into a no-op.
+        """
+        record = R.load_revision(self.dir, RECONCILED)
+        self.assertEqual(record["approvals"], [])
+        self.assertEqual(record["proposed_version"], self.active["catalogue_version"])
+        self.assertEqual(record["active_catalogue_sha256"],
+                         hashlib.sha256((self.dir / "plans.json").read_bytes()).hexdigest())
+        self.assertEqual(R.ancestry_evidence(self.dir)["state"], "unapproved")
+
     def test_activation_refuses_a_base_without_explicit_approval(self):
         revision = self.stage([name_correction("opencode-go.go", "Go (renamed)")])
         self.approve(revision)
