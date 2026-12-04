@@ -54,8 +54,7 @@ class HermesInventoryBoundary(unittest.TestCase):
 
     def test_missing_metadata_api_and_verified_empty_inventory_are_distinct(self):
         auth = ModuleType("hermes_cli.auth")
-        with mock.patch.dict(sys.modules, {"hermes_cli.auth": auth}), \
-                mock.patch.object(discovery, "_hermes_binary", return_value=None):
+        with mock.patch.dict(sys.modules, {"hermes_cli.auth": auth}):
             with self.assertRaises(discovery.CredentialInventoryUnavailable):
                 discovery.credential_slots()
             auth.configured_credential_slot_counts = lambda: {}

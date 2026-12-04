@@ -61,11 +61,9 @@ class HostGenerations(unittest.TestCase):
         self.catalogue = api.load_plans()
         discovery._CACHE.clear()
         discovery._SUPPORT_CACHE.clear()
-        discovery._CLI_CACHE.clear()
         provider_native.reset_for_tests()
         self.addCleanup(discovery._CACHE.clear)
         self.addCleanup(discovery._SUPPORT_CACHE.clear)
-        self.addCleanup(discovery._CLI_CACHE.clear)
         self.addCleanup(provider_native.reset_for_tests)
         home = self.home
         active = mock.patch.object(discovery, "hermes_home", return_value=home)
@@ -121,8 +119,7 @@ class HostGenerations(unittest.TestCase):
 
     def test_old_host_degrades_without_families_or_guesses(self):
         self._plant_secrets()
-        with self._old_host(), \
-                mock.patch.object(discovery, "_hermes_binary", return_value=None):
+        with self._old_host():
             found = discovery.discover(self.catalogue, include_native=False, home=self.home)
         self.assertEqual(found["native_inventory"], "unavailable")
         self.assertEqual(found["accounts"], [])
@@ -134,8 +131,7 @@ class HostGenerations(unittest.TestCase):
     def test_released_host_never_touches_secrets(self):
         self._plant_secrets()
         patcher, auth = self._released_host()
-        with patcher, \
-                mock.patch.object(discovery, "_hermes_binary", return_value=None):
+        with patcher:
             found = discovery.discover(self.catalogue, include_native=False, home=self.home)
             payload = api.discover_payload(path=self.store, catalogue=self.catalogue,
                                            home=self.home)
@@ -179,54 +175,11 @@ class HostGenerations(unittest.TestCase):
     def test_news_unqualifies_configuration_without_an_inventory(self):
         news = importlib.import_module("wolfmark_ledger.news")
         self._plant_secrets()
-        with self._old_host(), \
-                mock.patch.object(discovery, "_hermes_binary", return_value=None):
+        with self._old_host():
             self.assertEqual(news.configured_tokens(self.home), set())
 
-    def test_cli_fallback_parses_headers_and_ignores_entries(self):
-        out = ("openai-codex (2 credentials):\n"
-               "  #1  device-label       api_key id=a5a0b0 priority=0\n"
-               "  #2  other-label        api_key id=b7c1d2 priority=1\n"
-               "\n"
-               "custom:office (1 credentials):\n"
-               "  #1  secretish-label    oauth id=zzz priority=0\n"
-               "\n")
-        completed = subprocess.CompletedProcess([], 0, out, "")
-        with self._old_host(), \
-                mock.patch.object(discovery, "_hermes_binary",
-                                  return_value="/usr/bin/hermes"), \
-                mock.patch.object(discovery, "_run_usage",
-                                  return_value=completed) as run:
-            found = discovery.discover(self.catalogue, include_native=False, home=self.home)
-        run.assert_called_once()
-        self.assertEqual(found["native_inventory"], "ok")
-        self.assertEqual({a["family"] for a in found["accounts"]},
-                         {"openai-codex", "custom:office"})
-        self.assertEqual(found["slots"]["openai-codex"]["slots"], 2)
-        blob = json.dumps(found)
-        self.assertNotIn("device-label", blob)
-        self.assertNotIn("a5a0b0", blob)
-        self.assertNotIn("secretish-label", blob)
 
-    def test_cli_fallback_fails_closed_on_unparseable_output(self):
-        for body, code in (("totally unexpected prose\n", 0),
-                           ("openai-codex (2 credentials):\n", 1)):
-            completed = subprocess.CompletedProcess([], code, body, "")
-            with self._old_host(), \
-                    mock.patch.object(discovery, "_hermes_binary",
-                                      return_value="/usr/bin/hermes"), \
-                    mock.patch.object(discovery, "_run_usage", return_value=completed):
-                with self.assertRaises(discovery.CredentialInventoryUnavailable):
-                    discovery.credential_slots(self.home)
-            discovery._CLI_CACHE.clear()
 
-    def test_cli_fallback_empty_output_means_verified_empty(self):
-        completed = subprocess.CompletedProcess([], 0, "", "")
-        with self._old_host(), \
-                mock.patch.object(discovery, "_hermes_binary",
-                                  return_value="/usr/bin/hermes"), \
-                mock.patch.object(discovery, "_run_usage", return_value=completed):
-            self.assertEqual(discovery.credential_slots(self.home), {})
 
     def test_degraded_discovery_still_probes_saved_families(self):
         body = json.dumps({"provider": "openai-codex", "windows": []})
@@ -238,9 +191,9 @@ class HostGenerations(unittest.TestCase):
                                   return_value=completed) as run:
             payload = api.discover_payload(include_native=True, path=self.store,
                                            catalogue=self.catalogue, home=self.home)
-        # One CLI inventory attempt (unparseable usage JSON is not a slot
-        # listing, so it fails closed) plus one saved-family usage probe.
-        self.assertEqual(run.call_count, 2)
+        # Exactly one subprocess: the saved-family usage probe. Inventory
+        # performs no subprocess of its own (no CLI fallback by design).
+        self.assertEqual(run.call_count, 1)
         self.assertEqual(payload["native_inventory"], "unavailable")
         self.assertEqual(len(payload["accounts"]), 1)
 
@@ -306,20 +259,10 @@ class HostGenerations(unittest.TestCase):
         self.assertEqual(len(payload["accounts"]), 1)
         self.assertTrue(any("unavailable" in note for note in payload["notes"]))
 
-    def test_cli_duplicate_headers_never_certify(self):
-        out = ("openai-codex (1 credentials):\n"
-               "openai-codex (2 credentials):\n")
-        completed = subprocess.CompletedProcess([], 0, out, "")
-        with self._old_host(), \
-                mock.patch.object(discovery, "_hermes_binary",
-                                  return_value="/usr/bin/hermes"), \
-                mock.patch.object(discovery, "_run_usage", return_value=completed):
-            with self.assertRaises(discovery.CredentialInventoryUnavailable):
-                discovery.credential_slots(self.home)
 
     def test_malformed_counts_raise_instead_of_certifying_absence(self):
         for bad in ({"openai": None}, {"openai": "2"}, {"openai": True},
-                    {"openai": 2.0}, {123: 1}):
+                    {"openai": 2.0}, {"openai": -1}, {123: 1}):
             with self.subTest(bad=bad), self._old_host(), \
                     mock.patch.object(discovery, "_slot_counts", return_value=bad):
                 with self.assertRaises(discovery.CredentialInventoryUnavailable):
@@ -332,37 +275,7 @@ class HostGenerations(unittest.TestCase):
             slots = discovery.credential_slots(self.home)
         self.assertEqual(slots, {"x": {"slots": 1, "route_slugs": ["x"]}})
 
-    def test_cli_notices_do_not_disturb_headers(self):
-        out = ("openai-codex (1 credentials):\n"
-               "  #1  device  api_key id=abc priority=0\n"
-               "External CLI logins (Codex CLI, Claude Code) are not adopted.\n")
-        completed = subprocess.CompletedProcess([], 0, out, "")
-        with self._old_host(), \
-                mock.patch.object(discovery, "_hermes_binary",
-                                  return_value="/usr/bin/hermes"), \
-                mock.patch.object(discovery, "_run_usage", return_value=completed):
-            slots = discovery.credential_slots(self.home)
-        self.assertEqual(slots, {"openai-codex": {"slots": 1, "route_slugs": ["openai-codex"]}})
 
-    def test_cli_malformed_headers_fail_closed(self):
-        bodies = [
-            # Singular count noun: a format this build does not know.
-            "openai-codex (1 credentials):\nblah (1 credential):\n",
-            # Non-numeric and negative counts.
-            "openai-codex (two credentials):\n",
-            "openai-codex (-1 credentials):\n",
-            # Empty provider slug.
-            "   (2 credentials):\n",
-        ]
-        for body in bodies:
-            completed = subprocess.CompletedProcess([], 0, body, "")
-            with self.subTest(body=body), self._old_host(), \
-                    mock.patch.object(discovery, "_hermes_binary",
-                                      return_value="/usr/bin/hermes"), \
-                    mock.patch.object(discovery, "_run_usage", return_value=completed):
-                with self.assertRaises(discovery.CredentialInventoryUnavailable):
-                    discovery.credential_slots(self.home)
-            discovery._CLI_CACHE.clear()
 
     def test_explicit_home_never_inherits_active_verdict(self):
         other = Path(self.tmp.name) / "other-home"

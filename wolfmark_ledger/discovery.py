@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import signal
 import shutil
 import subprocess
@@ -71,101 +70,20 @@ class CredentialInventoryUnavailable(RuntimeError):
     """Hermes could not provide its profile's credential slot metadata."""
 
 
-#: ``hermes auth list`` provider headers look like ``openai-codex (2
-#: credentials):``. Only headers are ever parsed: entry lines carry labels
-#: and ids the plugin must not ingest, so they are ignored entirely.
-_CLI_SLOT_HEADER = re.compile(r"^(.+?) \((\d+) credentials\):$")
-#: A line that talks about credential counts but is not a strict header
-#: (singular "credential", non-numeric or negative count, empty slug)
-#: means the format drifted: fail closed rather than certify the rest.
-_CLI_SLOT_MALFORMED = re.compile(r"\(\s*[^()\n]{0,60}credential")
-
-#: Brief CLI inventory cache by resolved home: one bounded subprocess per
-#: burst of discovery/ranking calls, same TTL as usage snapshots.
-_CLI_CACHE: dict[str, tuple[float, Mapping[str, int]]] = {}
-CLI_CACHE_SECONDS = 60.0
-
-
-def _slot_counts_from_cli(home: Optional[Path | str]) -> Mapping[str, int]:
-    """Persisted slot counts via ``hermes auth list`` for hosts without the
-    metadata API. Runs through the same bounded runner as usage probes
-    (byte cap, discarded stderr, timeout, full process-tree cleanup) and
-    parses only provider header lines. Anything unexpected — no binary,
-    nonzero exit, unparseable non-empty output — raises instead of guessing.
-    """
-    binary = _hermes_binary()
-    if not binary:
-        raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
-    target = hermes_home(home)
-    try:
-        resolved = str(Path(target).resolve())
-    except OSError:
-        raise CredentialInventoryUnavailable("Hermes account discovery is unavailable") from None
-    now = time.time()
-    cached = _CLI_CACHE.get(resolved)
-    if cached and now - cached[0] < CLI_CACHE_SECONDS:
-        return cached[1]
-    env = {**os.environ, "HERMES_HOME": str(target), "NO_COLOR": "1"}
-    try:
-        proc = _run_usage([binary, "auth", "list"], timeout=PROBE_TIMEOUT, env=env)
-    except Exception:
-        raise CredentialInventoryUnavailable("Hermes account discovery is unavailable") from None
-    if proc.returncode != 0:
-        raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
-    body = proc.stdout or ""
-    counts: dict[str, int] = {}
-    for line in body.splitlines():
-        match = _CLI_SLOT_HEADER.match(line)
-        if not match:
-            if _CLI_SLOT_MALFORMED.search(line):
-                raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
-            continue
-        slug = match.group(1).strip().lower()
-        if not slug or any(char.isspace() or ord(char) < 32 for char in slug):
-            raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
-        try:
-            total = int(match.group(2))
-        except ValueError:
-            continue
-        if total <= 0:
-            continue
-        if slug in counts:
-            # Hermes lists each provider once: a repeated header means a
-            # format this build does not understand, not twice the slots.
-            raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
-        counts[slug] = total
-    if not counts and body.strip():
-        # Non-empty output with no parseable headers: either a format this
-        # build does not understand, or notices around an empty pool (fresh
-        # profile). Both degrade to unknown rather than verified-empty;
-        # the API path reports fresh profiles exactly once Hermes ships it.
-        raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
-    _CLI_CACHE[resolved] = (now, counts)
-    return counts
-
-
 def _slot_counts(home: Optional[Path | str]) -> Mapping[str, int]:
-    if home is not None:
-        try:
-            same_home = Path(home).resolve() == hermes_home().resolve()
-        except OSError:
-            same_home = False
-        if not same_home:
-            # Neither the active-profile API nor a foreign-home CLI read is
-            # offered: callers scope multi-profile work explicitly instead.
-            raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
+    # Deliberately no ``hermes auth list`` fallback: listing loads each
+    # provider pool, which seeds and persists environment-backed slots and
+    # heals store rows — a discovery read must never write to credential
+    # storage. Hosts without the metadata API degrade to saved accounts.
     try:
         from hermes_cli.auth import configured_credential_slot_counts
-    except Exception:
-        # Old host: fall back to the CLI surface, which carries no secrets.
-        return _slot_counts_from_cli(home)
-    try:
+
+        if home is not None and Path(home).resolve() != hermes_home().resolve():
+            raise ValueError("credential inventory requires the active profile")
         return configured_credential_slot_counts()
     except Exception:
         # Even exception text from the host's auth layer may contain private
         # data. Distinguish an unknown inventory from a verified empty one.
-        # No CLI fallback here: the API exists, so its failure describes the
-        # store rather than the host generation.
         raise CredentialInventoryUnavailable("Hermes account discovery is unavailable") from None
 
 
@@ -181,7 +99,11 @@ def credential_slots(home: Optional[Path | str] = None) -> dict[str, dict[str, A
             # counts) means the inventory itself is unverified: raising
             # keeps unknown unknown instead of reporting the family absent.
             raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
-        if count <= 0:
+        if count < 0:
+            # A negative count is impossible from a truthful inventory;
+            # silently dropping it would certify the family as absent.
+            raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
+        if count == 0:
             continue
         slug = raw.strip().lower()
         if not slug or slug in CONNECTOR_SLOTS:
