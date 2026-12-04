@@ -171,12 +171,13 @@ def accounts_payload(*, native: bool = False, path: Optional[Path | str] = None,
                      data_dir: Optional[Path | str] = None,
                      native_snapshots: Optional[Mapping[str, Any]] = None,
                      native_probes: Optional[Mapping[str, Any]] = None,
-                     probe_budget_seconds: Optional[float] = None) -> dict[str, Any]:
+                     probe_deadline: Optional[float] = None) -> dict[str, Any]:
     """Stored accounts with quota. ``native`` uses Hermes' own readings.
 
-    ``probe_budget_seconds`` caps the saved-family probes this call runs
-    itself; callers that already spent time (inventory, discovery probes)
-    pass what remains of the shared request budget. None keeps the default.
+    ``probe_deadline`` is an absolute monotonic timestamp bounding the
+    saved-family probes this call runs itself; callers pass the shared
+    request deadline so store lock waits and slow inventory both come out
+    of the probe budget. None keeps the default budget.
     """
     book, _source = active_catalogue(catalogue or None, data_dir=data_dir)
     data = store.load_with_seats(path)
@@ -196,7 +197,10 @@ def accounts_payload(*, native: bool = False, path: Optional[Path | str] = None,
     if native and native_snapshots is None:
         families = list(dict.fromkeys(str(account.get("family") or "")
                                       for account in data.get("accounts", []) if account.get("family")))
-        probe_kwargs = {} if probe_budget_seconds is None else {"budget_seconds": probe_budget_seconds}
+        # Measured here, after the store lock: a contended lock shortens
+        # probing instead of pushing the request past the transport limit.
+        probe_kwargs = {} if probe_deadline is None else {
+            "budget_seconds": max(0.0, probe_deadline - time.monotonic())}
         probes = dict(discovery.probe_providers(families, home=home, **probe_kwargs))
         for family, probe in probes.items():
             snapshots[family] = probe.get("snapshot")
@@ -384,16 +388,17 @@ def discover_payload(*, include_native: bool = False, path: Optional[Path | str]
     # saved-family probes accounts_payload runs on its own.
     inventory_ok = (found or {}).get("native_inventory", "ok") == "ok"
     shared_snapshots = (found or {}).get("snapshots") if include_native and inventory_ok else None
-    # One shared deadline for the whole request: whatever the inventory and
-    # discovery probes spent comes off the saved-family probes, so a slow
-    # inventory failure cannot push the request past the transport limit.
-    # Floor at zero: exhausted budgets report per-family instead of probing.
-    remaining = max(0.0, discovery.PROBE_BUDGET_SECONDS - (time.monotonic() - started))
+    # One shared deadline for the whole request: inventory, discovery
+    # probes, store locks and saved-family probes all draw from it, so a
+    # slow inventory failure cannot push the request past the transport
+    # limit. accounts_payload converts it to a remaining budget at probe
+    # time (floored at zero: exhausted budgets report per-family).
+    deadline = started + discovery.PROBE_BUDGET_SECONDS
     payload = accounts_payload(native=include_native, path=path, catalogue=book, home=home,
                                native_snapshots=shared_snapshots,
                                native_probes=(found or {}).get("probes")
                                if include_native and inventory_ok else None,
-                               probe_budget_seconds=remaining)
+                               probe_deadline=deadline)
     payload.update({
         "discovered": len(found["accounts"]),
         "added": merged.get("added", []),
