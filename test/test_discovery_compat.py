@@ -259,6 +259,26 @@ class HostGenerations(unittest.TestCase):
         self.assertEqual(len(payload["accounts"]), 1)
         self.assertTrue(any("unavailable" in note for note in payload["notes"]))
 
+    def test_store_lock_wait_comes_out_of_probe_budget(self):
+        real_load = store.load_with_seats
+
+        def slow_load(*args, **kwargs):
+            time.sleep(0.2)
+            return real_load(*args, **kwargs)
+
+        with self._old_host(), \
+                mock.patch.object(discovery, "_slot_counts",
+                                  side_effect=discovery.CredentialInventoryUnavailable), \
+                mock.patch.object(discovery, "PROBE_BUDGET_SECONDS", 0.5), \
+                mock.patch.object(store, "load_with_seats", side_effect=slow_load), \
+                mock.patch.object(discovery, "probe_providers",
+                                  return_value={}) as probes:
+            api.discover_payload(include_native=True, path=self.store,
+                                 catalogue=self.catalogue, home=self.home)
+        _, kwargs = probes.call_args
+        self.assertLess(kwargs["budget_seconds"], 0.45)
+        self.assertGreaterEqual(kwargs["budget_seconds"], 0.0)
+
 
     def test_malformed_counts_raise_instead_of_certifying_absence(self):
         for bad in ({"openai": None}, {"openai": "2"}, {"openai": True},
