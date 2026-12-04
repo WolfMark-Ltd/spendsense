@@ -381,6 +381,7 @@ def discover_payload(*, include_native: bool = False, path: Optional[Path | str]
         "slots": found.get("slots") or {},
         "catalogued_without_credential": found.get("catalogued_without_credential") or [],
         "notes": [*found.get("notes", []), *payload.get("notes", [])],
+        "native_inventory": found.get("native_inventory", "ok"),
     })
     return payload
 

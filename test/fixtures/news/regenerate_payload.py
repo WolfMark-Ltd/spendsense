@@ -27,6 +27,7 @@ import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT))
@@ -113,9 +114,6 @@ def build_payload(output: Path) -> dict:
     events = scratch / "usage.db"
     home = scratch / "hermes-home"
     _write_events(events)
-    home.mkdir(parents=True, exist_ok=True)
-    (home / "auth.json").write_text(json.dumps(
-        {"credential_pool": {"anthropic": [{}], "openrouter": [{}]}}), encoding="utf-8")
 
     raw = json.loads((FIXTURE_DIR / "models-dev-cache.json").read_text(encoding="utf-8"))
     baseline = load_catalogue(_write_cache(scratch / "snap1", raw))
@@ -147,8 +145,9 @@ def build_payload(output: Path) -> dict:
          "state": "ok", "error": "", "feed": feed}, indent=2, sort_keys=True),
         encoding="utf-8")
 
-    payload = news.news_payload(data_dir=data_dir, event_db=events, home=home,
-                                now=NOW + 7200)
+    with patch("wolfmark_ledger.discovery._slot_counts", return_value={"anthropic": 1, "openrouter": 1}):
+        payload = news.news_payload(data_dir=data_dir, event_db=events, home=home,
+                                    now=NOW + 7200)
     assert result["items"], "fixture refresh produced no local items"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n",
@@ -206,9 +205,6 @@ def build_unknown_recurrence_payload(output: Path) -> dict:
     events = scratch / "usage.db"
     home = scratch / "hermes-home"
     _write_events(events)
-    home.mkdir(parents=True, exist_ok=True)
-    (home / "auth.json").write_text(json.dumps(
-        {"credential_pool": {"anthropic": [{}], "openrouter": [{}]}}), encoding="utf-8")
 
     raw = _recurrence_raw()
     baseline = load_catalogue(_write_cache(scratch / "r1", raw))
@@ -245,8 +241,9 @@ def build_unknown_recurrence_payload(output: Path) -> dict:
          "state": "ok", "error": "", "feed": feed}, indent=2, sort_keys=True),
         encoding="utf-8")
 
-    payload = news.news_payload(data_dir=data_dir, event_db=events, home=home,
-                                now=NOW + 18000)
+    with patch("wolfmark_ledger.discovery._slot_counts", return_value={"anthropic": 1, "openrouter": 1}):
+        payload = news.news_payload(data_dir=data_dir, event_db=events, home=home,
+                                    now=NOW + 18000)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n",
                       encoding="utf-8")
