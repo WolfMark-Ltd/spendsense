@@ -1624,7 +1624,7 @@ def usage_summary(event_db: Optional[Path | str] = None, *, days: int = IMPACT_D
                 "COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0), "
                 "COUNT(*), COALESCE(MAX(ts),0) FROM calls WHERE ts >= ? AND ts < ? AND outcome = 'ok' "
                 "GROUP BY provider, model",
-                (since, moment),
+                (max(since, moment - usage_store.RETENTION_DAYS * 86_400), moment),
             ).fetchall()
         except Exception:  # noqa: BLE001 - a sparse store has no usable rows
             return {}
