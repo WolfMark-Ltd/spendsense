@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { delimiter } from 'node:path'
 import { after, test } from 'node:test'
-import { loadPageHarness, translatorFor } from './render-harness.mjs'
+import { loadPageHarness, translatorFor, ROOT } from './render-harness.mjs'
 import { usageTransport } from './usage-fixtures.mjs'
 
 const h = await loadPageHarness({extraExports:"export { $testConnectionId, $testProfile, host } from '@hermes/plugin-sdk'"})
@@ -394,4 +396,99 @@ test('a failed Projects refresh keeps the retained export with the error visible
     const csv=await blob.text()
     assert.match(csv,/project · \/synthetic\/project \(Repository\)/,'the export carries the retained rows')
   } finally { URL.createObjectURL=originalCreate;dom.window.HTMLAnchorElement.prototype.click=originalClick }
+})
+
+// Same character set and order as wolfmark_ledger/digest.py _escape. Newlines
+// collapse first, then each inline marker is escaped once, backslash first.
+function literalMarkdown(value) {
+  let text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
+  for (const char of ['\\', '|', '<', '>', '*', '_', '`', '[', ']', '!', '~']) {
+    text = text.replaceAll(char, '\\' + char)
+  }
+  return text
+}
+
+function capturedProjectReport() {
+  const python = process.env.SPENDSENSE_PYTHON || 'python3'
+  const result = spawnSync(python, ['test/project_markdown_capture.py'], {
+    cwd: ROOT, encoding: 'utf8',
+    env: { ...process.env, PYTHONPATH: [ROOT, process.env.PYTHONPATH].filter(Boolean).join(delimiter) },
+  })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  return JSON.parse(result.stdout)
+}
+
+function escapedProjectCells(captured) {
+  const cells = [
+    ...captured.project_cells,
+    T.modelDisplayName(captured.model),
+    captured.provider,
+  ]
+  const escaped = cells.map(literalMarkdown)
+  assert.deepEqual(escaped.slice(0, captured.project_cells.length), captured.escaped_project_cells,
+    'the desktop literal-text escape must match the usage digest')
+  return { cells, escaped }
+}
+
+function assertLiteralMarkdown(markdown, captured) {
+  const { escaped } = escapedProjectCells(captured)
+  for (const cell of escaped) assert.ok(markdown.includes(cell), cell)
+  for (const raw of captured.raw_active) assert.equal(markdown.includes(raw), false, raw)
+}
+
+test('project report markdown writes workspace paths, model ids, and provider ids as literal text', () => {
+  const captured = capturedProjectReport()
+  // A slashless image id survives modelDisplayName; the report must still escape it.
+  assert.equal(T.modelDisplayName(captured.model), captured.model)
+  const t = translatorFor(T.I18N, 'en')
+  const report = T.projectReport(captured.report, 30, t)
+  assertLiteralMarkdown(report.markdown, captured)
+  const previewHost = document.createElement('div')
+  document.body.appendChild(previewHost)
+  const preview = ReactDOMClient.createRoot(previewHost)
+  i18nBackend.t = t
+  return React.act(async () => {
+    preview.render(React.createElement(QueryClientProvider, { client: queryClient },
+      React.createElement(T.DigestPreview, { report })))
+  }).then(() => {
+    assert.equal(previewHost.querySelector('img'), null)
+    assert.equal(previewHost.querySelector('a'), null)
+    preview.unmount()
+    previewHost.remove()
+  })
+})
+
+test('copy and save write the escaped project report, not the workspace markup', async () => {
+  const captured = capturedProjectReport()
+  const el = await boot('en', T.ProjectReportsPage, captured.report)
+  const generate = [...el.querySelectorAll('button')].find(node => node.textContent === 'Generate report')
+  await React.act(async () => generate.click())
+  await flush(6)
+  assert.equal(el.querySelector('img'), null)
+  assert.equal(el.querySelector('a[href]'), null)
+  const copied = []
+  os.writeClipboard = async text => { copied.push(text); return true }
+  try {
+    const copy = [...el.querySelectorAll('button')].find(node => node.textContent === 'Copy Markdown')
+    await React.act(async () => copy.click())
+    await flush(4)
+    assert.equal(copied.length, 1)
+    assertLiteralMarkdown(copied[0], captured)
+  } finally {
+    delete os.writeClipboard
+  }
+  const originalCreate = URL.createObjectURL
+  const originalClick = dom.window.HTMLAnchorElement.prototype.click
+  let blob
+  try {
+    URL.createObjectURL = value => { blob = value; return 'blob:fixture' }
+    dom.window.HTMLAnchorElement.prototype.click = () => {}
+    const save = [...el.querySelectorAll('button')].find(node => node.textContent === 'Download Markdown')
+    await React.act(async () => save.click())
+    await flush(2)
+    assertLiteralMarkdown(await blob.text(), captured)
+  } finally {
+    URL.createObjectURL = originalCreate
+    dom.window.HTMLAnchorElement.prototype.click = originalClick
+  }
 })
