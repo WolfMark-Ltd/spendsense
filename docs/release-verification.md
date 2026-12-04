@@ -27,7 +27,9 @@ values; the steps do not change.
 ## Prerequisites
 
 - A Mac or Linux host with Hermes Agent installed (`hermes --version`),
-  plus `git`, `curl`, `shasum`/`sha256sum`, `python3` and Node.js.
+  plus `git`, `curl`, `shasum`/`sha256sum`, `python3` and Node.js 22.22.2+
+  on the 22.x line, 24.15.0+ on the 24.x line, or 26.0.0+. The locked
+  jsdom test harness enforces this range with `engine-strict`.
 - The candidate's full 40-character commit SHA (`$REF`) and the previous
   supported release SHA (`$PREV`, usually the latest tag).
 - Repository CI green on `$REF` (all five jobs), checked independently —
