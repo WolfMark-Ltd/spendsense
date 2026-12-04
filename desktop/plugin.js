@@ -12724,6 +12724,11 @@ function ProjectsPage() {
     ], t) }) : null
   ].filter(Boolean) }) })
 }
+function markdownLiteral(value) {
+  let text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
+  for (const char of ['\\', '|', '<', '>', '*', '_', '`', '[', ']', '!', '~']) text = text.replaceAll(char, `\\${char}`)
+  return text
+}
 function projectReport(data, days, t, allProjects = data.projects || []) {
   const labels = projectLabels([...allProjects, ...(data.projects || [])], t)
   const projectsById = new Map((data.projects || []).map(row => [row.id, row]))
@@ -12734,8 +12739,9 @@ function projectReport(data, days, t, allProjects = data.projects || []) {
   const modelRows = (data.by_model || []).map(row => [modelDisplayName(row.model), row.provider, exactTokens(row.calls), analyticsListDisplay(row,true)])
   const monthColumns = [t('projectTitle'), t('projectMonth'), t('projectSpend'), t('projectCoverage')]
   const monthRows = (data.project_months || []).map(row => [names.get(row.id), row.month, projectExpenditure(row), `${row.expenditure_calls ?? 0}/${row.calls ?? 0}`])
-  const table = (cols, values) => [cols.join(' | '), cols.map(() => '---').join(' | '), ...values.map(row => row.map(cell => String(cell ?? '').replace(/\|/g,'\\|').replace(/\n/g,' ')).join(' | '))].join('\n')
-  const markdown = `# ${t('projectReport')}\n\n${days}d\n\n## ${t('projectComparison')}\n\n${table(columns,rows)}\n\n## ${t('projectMonthly')}\n\n${table(monthColumns,monthRows)}\n\n## ${t('projectModels')}\n\n${table(modelColumns,modelRows)}\n\n## ${t('usageMethodologyTitle')}\n\n${t('projectMethod')}\n`
+  const md = markdownLiteral
+  const table = (cols, values) => [cols.map(md).join(' | '), cols.map(() => '---').join(' | '), ...values.map(row => row.map(md).join(' | '))].join('\n')
+  const markdown = `# ${md(t('projectReport'))}\n\n${days}d\n\n## ${md(t('projectComparison'))}\n\n${table(columns,rows)}\n\n## ${md(t('projectMonthly'))}\n\n${table(monthColumns,monthRows)}\n\n## ${md(t('projectModels'))}\n\n${table(modelColumns,modelRows)}\n\n## ${md(t('usageMethodologyTitle'))}\n\n${md(t('projectMethod'))}\n`
   return { markdown, filename: `spend-sense-projects-${days}d.md`, generated_at: new Date().toISOString(), period: { label: `${days}d` }, sections: [
     { id:'projects', heading:t('projectComparison'), kind:'table', columns, rows,
       row_meta:(data.projects || []).map(project => ({project, label:labels.get(project.id)})) },
