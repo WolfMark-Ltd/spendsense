@@ -317,6 +317,21 @@ class HostGenerations(unittest.TestCase):
             with self.assertRaises(discovery.CredentialInventoryUnavailable):
                 discovery.credential_slots(self.home)
 
+    def test_malformed_counts_raise_instead_of_certifying_absence(self):
+        for bad in ({"openai": None}, {"openai": "2"}, {"openai": True},
+                    {"openai": 2.0}, {123: 1}):
+            with self.subTest(bad=bad), self._old_host(), \
+                    mock.patch.object(discovery, "_slot_counts", return_value=bad):
+                with self.assertRaises(discovery.CredentialInventoryUnavailable):
+                    discovery.credential_slots(self.home)
+
+    def test_genuine_zero_counts_stay_supported(self):
+        with self._old_host(), \
+                mock.patch.object(discovery, "_slot_counts",
+                                  return_value={"openai": 0, "x": 1}):
+            slots = discovery.credential_slots(self.home)
+        self.assertEqual(slots, {"x": {"slots": 1, "route_slugs": ["x"]}})
+
     def test_cli_notices_do_not_disturb_headers(self):
         out = ("openai-codex (1 credentials):\n"
                "  #1  device  api_key id=abc priority=0\n"

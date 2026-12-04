@@ -465,11 +465,13 @@ class DiscoveryContract(TempStore):
         self.assertNotIn("photon", slots)
 
     def test_emptied_pool_entries_are_not_configured_providers(self):
-        # F138: a pool key left behind with no credentials (logout/removal
-        # residue, which `hermes auth list` no longer shows) must not count
-        # as a configured family — otherwise For You shows that provider's
+        # F138: a route left behind with zero slots (logout/removal residue,
+        # which `hermes auth list` no longer shows) must not count as a
+        # configured family — otherwise For You shows that provider's
         # updates although nothing is configured in this profile.
-        self.counts = {"openai-codex": 1, "copilot": 0, "huggingface": {}, "fake": True}
+        # Malformed values (non-int counts) raise instead: see
+        # test_discovery_compat malformed-count coverage.
+        self.counts = {"openai-codex": 1, "copilot": 0}
         slots = discovery.credential_slots(self.home)
         self.assertEqual(set(slots), {"openai-codex"})
         self.assertEqual(slots["openai-codex"]["slots"], 1)

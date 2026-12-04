@@ -170,7 +170,12 @@ def credential_slots(home: Optional[Path | str] = None) -> dict[str, dict[str, A
         raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
     out: dict[str, dict[str, Any]] = {}
     for raw, count in counts.items():
-        if not isinstance(raw, str) or type(count) is not int or count <= 0:
+        if not isinstance(raw, str) or type(count) is not int:
+            # A malformed entry (including booleans, which are not genuine
+            # counts) means the inventory itself is unverified: raising
+            # keeps unknown unknown instead of reporting the family absent.
+            raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
+        if count <= 0:
             continue
         slug = raw.strip().lower()
         if not slug or slug in CONNECTOR_SLOTS:
