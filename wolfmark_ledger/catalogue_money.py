@@ -36,7 +36,9 @@ _MONEY = re.compile(
 _YEN_RE = re.compile(r"(" + _YEN + r")\s?([0-9][0-9,]*(?:\.[0-9]+)?)")
 _BARE = re.compile(r"(?<![A-Za-z0-9])([0-9][0-9,]*(?:\.[0-9]+)?)")
 
-_TAG = re.compile(r"<[^>]+>")
+# ``[^<>]`` rather than ``[^>]``: a run of ``<`` with no ``>`` after it must not
+# be rescanned from every ``<``.
+_TAG = re.compile(r"<[^<>]+>")
 _WS = re.compile(r"\s+")
 
 
@@ -120,27 +122,72 @@ def _YEN_PREFIXED(match: re.Match[str]) -> str:
     return f"{match.group(1)}{match.group(2)}"
 
 
+class _Rows(HTMLParser):
+    """Cell text of every table row, read in one pass over the markup.
+
+    A cell still open when its row closes, and a row still open when the
+    fragment ends, are dropped: nothing searches ahead for a closer. A ``<tr>``
+    or cell opened inside an open one is content of the outer one, so a nested
+    table reads as text of the cell that holds it.
+    """
+
+    SKIP = _Text.SKIP
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rows: list[list[str]] = []
+        self.row: Optional[list[str]] = None
+        self.cell: Optional[list[str]] = None
+        self.skipping = False
+
+    def handle_starttag(self, tag, attrs):
+        name = str(tag).lower()
+        if name in self.SKIP:
+            self.skipping = True
+        elif name == "tr":
+            if self.row is None:
+                self.row = []
+        elif name in ("td", "th"):
+            if self.row is not None and self.cell is None:
+                self.cell = []
+
+    def handle_endtag(self, tag):
+        name = str(tag).lower()
+        if name in self.SKIP:
+            self.skipping = False
+        elif name in ("td", "th"):
+            if self.row is not None and self.cell is not None:
+                self.row.append(_WS.sub(" ", " ".join(self.cell)).strip())
+                self.cell = None
+        elif name == "tr":
+            if self.row:
+                self.rows.append(self.row)
+            self.row = None
+            self.cell = None
+
+    def handle_data(self, data):
+        if self.cell is not None and not self.skipping:
+            self.cell.append(data)
+
+
 def html_rows(html: str) -> list[list[str]]:
     """Cell text of every ``<tr>`` in the fragment."""
-    rows: list[list[str]] = []
-    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", str(html or ""), re.S | re.I):
-        cells = [text_of(c) for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S | re.I)]
-        if cells:
-            rows.append(cells)
-    return rows
+    parser = _Rows()
+    try:
+        parser.feed(str(html or ""))
+        parser.close()
+    except Exception:  # malformed markup is data, not a crash
+        pass
+    return parser.rows
 
 
 def table_by_headers(html: str, headers: list[str]) -> list[list[str]]:
     """Rows of the first table whose header cell set contains every header."""
-    for row in html_rows(html):
+    rows = html_rows(html)
+    for index, row in enumerate(rows):
         joined = " ".join(c.lower() for c in row)
         if all(h.lower() in joined for h in headers):
-            rows = [row]
-            # Collect the rows that follow this header until the table ends.
-            start = str(html or "").find("<tr")
-            all_rows = html_rows(html)
-            index = all_rows.index(row)
-            return all_rows[index:]
+            return rows[index:]
     return []
 
 
