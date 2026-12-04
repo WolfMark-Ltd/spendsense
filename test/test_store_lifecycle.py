@@ -228,7 +228,15 @@ class RetentionTests(StoreLifecycleCase):
                 "INSERT INTO calls (event_id, ts, outcome, recorded_at) VALUES (?, ?, ?, ?)",
                 ("other-profile", now - 181 * 86_400, "ok", now - 181 * 86_400),
             )
-        self.assertEqual(store.prune_existing(path=first, now=now, batch_size=250, max_seconds=2), 2_500)
+        with patch.object(store, "time") as maintenance_clock:
+            maintenance_clock.monotonic.return_value = 0.0
+            maintenance_clock.time.return_value = now
+            self.assertEqual(
+                store.prune_existing(
+                    path=first, now=now, batch_size=250, max_seconds=2
+                ),
+                2_500,
+            )
         with closing(sqlite3.connect(first)) as conn, conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
         with closing(sqlite3.connect(second)) as conn, conn:
