@@ -37,16 +37,24 @@ jobs:
         # report into memory before the fresh report is written.
       - run: |
           python3 - >> "$GITHUB_STEP_SUMMARY" <<'PY'
-          import json
+          import json, re
           r = json.load(open('source-check/report.json'))
           print('## Source check', r['generated_at'])
           print('changes:', len(r['changes']), '| blocking:', len(r['blocking']))
-          for c in r['changes']:
-              print('-', c['key'], c['summary'])
-          unreadable = [s['source_id'] + ' (' + str(s['snapshot_status']) + ')'
+          lines = ['- ' + str(c['key']) + ' ' + str(c['summary']) for c in r['changes']]
+          unreadable = [str(s['source_id']) + ' (' + str(s['snapshot_status']) + ')'
                         for s in r['sources'] if not s['usable']]
           if unreadable:
-              print('unreadable sources, not compared: ' + ', '.join(unreadable))
+              lines.append('unreadable sources, not compared: ' + ', '.join(unreadable))
+          # Summaries carry text parsed from vendor pages. The job summary is
+          # rendered as Markdown, so they stay inside a fence no run of
+          # backticks in the text can close.
+          if lines:
+              body = '\n'.join(lines)
+              fence = '`' * max(3, 1 + max((len(m) for m in re.findall('`+', body)), default=0))
+              print(fence)
+              print(body)
+              print(fence)
           PY
       - uses: actions/cache/save@v4
         if: always() && hashFiles('source-check/report.json') != ''
