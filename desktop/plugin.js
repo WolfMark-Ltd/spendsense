@@ -165,7 +165,7 @@ function validRates(r) {
  *
  * WHY this exists: Hermes only fetches LIVE pricing for openrouter / nous /
  * ai-gateway / novita / deepinfra / fireworks / kilocode
- * (hermes_cli/models_pricing.py::_PRICING_FETCHERS). Every other provider —
+ * (Hermes provider-native pricing). Every other provider —
  * notably subscription/OAuth routes like github-copilot — gets `pricing: {}`
  * in `model.options`.
  *
@@ -10205,6 +10205,7 @@ function membershipErrorKind(error) {
   if (/entitlement_write_uncertain/i.test(raw)) return { kind: 'entitlement_write_uncertain', status }
   if (/membership_write_uncertain/i.test(raw)) return { kind: 'membership_write_uncertain', status }
   if (/store_unreadable|store_busy/i.test(raw)) return { kind: 'storage', status }
+  if (/hermes_account_discovery_unavailable/.test(raw)) return { kind: 'discovery_unavailable', status }
   if (status === 401 || /unauthori|sign in/i.test(raw)) return { kind: 'auth', status }
   if (/plugin not found|no such plugin/i.test(raw)) return { kind: 'namespace', status }
   if (status === 409 || /conflict/i.test(raw)) return { kind: 'conflict', status }
@@ -10224,6 +10225,7 @@ function membershipErrorText(error, operation = 'read', t = needsAttentionEn) {
   if (kind === 'entitlement_write_uncertain') return t('memErrEntitlementWriteUncertain')
   if (kind === 'membership_write_uncertain') return t('memErrMembershipWriteUncertain')
   if (kind === 'storage') return t('memErrStorage')
+  if (kind === 'discovery_unavailable') return t('memErrDiscoveryUnavailable')
   if (kind === 'auth') return t('memErrAuth')
   if (kind === 'namespace') return t('memErrNamespace')
   if (kind === 'conflict') return t('memErrConflict')
@@ -12221,7 +12223,9 @@ function MembershipsPage() {
         $membershipSnapshot.set({ identity: membershipDataIdentity(captured), readActivation: captured, accounts: result.accounts, at: Date.now(),
                                   store: result.store || null, notes: result.notes || [] })
       }
-      const summary = t('memDiscovered', result.discovered ?? 0, result.added?.length ?? 0, result.updated?.length ?? 0)
+      const inventoryDown = result?.native_inventory === 'unavailable'
+      const summary = inventoryDown ? t('memErrDiscoveryUnavailable')
+        : t('memDiscovered', result.discovered ?? 0, result.added?.length ?? 0, result.updated?.length ?? 0)
       $membershipNative.set(true)
       try {
         const payload = await queryClient.fetchQuery({ ...membershipQuery(true, captured, generation, operation), staleTime: 0 })
@@ -12230,7 +12234,7 @@ function MembershipsPage() {
             payload.read !== (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) return
         $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
                                   at: payload.at, store: payload.store, notes: payload.notes })
-        setMembershipNotice(captured, 'good', summary, operation)
+        setMembershipNotice(captured, inventoryDown ? 'warn' : 'good', summary, operation)
       } catch (readError) {
         setMembershipNotice(captured, 'warn',
           t('memRefreshedUnreadable', summary, membershipErrorText(readError, 'read', t)), operation)
@@ -17458,6 +17462,7 @@ const I18N = {
     memErrMissingClear: 'That mark is no longer there — it may have been cleared in another window.',
     memErrMissingWrite: 'This account is no longer in the store for this connection. Reload the pane.',
     memErrMissingNone: 'No memberships were recorded for this connection yet.',
+    memErrDiscoveryUnavailable: 'Hermes account discovery is unavailable. You can still refresh saved accounts.',
     memErrBackend: 'The backend answered with an error. Nothing was changed; retry once, then check its log.',
     memErrTimeout: 'The backend did not answer in time. Nothing was changed; retry when the connection settles.',
     memErrBridge: 'This Desktop build has no plugin backend bridge, so memberships cannot be read.',
@@ -19335,6 +19340,7 @@ const I18N = {
     memErrMissingClear: '那个标记已经不在了——可能已在另一个窗口清除。',
     memErrMissingWrite: '该连接的会员库里已经没有这个账户，请重新加载面板。',
     memErrMissingNone: '该连接还没有记录任何会员。',
+    memErrDiscoveryUnavailable: 'Hermes 账户发现暂不可用。你仍可刷新已保存的账户。',
     memErrBackend: '后端返回了错误。没有任何内容被更改；请重试一次，再查看它的日志。',
     memErrTimeout: '后端没有及时响应。没有任何内容被更改；等连接稳定后重试。',
     memErrBridge: '该 Desktop 版本没有插件后端桥，会员无法读取。',

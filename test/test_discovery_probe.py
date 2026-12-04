@@ -11,7 +11,6 @@ spending a subprocess, instead of timing out or failing one by one.
 """
 from __future__ import annotations
 
-import json
 import subprocess
 import sys
 import tempfile
@@ -112,9 +111,9 @@ class MultiSlotDiscoveryTest(unittest.TestCase):
         discovery._CACHE.clear()
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name)
-        (self.home / "auth.json").write_text(json.dumps({
-            "credential_pool": {"anthropic": [{"label": "work"}, {"label": "personal"}]}
-        }))
+        slots = mock.patch.object(discovery, "_slot_counts", return_value={"anthropic": 2})
+        slots.start()
+        self.addCleanup(slots.stop)
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(discovery._CACHE.clear)
 
@@ -152,45 +151,14 @@ class UsageSupportTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(discovery._CACHE.clear)
         self.addCleanup(discovery._SUPPORT_CACHE.clear)
-        self._modules = []
-
-    def tearDown(self) -> None:
-        for name in self._modules:
-            sys.modules.pop(name, None)
 
     def stub_hermes(self, fetchers, hooks=()):
-        """Install stub agent/providers modules; None fetchers means no registry."""
-        agent = types.ModuleType("agent")
+        """Stub the host verdict without exposing implementation details."""
         account_usage = types.ModuleType("agent.account_usage")
         if fetchers is not None:
-            account_usage._USAGE_FETCHERS = {slug: (lambda *a: None) for slug in fetchers}
-        providers = types.ModuleType("providers")
-        base = types.ModuleType("providers.base")
-
-        class ProviderProfile:
-            def fetch_account_usage(self, **kwargs):
-                return None
-
-        class HookedProfile(ProviderProfile):
-            def fetch_account_usage(self, **kwargs):
-                return {"hooked": True}
-
-        base.ProviderProfile = ProviderProfile
-        hooked = set(hooks)
-
-        def get_provider_profile(slug):
-            if slug in hooked:
-                return HookedProfile()
-            if slug == "plain":
-                return ProviderProfile()
-            return None
-
-        providers.get_provider_profile = get_provider_profile
-        sys.modules["agent"] = agent
-        sys.modules["agent.account_usage"] = account_usage
-        sys.modules["providers"] = providers
-        sys.modules["providers.base"] = base
-        self._modules.extend(["agent", "agent.account_usage", "providers", "providers.base"])
+            supported = frozenset(fetchers) | frozenset(hooks)
+            account_usage.supports_account_usage = supported.__contains__
+        self.enterContext(mock.patch.dict(sys.modules, {"agent.account_usage": account_usage}))
 
     def test_fetcher_slugs_are_supported(self) -> None:
         self.stub_hermes({"openai-codex", "anthropic", "openrouter"})
@@ -257,11 +225,9 @@ class UsageSupportTest(unittest.TestCase):
 
     def test_discover_names_unsupported_families_quietly(self) -> None:
         self.stub_hermes({"openai-codex"})
-        (self.home / "auth.json").write_text(json.dumps({
-            "credential_pool": {"openai-codex": [{"label": "a"}],
-                                "commandcode-anthropic": [{"label": "b"}]}
-        }))
-        with mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
+        counts = {"openai-codex": 1, "commandcode-anthropic": 1}
+        with mock.patch.object(discovery, "_slot_counts", return_value=counts), \
+             mock.patch.object(discovery, "_hermes_binary", return_value="/usr/bin/hermes"), \
              mock.patch.object(discovery, "_run_usage",
                                return_value=subprocess.CompletedProcess(
                                    [], 0, '{"provider": "openai-codex", "windows": []}', "")) as run:

@@ -216,18 +216,11 @@ class UsageStdoutBoundTest(unittest.TestCase):
                                         data_dir=self.data)
 
     def _discover(self):
-        (self.home / "auth.json").write_text(json.dumps({
-            "credential_pool": {os.environ["USAGE_KIND"] if os.environ["USAGE_KIND"] != "document"
-                                else "openrouter": [{"label": "device"}]}
-        }))
         # document-mode readings are for the family named in the document.
         kind = os.environ["USAGE_KIND"]
-        if kind == "document":
-            family = json.loads(self.body.read_text())["provider"]
-            (self.home / "auth.json").write_text(json.dumps({
-                "credential_pool": {family: [{"label": "device"}]}
-            }))
-        with mock.patch.object(discovery, "_hermes_binary", return_value=str(self.script)), \
+        family = kind if kind != "document" else json.loads(self.body.read_text())["provider"]
+        with mock.patch.object(discovery, "_slot_counts", return_value={family: 1}), \
+             mock.patch.object(discovery, "_hermes_binary", return_value=str(self.script)), \
              mock.patch.object(discovery, "_run_usage", side_effect=self._run_fake_hermes):
             return api.discover_payload(include_native=True, path=self.store, home=self.home,
                                         data_dir=self.data)
@@ -314,9 +307,6 @@ class UsageStdoutBoundTest(unittest.TestCase):
         # The plan string must not land in the store or the response.
         plan = "x" * (MAX_TEXT + 1)
         self._body({"plan_type": plan, "rate_limit": {}}, "codex")
-        (self.home / "auth.json").write_text(json.dumps({
-            "credential_pool": {"openai-codex": [{"label": "device"}]}
-        }))
         payload = self._discover()
         self.assertIsInstance(payload, dict)
         stored = self.store.read_text(encoding="utf-8") if self.store.exists() else ""
