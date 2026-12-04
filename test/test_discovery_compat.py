@@ -20,6 +20,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import ModuleType
@@ -268,6 +269,65 @@ class HostGenerations(unittest.TestCase):
             discovery.discover(self.catalogue, include_native=True, home=self.home)
         _, kwargs = probes.call_args
         self.assertEqual(kwargs["budget_seconds"], 0.0)
+
+    def test_slow_inventory_failure_shrinks_saved_probe_budget(self):
+        def slow_fail(home):
+            time.sleep(0.3)
+            raise discovery.CredentialInventoryUnavailable
+
+        with self._old_host(), \
+                mock.patch.object(discovery, "_slot_counts", side_effect=slow_fail), \
+                mock.patch.object(discovery, "probe_providers",
+                                  return_value={}) as probes:
+            payload = api.discover_payload(include_native=True, path=self.store,
+                                           catalogue=self.catalogue, home=self.home)
+        _, kwargs = probes.call_args
+        # Elapsed time is deducted (never the full default), floored at zero.
+        self.assertLess(kwargs["budget_seconds"], 12.0)
+        self.assertGreaterEqual(kwargs["budget_seconds"], 0.0)
+        self.assertEqual(payload["native_inventory"], "unavailable")
+        self.assertEqual(len(payload["accounts"]), 1)
+
+    def test_exhausted_request_budget_reports_without_probing(self):
+        def slow_fail(home):
+            time.sleep(0.1)
+            raise discovery.CredentialInventoryUnavailable
+
+        with self._old_host(), \
+                mock.patch.object(discovery, "_slot_counts", side_effect=slow_fail), \
+                mock.patch.object(discovery, "PROBE_BUDGET_SECONDS", 0.05), \
+                mock.patch.object(discovery, "_hermes_binary",
+                                  return_value="/usr/bin/hermes"), \
+                mock.patch.object(discovery, "_run_usage") as run:
+            payload = api.discover_payload(include_native=True, path=self.store,
+                                           catalogue=self.catalogue, home=self.home)
+        run.assert_not_called()
+        self.assertEqual(payload["native_inventory"], "unavailable")
+        self.assertEqual(len(payload["accounts"]), 1)
+        self.assertTrue(any("unavailable" in note for note in payload["notes"]))
+
+    def test_cli_duplicate_headers_never_certify(self):
+        out = ("openai-codex (1 credentials):\n"
+               "openai-codex (2 credentials):\n")
+        completed = subprocess.CompletedProcess([], 0, out, "")
+        with self._old_host(), \
+                mock.patch.object(discovery, "_hermes_binary",
+                                  return_value="/usr/bin/hermes"), \
+                mock.patch.object(discovery, "_run_usage", return_value=completed):
+            with self.assertRaises(discovery.CredentialInventoryUnavailable):
+                discovery.credential_slots(self.home)
+
+    def test_cli_notices_do_not_disturb_headers(self):
+        out = ("openai-codex (1 credentials):\n"
+               "  #1  device  api_key id=abc priority=0\n"
+               "External CLI logins (Codex CLI, Claude Code) are not adopted.\n")
+        completed = subprocess.CompletedProcess([], 0, out, "")
+        with self._old_host(), \
+                mock.patch.object(discovery, "_hermes_binary",
+                                  return_value="/usr/bin/hermes"), \
+                mock.patch.object(discovery, "_run_usage", return_value=completed):
+            slots = discovery.credential_slots(self.home)
+        self.assertEqual(slots, {"openai-codex": {"slots": 1, "route_slugs": ["openai-codex"]}})
 
 
 if __name__ == "__main__":

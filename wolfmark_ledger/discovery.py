@@ -121,8 +121,13 @@ def _slot_counts_from_cli(home: Optional[Path | str]) -> Mapping[str, int]:
             total = int(match.group(2))
         except ValueError:
             continue
-        if total > 0:
-            counts[slug] = total
+        if total <= 0:
+            continue
+        if slug in counts:
+            # Hermes lists each provider once: a repeated header means a
+            # format this build does not understand, not twice the slots.
+            raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
+        counts[slug] = total
     if not counts and body.strip():
         # Non-empty output with no parseable headers: either a format this
         # build does not understand, or notices around an empty pool (fresh
