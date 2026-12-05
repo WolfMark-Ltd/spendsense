@@ -400,14 +400,12 @@ test('a failed Projects refresh keeps the retained export with the error visible
   } finally { URL.createObjectURL=originalCreate;dom.window.HTMLAnchorElement.prototype.click=originalClick }
 })
 
-// Same character set and order as wolfmark_ledger/digest.py _escape. Newlines
-// collapse first, then each inline marker is escaped once, backslash first.
+// Keep in parity with the literal-markdown transformation in the Python
+// digest. Newlines collapse first; email boundaries render as the same text.
 function literalMarkdown(value) {
-  let text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
-  for (const char of ['\\', '|', '<', '>', '*', '_', '`', '[', ']', '!', '~']) {
-    text = text.replaceAll(char, '\\' + char)
-  }
-  return text
+  const text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
+  return text.replace(/(@(?=[A-Za-z0-9._-]*\.[A-Za-z0-9]))|(https?):(?=\/\/)|[\\|<>*_`\[\]!~]|(?<=[Ww][Ww][Ww])\./gi,
+    (char, mail, scheme) => mail ? '@<!-- -->' : scheme ? `${scheme}\\:` : `\\${char}`)
 }
 
 function capturedProjectReport() {
@@ -441,7 +439,29 @@ function capturedProjectReport() {
 
 const captured = capturedProjectReport()
 
+function renderGfm(markdown) {
+  const python = process.env.SPENDSENSE_TEST_PYTHON || process.env.SPENDSENSE_PYTHON || 'python3'
+  const env = {
+    PATH: process.env.PATH || '', PYTHONPATH: ROOT, PYTHONNOUSERSITE: '1',
+    ...(process.env.SYSTEMROOT ? { SYSTEMROOT: process.env.SYSTEMROOT } : {}),
+    ...(process.env.WINDIR ? { WINDIR: process.env.WINDIR } : {}),
+    ...(process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
+  }
+  const result = spawnSync(python, ['test/render_gfm.py'], {
+    cwd: ROOT, input: markdown, encoding: 'utf8', env,
+    timeout: 15_000, maxBuffer: 1_048_576, killSignal: 'SIGKILL',
+  })
+  assert.equal(result.error, undefined, result.error?.message || 'GFM renderer failed')
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  return result.stdout
+}
+
 function escapedProjectCells(captured) {
+  assert.deepEqual(
+    captured.autolink_samples.map(T.markdownLiteral),
+    captured.escaped_autolink_samples,
+    'desktop and Python digest escaping must stay in parity for autolinks',
+  )
   const escaped = [
     ...captured.project_cells,
     T.modelDisplayName(captured.model),
@@ -481,6 +501,63 @@ test('project report Markdown escapes workspace, model, and provider markup', as
     previewHost.remove()
   }
   assertEscapedMarkdown(report.markdown, captured)
+})
+
+test('project report stays literal after rendered GFM parsing with Unicode schemes', () => {
+  const unicodeScheme = 'http\u017f://model.example/phish'
+  const row = { ...captured.report.by_model[0], provider: unicodeScheme }
+  const report = T.projectReport(
+    { ...captured.report, by_model: [row] }, 30, translatorFor(T.I18N, 'en'))
+  const html = renderGfm(report.markdown)
+
+  assert.ok(html.includes(unicodeScheme))
+  assert.ok(html.includes('Pay invoice'))
+  assert.ok(html.includes('&lt;img'))
+  assert.doesNotMatch(html, /<a(?:\s|>)/i)
+  assert.doesNotMatch(html, /<img(?:\s|>)/i)
+})
+
+test('project report Markdown breaks bare urls and emails in names', () => {
+  // The leaf of a workspace path is the first cell text, and provider ids are
+  // copied unchanged. modelDisplayName keeps an email address (it only
+  // capitalises the first letter), so that address is still an autolink.
+  const wwwPath = '/home/victim/src/www.workspace.example'
+  const emailPath = '/home/victim/notes/owner@workspace.example'
+  const httpsProvider = 'https://provider.example/phish'
+  const httpProvider = 'http://provider.example/bill'
+  const emailModel = 'owner@model.example'
+  const data = {
+    ...sample,
+    projects: [
+      {...totals, id: 'c'.repeat(64), kind: 'repository', path: wwwPath},
+      {...totals, id: 'd'.repeat(64), kind: 'directory', path: emailPath},
+    ],
+    project_months: [],
+    by_model: [
+      {...totals, model: emailModel, provider: httpsProvider},
+      {...totals, model: 'plain', provider: httpProvider},
+    ],
+  }
+  const t = translatorFor(T.I18N, 'en')
+  const report = T.projectReport(data, 30, t)
+  const projects = report.sections.find(section => section.id === 'projects')
+  const modelSection = report.sections.find(section => section.id === 'project-models')
+  assert.equal(projects.rows[0][0].includes('www.workspace.example'), true)
+  assert.equal(projects.rows[1][0].includes('owner@workspace.example'), true)
+  assert.equal(modelSection.rows.some(row => row[1] === httpsProvider), true)
+  assert.equal(modelSection.rows.some(row => row[1] === httpProvider), true)
+  const shownEmail = T.modelDisplayName(emailModel)
+  assert.equal(shownEmail.includes('@'), true)
+  assert.equal(modelSection.rows.some(row => row[0] === shownEmail), true)
+  const visible = report.markdown.replaceAll('\\', '').replaceAll('<!-- -->', '')
+  for (const address of [
+    'www.workspace.example', 'owner@workspace.example', httpsProvider, httpProvider, shownEmail,
+  ]) {
+    assert.equal(report.markdown.includes(address), false, address)
+    assert.equal(visible.includes(address), true, address)
+  }
+  assert.equal(/https?:\/\//.test(report.markdown), false)
+  assert.equal(/(?<!\\)www\./.test(report.markdown), false)
 })
 
 test('copy and save write the escaped project report, not the workspace markup', async () => {

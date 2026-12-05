@@ -36,8 +36,8 @@ _MONEY = re.compile(
 _YEN_RE = re.compile(r"(" + _YEN + r")\s?([0-9][0-9,]*(?:\.[0-9]+)?)")
 _BARE = re.compile(r"(?<![A-Za-z0-9])([0-9][0-9,]*(?:\.[0-9]+)?)")
 
-_TAG = re.compile(r"<[^>]+>")
 _WS = re.compile(r"\s+")
+MAX_HTML_CHARS = 2 * 1024 * 1024
 
 
 class _Text(HTMLParser):
@@ -49,35 +49,36 @@ class _Text(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
-        self.skipping = False
+        self.skip_stack: list[str] = []
 
     def handle_starttag(self, tag, attrs):
-        if str(tag).lower() in self.SKIP:
-            self.skipping = True
+        name = str(tag).lower()
+        if name in self.SKIP:
+            self.skip_stack.append(name)
 
     def handle_endtag(self, tag):
-        if str(tag).lower() in self.SKIP:
-            self.skipping = False
+        name = str(tag).lower()
+        if name in self.skip_stack:
+            if self.skip_stack[-1] == name:
+                self.skip_stack.pop()
 
     def handle_data(self, data):
-        if not self.skipping:
+        if not self.skip_stack:
             self.parts.append(data)
 
 
 def text_of(html: str) -> str:
     """Visible text of a fragment, whitespace collapsed."""
     raw = str(html or "")
+    if len(raw) > MAX_HTML_CHARS:
+        return ""
     parser = _Text()
     try:
         parser.feed(raw)
         parser.close()
-        text = " ".join(parser.parts)
     except Exception:  # malformed markup is data, not a crash
-        text = ""
-    if not text.strip():
-        # A fragment that begins inside a <script> never leaves it. Fall back to
-        # a blunt strip rather than returning nothing.
-        text = _TAG.sub(" ", raw)
+        return ""
+    text = " ".join(parser.parts)
     return _WS.sub(" ", text).strip()
 
 
@@ -120,27 +121,121 @@ def _YEN_PREFIXED(match: re.Match[str]) -> str:
     return f"{match.group(1)}{match.group(2)}"
 
 
+class _TableRows:
+    def __init__(self) -> None:
+        self.rows: list[list[str]] = []
+        self.row: Optional[list[str]] = None
+        self.cell: Optional[list[str]] = None
+
+
+class _Rows(HTMLParser):
+    SKIP = _Text.SKIP
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        # Keep each table's row and cell state separate. The root state also
+        # accepts bare <tr> fragments used by saved vendor excerpts.
+        self.tables = [_TableRows()]
+        self.table_stack = [self.tables[0]]
+        self.skip_stack: list[str] = []
+
+    def _finish_cell(self) -> None:
+        table = self.table_stack[-1]
+        if table.row is not None and table.cell is not None:
+            table.row.append(_WS.sub(" ", " ".join(table.cell)).strip())
+            table.cell = None
+
+    def _discard_row(self) -> None:
+        table = self.table_stack[-1]
+        table.row = None
+        table.cell = None
+
+    def _finish_row(self) -> None:
+        table = self.table_stack[-1]
+        self._finish_cell()
+        if table.row:
+            table.rows.append(table.row)
+        self._discard_row()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        name = str(tag).lower()
+        if self.skip_stack:
+            if name in self.SKIP:
+                self.skip_stack.append(name)
+            return
+        if name in self.SKIP:
+            self.skip_stack.append(name)
+            return
+        if name == "table":
+            table = _TableRows()
+            self.tables.append(table)
+            self.table_stack.append(table)
+            return
+        table = self.table_stack[-1]
+        if name == "tr":
+            # HTML permits a row to end when the next row starts.
+            self._finish_row()
+            table.row = []
+        elif name in ("td", "th"):
+            if table.row is not None:
+                self._finish_cell()
+                table.cell = []
+
+    def handle_endtag(self, tag: str) -> None:
+        name = str(tag).lower()
+        if self.skip_stack:
+            if name in self.skip_stack and self.skip_stack[-1] == name:
+                self.skip_stack.pop()
+            return
+        if name == "table":
+            if len(self.table_stack) > 1:
+                # A table end is a truncation boundary: do not certify a row
+                # whose cells or row were cut off by malformed markup.
+                self._discard_row()
+                self.table_stack.pop()
+            else:
+                self._discard_row()
+            return
+        table = self.table_stack[-1]
+        if table.row is None:
+            return
+        if name in ("td", "th"):
+            self._finish_cell()
+        elif name == "tr":
+            self._finish_row()
+
+    def handle_data(self, data: str) -> None:
+        table = self.table_stack[-1]
+        if table.row is not None and table.cell is not None and not self.skip_stack:
+            table.cell.append(data)
+
+
+def html_tables(html: str) -> list[list[list[str]]]:
+    """Rows grouped by HTML table, so nested and unrelated cells stay separate."""
+    raw = str(html or "")
+    if len(raw) > MAX_HTML_CHARS:
+        return []
+    parser = _Rows()
+    try:
+        parser.feed(raw)
+        parser.close()
+    except Exception:
+        return []
+    return [table.rows for table in parser.tables if table.rows]
+
+
 def html_rows(html: str) -> list[list[str]]:
-    """Cell text of every ``<tr>`` in the fragment."""
-    rows: list[list[str]] = []
-    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", str(html or ""), re.S | re.I):
-        cells = [text_of(c) for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S | re.I)]
-        if cells:
-            rows.append(cells)
-    return rows
+    """Cell text of every ``<tr>`` in the fragment, grouped by table order."""
+    return [row for table in html_tables(html) for row in table]
 
 
 def table_by_headers(html: str, headers: list[str]) -> list[list[str]]:
     """Rows of the first table whose header cell set contains every header."""
-    for row in html_rows(html):
-        joined = " ".join(c.lower() for c in row)
-        if all(h.lower() in joined for h in headers):
-            rows = [row]
-            # Collect the rows that follow this header until the table ends.
-            start = str(html or "").find("<tr")
-            all_rows = html_rows(html)
-            index = all_rows.index(row)
-            return all_rows[index:]
+    for rows in html_tables(html):
+        for index, row in enumerate(rows):
+            joined = " ".join(c.lower() for c in row)
+            if all(h.lower() in joined for h in headers):
+                return rows[index:]
     return []
 
 

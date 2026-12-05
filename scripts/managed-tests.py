@@ -44,6 +44,7 @@ async def run(args, directory):
             import fastapi  # noqa: F401
             import httpx  # noqa: F401
             import jsonschema  # noqa: F401
+            import cmarkgfm  # noqa: F401
         except ImportError as error:
             raise RunFailed(f'missing test dependency {error.name}; install requirements-ci.txt')
 

@@ -13,6 +13,7 @@ here schedules itself.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import re
 import urllib.error
@@ -21,8 +22,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
-from .catalogue_money import (MONEY_TOKEN, amounts_in, html_rows, money, slug, table_by_headers,
+from .catalogue_money import (MONEY_TOKEN, amounts_in, html_tables, money, slug, table_by_headers,
                               text_of)
+from .pinned_http import open_pinned, read_limited
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES_PATH = ROOT / "catalogue" / "sources.json"
@@ -91,15 +93,13 @@ def fetch(source: Mapping[str, Any], *, offline_dir: Optional[Path | str] = None
                 "status": "not_fetched", "sha256": None, "body": ""}
     request = urllib.request.Request(str(source.get("url")), headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT) as response:
-            raw = response.read(SOURCE_MAX_BYTES + 1)
-            if len(raw) > SOURCE_MAX_BYTES:
-                raise ValueError("source response exceeds the size cap")
+        with open_pinned(request, timeout=FETCH_TIMEOUT) as response:
+            raw = read_limited(response, SOURCE_MAX_BYTES)
             body = raw.decode("utf-8", errors="replace")
             return {"source_id": sid, "url": source.get("url"), "retrieved_at": now,
                     "http_status": getattr(response, "status", 200), "status": "fetched",
                     "sha256": _sha(body), "body": body}
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         return {"source_id": sid, "url": source.get("url"), "retrieved_at": now, "http_status": None,
                 "status": "error", "sha256": None, "body": "", "error": f"{type(exc).__name__}: {exc}"}
 
@@ -112,8 +112,8 @@ def _sha(text: str) -> str:
 # Parsers
 # ---------------------------------------------------------------------------
 
-def _table_rows(body: str) -> list[list[str]]:
-    """Cells of every table row, Markdown pipes or HTML ``<tr>``.
+def _table_tables(body: str) -> list[list[list[str]]]:
+    """Rows grouped by pipe or HTML table, preserving table boundaries.
 
     Vendor pages come in both shapes: the docs sites serve HTML tables, while a
     text extraction of the same page is a pipe table. One parser reads both, so
@@ -129,8 +129,13 @@ def _table_rows(body: str) -> list[list[str]]:
             continue
         rows.append(cells)
     if rows:
-        return rows
-    return html_rows(body)
+        return [rows]
+    return html_tables(body)
+
+
+def _table_rows(body: str) -> list[list[str]]:
+    """Cells of every table row, flattened for callers that need all rows."""
+    return [row for table in _table_tables(body) for row in table]
 
 
 def _money(text: str) -> Optional[float]:
@@ -190,18 +195,18 @@ def _plan_table_rows(body: str) -> list[list[str]]:
     A pricing page carries several tables (model rates, credit limits). Only the
     plan table describes plans, so parsing stops at the next header row.
     """
-    rows = _table_rows(body)
     out: list[list[str]] = []
-    in_plan_table = False
-    for row in rows:
-        header = bool(row) and row[0].strip().lower() in ("plan", "plans")
-        if header:
-            # A page can carry several plan tables (individual, team). Every one
-            # of them describes plans, so all are read; a header row is not.
-            in_plan_table = True
-            continue
-        if in_plan_table:
-            out.append(row)
+    for rows in _table_tables(body):
+        in_plan_table = False
+        for row in rows:
+            header = bool(row) and row[0].strip().lower() in ("plan", "plans")
+            if header:
+                # A page can carry several plan tables (individual, team). Every one
+                # of them describes plans, so all are read; a header row is not.
+                in_plan_table = True
+                continue
+            if in_plan_table:
+                out.append(row)
     return out
 
 
@@ -237,24 +242,24 @@ _COMMANDCODE_FAQ_WINDOWS = re.compile(
 
 def _commandcode_limits(body: str) -> dict[str, tuple[str, str]]:
     """Plan name (lower-cased) to (5-hour cell, weekly cell), from the page."""
-    rows = _table_rows(body)
-    for index, row in enumerate(rows):
-        cells = [str(cell).lower() for cell in row]
-        five = next((i for i, cell in enumerate(cells)
-                     if "5-hour" in cell or "5 hour" in cell), None)
-        weekly = next((i for i, cell in enumerate(cells)
-                       if "weekly" in cell or "7-day" in cell or "7 day" in cell),
-                      None)
-        if five is None or weekly is None:
-            continue
-        found: dict[str, tuple[str, str]] = {}
-        for rest in rows[index + 1:]:
-            if len(rest) <= max(five, weekly) or not str(rest[0]).strip():
-                break
-            found[str(rest[0]).strip().lower()] = (str(rest[five]).strip(),
-                                                  str(rest[weekly]).strip())
-        if found:
-            return found
+    for rows in _table_tables(body):
+        for index, row in enumerate(rows):
+            cells = [str(cell).lower() for cell in row]
+            five = next((i for i, cell in enumerate(cells)
+                         if "5-hour" in cell or "5 hour" in cell), None)
+            weekly = next((i for i, cell in enumerate(cells)
+                           if "weekly" in cell or "7-day" in cell or "7 day" in cell),
+                          None)
+            if five is None or weekly is None:
+                continue
+            found: dict[str, tuple[str, str]] = {}
+            for rest in rows[index + 1:]:
+                if len(rest) <= max(five, weekly) or not str(rest[0]).strip():
+                    break
+                found[str(rest[0]).strip().lower()] = (str(rest[five]).strip(),
+                                                      str(rest[weekly]).strip())
+            if found:
+                return found
     return {}
 
 

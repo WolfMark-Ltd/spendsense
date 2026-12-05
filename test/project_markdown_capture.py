@@ -27,6 +27,15 @@ HTML = '<img src="https:evil.example">'
 MIXED = "a\\!*_[x]`~|line\r\n<b>"
 # Provider ids are not filenames, so a normal https URL fits in the 80-character column.
 PROVIDER = "![track](https://evil.example/a.png)"
+AUTOLINK_SAMPLES = [
+    "https://model.example/phish",
+    "www.model.example",
+    "owner@model.example",
+    "/home/victim/notes/owner@workspace.example",
+    "![x](https://attacker.example/view.png)",
+    "http\u017f://model.example/phish",
+    "owner/model-v2",
+]
 
 
 def project_name(row: dict) -> str:
@@ -111,6 +120,8 @@ def main() -> None:
         "model": IMAGE,
         "provider": PROVIDER,
         "escaped_project_cells": [_escape(name) for name in names],
+        "autolink_samples": AUTOLINK_SAMPLES,
+        "escaped_autolink_samples": [_escape(value) for value in AUTOLINK_SAMPLES],
         "raw_active": [IMAGE, LINK, HTML, PROVIDER, MIXED],
     }))
 
