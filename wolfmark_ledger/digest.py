@@ -377,7 +377,7 @@ def _signed_money(amount: Any, currency: str | None = "USD") -> Optional[str]:
 
 _LITERAL_MARKDOWN = re.compile(
     r"(?P<mail>@(?=[A-Za-z0-9._-]*\.[A-Za-z0-9]))"
-    r"|(?P<scheme>(?i:https?)):(?=//)"
+    r"|(?P<scheme>(?ai:https?)):(?=//)"
     r"|[\\|<>*_`\[\]!~]|(?<=[Ww][Ww][Ww])\.")
 
 
@@ -404,7 +404,7 @@ def _escape(cell: Any) -> str:
     for match in _LITERAL_MARKDOWN.finditer(text):
         parts.append(_escape_markdown_delimiters(text[start:match.start()]))
         if match.group("mail"):
-            parts.append("<!-- -->@")
+            parts.append("@<!-- -->")
         elif match.group("scheme"):
             parts.append(match.group("scheme") + "\\:")
         else:

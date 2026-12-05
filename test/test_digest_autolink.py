@@ -21,9 +21,11 @@ import tempfile
 import unittest
 from contextlib import closing
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
 
+from cmarkgfm import github_flavored_markdown_to_html
 from wolfmark_ledger import collector, discovery, membership as mem
 from wolfmark_ledger import digest as D
 from wolfmark_ledger import membership_store as mstore
@@ -55,6 +57,19 @@ PLAN = {
 
 def _visible(markdown: str) -> str:
     return markdown.replace("\\", "").replace("<!-- -->", "")
+
+
+class _RenderedHtml(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tags: list[str] = []
+        self.text: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append(tag)
+
+    def handle_data(self, data):
+        self.text.append(data)
 
 
 class DigestAutolinkTests(unittest.TestCase):
@@ -109,19 +124,19 @@ class DigestAutolinkTests(unittest.TestCase):
                 store.record(row, path=self.events, state_db_path=self.state)
         return parent
 
-    def _store_usage_title(self):
+    def _store_usage_title(self, title=ACCOUNT_URL):
         """Same label assignment discovery uses for a Hermes usage reading."""
         snapshot = discovery._parse_reading(json.dumps({
             "provider": "test",
-            "title": ACCOUNT_URL,
+            "title": title,
             "source": "usage_api",
             "windows": [],
         }))
         self.assertIsNotNone(snapshot)
-        self.assertEqual(snapshot["title"], ACCOUNT_URL)
+        self.assertEqual(snapshot["title"], title)
         found = mem.member_from_native(
             snapshot, label=snapshot.get("title") or "test", route_slugs=["test"])
-        self.assertEqual(found["label"], ACCOUNT_URL)
+        self.assertEqual(found["label"], title)
         # The owner can confirm a plan later. Discovery already stored the
         # provider title, and confirming a plan does not replace that label.
         found["plan_id"] = "test.plus"
@@ -145,7 +160,7 @@ class DigestAutolinkTests(unittest.TestCase):
         self.assertNotRegex(markdown, r"https?://")
         self.assertNotRegex(markdown, r"(?<!\\)www\.")
         if "@" in address:
-            self.assertIn("<!-- -->@", markdown)
+            self.assertIn("@<!-- -->", markdown)
         self.assertIn(address, _visible(markdown),
                       f"{place} dropped {address} instead of keeping it as text")
 
@@ -208,3 +223,38 @@ class DigestAutolinkTests(unittest.TestCase):
         self.assert_literal_address(zh, PROVIDER_URL, "chinese provider table")
         self.assert_literal_address(zh, WORKSPACE_WWW, "chinese workspace path")
         self.assert_literal_address(zh, WORKSPACE_EMAIL, "chinese workspace path")
+
+    def test_chinese_fee_note_starting_with_at_survives_gfm_block_rendering(self):
+        self._sessions()
+        self._record(
+            session_id="s-www", model=MODEL_URL, provider=PROVIDER_URL,
+            request_id="www",
+            advisors=[{
+                "model": MODEL_WWW,
+                "provider": PROVIDER_URL,
+                "usage": {"input_tokens": 50, "output_tokens": 5},
+            }])
+        self._record(
+            session_id="s-mail", model=MODEL_EMAIL, provider=PROVIDER_URL,
+            request_id="mail")
+        label = "@a.b <img src=//example.test/pixel>"
+        self._store_usage_title(title=label)
+
+        markdown = self._digest(lang="zh")["markdown"]
+        self.assertIn("> @<!-- -->a.b", markdown)
+        rendered = _RenderedHtml()
+        rendered.feed(github_flavored_markdown_to_html(markdown))
+
+        self.assertIn(label, "".join(rendered.text))
+        self.assertNotIn("img", rendered.tags)
+        self.assertNotIn("a", rendered.tags)
+
+    def test_unicode_scheme_lookalikes_match_ascii_javascript_rules(self):
+        value = "http\u017f://model.example/phish"
+        markdown = D._escape(value)
+        self.assertEqual(markdown, value)
+
+        rendered = _RenderedHtml()
+        rendered.feed(github_flavored_markdown_to_html(markdown))
+        self.assertIn(value, "".join(rendered.text))
+        self.assertNotIn("a", rendered.tags)

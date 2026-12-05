@@ -405,7 +405,7 @@ test('a failed Projects refresh keeps the retained export with the error visible
 function literalMarkdown(value) {
   const text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
   return text.replace(/(@(?=[A-Za-z0-9._-]*\.[A-Za-z0-9]))|(https?):(?=\/\/)|[\\|<>*_`\[\]!~]|(?<=[Ww][Ww][Ww])\./gi,
-    (char, mail, scheme) => mail ? '<!-- -->@' : scheme ? `${scheme}\\:` : `\\${char}`)
+    (char, mail, scheme) => mail ? '@<!-- -->' : scheme ? `${scheme}\\:` : `\\${char}`)
 }
 
 function capturedProjectReport() {
@@ -438,6 +438,23 @@ function capturedProjectReport() {
 }
 
 const captured = capturedProjectReport()
+
+function renderGfm(markdown) {
+  const python = process.env.SPENDSENSE_TEST_PYTHON || process.env.SPENDSENSE_PYTHON || 'python3'
+  const env = {
+    PATH: process.env.PATH || '', PYTHONPATH: ROOT, PYTHONNOUSERSITE: '1',
+    ...(process.env.SYSTEMROOT ? { SYSTEMROOT: process.env.SYSTEMROOT } : {}),
+    ...(process.env.WINDIR ? { WINDIR: process.env.WINDIR } : {}),
+    ...(process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
+  }
+  const result = spawnSync(python, ['test/render_gfm.py'], {
+    cwd: ROOT, input: markdown, encoding: 'utf8', env,
+    timeout: 15_000, maxBuffer: 1_048_576, killSignal: 'SIGKILL',
+  })
+  assert.equal(result.error, undefined, result.error?.message || 'GFM renderer failed')
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  return result.stdout
+}
 
 function escapedProjectCells(captured) {
   assert.deepEqual(
@@ -484,6 +501,20 @@ test('project report Markdown escapes workspace, model, and provider markup', as
     previewHost.remove()
   }
   assertEscapedMarkdown(report.markdown, captured)
+})
+
+test('project report stays literal after rendered GFM parsing with Unicode schemes', () => {
+  const unicodeScheme = 'http\u017f://model.example/phish'
+  const row = { ...captured.report.by_model[0], provider: unicodeScheme }
+  const report = T.projectReport(
+    { ...captured.report, by_model: [row] }, 30, translatorFor(T.I18N, 'en'))
+  const html = renderGfm(report.markdown)
+
+  assert.ok(html.includes(unicodeScheme))
+  assert.ok(html.includes('Pay invoice'))
+  assert.ok(html.includes('&lt;img'))
+  assert.doesNotMatch(html, /<a(?:\s|>)/i)
+  assert.doesNotMatch(html, /<img(?:\s|>)/i)
 })
 
 test('project report Markdown breaks bare urls and emails in names', () => {

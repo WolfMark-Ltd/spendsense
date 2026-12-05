@@ -3,3 +3,5 @@
 fastapi==0.162.0
 httpx==0.28.1
 jsonschema==4.26.0
+# Actual GitHub Flavored Markdown rendering for export-safety regressions.
+cmarkgfm==2025.10.22

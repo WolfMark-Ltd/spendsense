@@ -33,6 +33,7 @@ AUTOLINK_SAMPLES = [
     "owner@model.example",
     "/home/victim/notes/owner@workspace.example",
     "![x](https://attacker.example/view.png)",
+    "http\u017f://model.example/phish",
     "owner/model-v2",
 ]
 

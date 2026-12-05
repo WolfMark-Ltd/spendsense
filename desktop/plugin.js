@@ -12727,7 +12727,7 @@ function ProjectsPage() {
 function markdownLiteral(value) {
   const text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
   return text.replace(/(@(?=[A-Za-z0-9._-]*\.[A-Za-z0-9]))|(https?):(?=\/\/)|[\\|<>*_`\[\]!~]|(?<=[Ww][Ww][Ww])\./gi,
-    (char, mail, scheme) => mail ? '<!-- -->@' : scheme ? `${scheme}\\:` : `\\${char}`)
+    (char, mail, scheme) => mail ? '@<!-- -->' : scheme ? `${scheme}\\:` : `\\${char}`)
 }
 function projectReport(data, days, t, allProjects = data.projects || []) {
   const labels = projectLabels([...allProjects, ...(data.projects || [])], t)
