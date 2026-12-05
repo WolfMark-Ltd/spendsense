@@ -13,6 +13,7 @@ here schedules itself.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import re
 import urllib.error
@@ -98,7 +99,7 @@ def fetch(source: Mapping[str, Any], *, offline_dir: Optional[Path | str] = None
             return {"source_id": sid, "url": source.get("url"), "retrieved_at": now,
                     "http_status": getattr(response, "status", 200), "status": "fetched",
                     "sha256": _sha(body), "body": body}
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         return {"source_id": sid, "url": source.get("url"), "retrieved_at": now, "http_status": None,
                 "status": "error", "sha256": None, "body": "", "error": f"{type(exc).__name__}: {exc}"}
 
