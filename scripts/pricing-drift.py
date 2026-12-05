@@ -6,19 +6,59 @@ Exit 1 with --fail-on-change, for CI to open a review.
 """
 from __future__ import annotations
 
-import argparse, json, sys, urllib.request
+import argparse, json, sys, urllib.error, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from wolfmark_ledger.pricing import _parse_catalogue  # noqa: E402
 
-def load(target: Path | None, url: str | None, timeout: float = 20):
+#: Same order of cap as the news and plans feeds (``FEED_MAX_BYTES``).
+CATALOGUE_MAX_BYTES = 256 * 1024
+
+
+class CatalogueError(Exception):
+    pass
+
+
+class _DiscardRedirectBody(urllib.request.HTTPRedirectHandler):
+    # The stock handler reads a redirect's whole entity before following it.
+    def http_error_302(self, req, fp, code, msg, headers):
+        fp.close()
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _decode(body: bytes):
+    try:
+        return json.loads(body.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise CatalogueError(f"catalogue is not usable JSON ({type(exc).__name__})") from None
+
+
+def load(target: Path | None, url: str | None, timeout: float = 20,
+         max_bytes: int = CATALOGUE_MAX_BYTES):
     if target:
-        return json.loads(target.read_text(encoding="utf-8-sig"))
+        return _decode(target.read_bytes())
     req = urllib.request.Request(url, headers={"User-Agent": "spend-sense-drift"})
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+    opener = urllib.request.build_opener(_DiscardRedirectBody)
+    try:
+        with opener.open(req, timeout=timeout) as response:
+            body = response.read(max_bytes + 1)
+    except (urllib.error.URLError, OSError) as exc:
+        raise CatalogueError(f"catalogue download failed ({type(exc).__name__}: {exc})") from None
+    if len(body) > max_bytes:
+        raise CatalogueError(f"catalogue exceeds {max_bytes} bytes; raise --max-bytes "
+                             "if the live catalogue has legitimately grown")
+    return _decode(body)
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be a positive number of bytes")
+    return number
 
 def table(cat):
     if cat is None:
@@ -33,10 +73,16 @@ def main() -> int:
     ap.add_argument("--bundled", type=Path, default=ROOT / "catalogue" / "rates.json")
     ap.add_argument("--out", type=Path, default=ROOT / "pricing-drift.md")
     ap.add_argument("--fail-on-change", action="store_true")
+    ap.add_argument("--max-bytes", type=_positive_int, default=CATALOGUE_MAX_BYTES,
+                    help=f"largest catalogue download accepted (default {CATALOGUE_MAX_BYTES})")
     args = ap.parse_args()
 
-    current = _parse_catalogue(load(args.cache, None if args.cache else args.url),
-                               source="live", confidence="aggregator", as_of="", version="live")
+    try:
+        raw = load(args.cache, None if args.cache else args.url, max_bytes=args.max_bytes)
+    except CatalogueError as exc:
+        print(f"pricing-drift: {exc}; no report written", file=sys.stderr)
+        return 1
+    current = _parse_catalogue(raw, source="live", confidence="aggregator", as_of="", version="live")
     bundled = _parse_catalogue(json.loads(args.bundled.read_text(encoding="utf-8")),
                                source="bundled", confidence="bundled", as_of="", version="bundled")
     if current is None or bundled is None:
