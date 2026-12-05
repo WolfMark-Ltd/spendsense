@@ -230,11 +230,13 @@ Run the Python tests from a virtual environment — never system Python (on macO
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install fastapi httpx
+.venv/bin/python -m pip install -r requirements-ci.txt
 .venv/bin/python scripts/managed-tests.py python
 ```
 
-With [uv](https://docs.astral.sh/uv/) instead: `uv venv .venv && uv pip install --python .venv/bin/python fastapi httpx`, then run the tests as above.
+The pinned test requirements include the API-test dependencies and
+`cmarkgfm`, which the rendered Markdown regressions use. With
+[uv](https://docs.astral.sh/uv/) instead: `uv venv .venv && uv pip install --python .venv/bin/python -r requirements-ci.txt`, then run the tests as above.
 
 The UI test harness requires Node.js 22.22.2 or later on the 22.x line, 24.15.0
 or later on the 24.x line, or 26.0.0 or later. These minimums come from jsdom 31
@@ -242,7 +244,7 @@ and are enforced by npm during `npm ci --prefix test/harness`. Then run the
 browserless JavaScript checks during development:
 
 ```bash
-bash scripts/node-tests.sh browserless
+SPENDSENSE_PYTHON=.venv/bin/python bash scripts/node-tests.sh browserless
 ```
 
 Run Chromium acceptance separately on a test machine with Chrome/Chromium installed, or use the hosted PR checks. Do not run this suite on the production VPS:
