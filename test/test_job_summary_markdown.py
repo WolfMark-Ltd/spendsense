@@ -66,6 +66,7 @@ def render_job_summary(report: dict, directory: Path) -> str:
     summary.write_text("", encoding="utf-8")
     env = os.environ.copy()
     env["GITHUB_STEP_SUMMARY"] = str(summary)
+    env["PYTHONIOENCODING"] = "utf-8"
     completed = subprocess.run(
         [sys.executable, "-c", workflow_summary_source()],
         cwd=run,
@@ -73,6 +74,7 @@ def render_job_summary(report: dict, directory: Path) -> str:
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     with summary.open("a", encoding="utf-8") as handle:
         handle.write(completed.stdout)

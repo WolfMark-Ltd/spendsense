@@ -128,12 +128,13 @@ def main() -> int:
         lines += ["## Rate changes", "| Provider | Model | Bundled in/out/cr/cw | Live |", "|---|---|---|---|"]
         for p, m, before, after in changed[:300]:
             lines.append(f"| `{p}` | `{m}` | {before} | {after} |")
-    args.out.write_text("\n".join(lines) + "\n")
+    args.out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     args.out.with_suffix(".json").write_text(json.dumps(
         {"added_providers": added_p, "removed_providers": removed_p,
          "added_models": added_m[:500], "removed_models": removed_m[:500],
          "rate_changes": [{"provider": p, "model": m, "bundled": b, "live": a} for p, m, b, a in changed[:500]],
-         "counts": {"providers": len(now), "models": sum(len(v) for v in now.values())}}, indent=2) + "\n")
+         "counts": {"providers": len(now), "models": sum(len(v) for v in now.values())}}, indent=2) + "\n",
+        encoding="utf-8")
     print(f"wrote {args.out}: +{len(added_m)} models, -{len(removed_m)}, {len(changed)} rate changes")
     return 1 if args.fail_on_change and (added_p or removed_p or added_m or removed_m or changed) else 0
 
