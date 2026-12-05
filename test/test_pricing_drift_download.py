@@ -45,11 +45,13 @@ def _nested() -> bytes:
 
 
 class _Reply:
-    def __init__(self, status: int, headers: dict[str, str], body: bytes, *, chunked: bool = False):
+    def __init__(self, status: int, headers: dict[str, str], body: bytes, *,
+                 chunked: bool = False, content_length: int | None = None):
         self.status = status
         self.headers = headers
         self.body = body
         self.chunked = chunked
+        self.content_length = content_length
 
 
 class _Server:
@@ -150,9 +152,10 @@ class _Server:
             self._push(conn, head)
             return self._push_chunked(conn, reply.body)
         headers = "".join(f"{name}: {value}\r\n" for name, value in reply.headers.items())
+        content_length = len(reply.body) if reply.content_length is None else reply.content_length
         head = (
             f"HTTP/1.1 {reply.status} X\r\n"
-            f"Content-Length: {len(reply.body)}\r\n"
+            f"Content-Length: {content_length}\r\n"
             f"{headers}Connection: close\r\n\r\n"
         ).encode()
         self._push(conn, head)
@@ -259,13 +262,13 @@ class PricingDriftDownloadTests(unittest.TestCase):
         })
         try:
             outcome = _run(server.url())
-            server.wait_finished("/api.json")
-            server.wait_finished("/final")
+            self.assertTrue(server.wait_finished("/api.json"))
+            self.assertTrue(server.wait_finished("/final"))
         finally:
             server.close()
         self.assertIsNone(server.error)
         self._assert_refused(outcome)
-        self.assertLess(server.payload_sent.get("/final", 0), MAX_DELIVERED)
+        self.assertLess(server.payload_sent["/final"], MAX_DELIVERED)
 
     def test_an_oversize_redirect_entity_is_not_consumed(self) -> None:
         server = _Server({
@@ -276,8 +279,8 @@ class PricingDriftDownloadTests(unittest.TestCase):
         })
         try:
             outcome = _run(server.url())
-            server.wait_finished("/api.json")
-            server.wait_finished("/final")
+            self.assertTrue(server.wait_finished("/api.json"))
+            self.assertTrue(server.wait_finished("/final"))
         finally:
             server.close()
         self.assertIsNone(server.error)
@@ -294,8 +297,8 @@ class PricingDriftDownloadTests(unittest.TestCase):
         })
         try:
             outcome = _run(server.url())
-            server.wait_finished("/api.json")
-            server.wait_finished("/final")
+            self.assertTrue(server.wait_finished("/api.json"))
+            self.assertTrue(server.wait_finished("/final"))
         finally:
             server.close()
         self.assertIsNone(server.error)
@@ -355,6 +358,72 @@ class PricingDriftDownloadTests(unittest.TestCase):
         self._assert_clean_failure(self._exchange(_Reply(
             200, {"Content-Type": "application/json"}, json.dumps(document).encode())))
 
+    def test_non_object_provider_models_do_not_appear_as_removed(self) -> None:
+        cost = {"input": 1, "output": 2}
+        baseline = {"providers": {
+            "bad-provider": {"models": {"old-model": {"cost": cost}}},
+            "kept-provider": {"models": {"kept-model": {"cost": cost}}},
+        }}
+        current = {"providers": {
+            "bad-provider": {"models": 5},
+            "kept-provider": {"models": {"kept-model": {"cost": cost}}},
+        }}
+        with TemporaryDirectory() as directory:
+            bundled = Path(directory) / "bundled.json"
+            bundled.write_text(json.dumps(baseline), encoding="utf-8")
+            outcome = self._exchange(
+                _Reply(200, {"Content-Type": "application/json"}, json.dumps(current).encode()),
+                bundled=bundled)
+        self._assert_clean_failure(outcome)
+
+    def test_non_object_model_entries_do_not_appear_as_removed(self) -> None:
+        cost = {"input": 1, "output": 2}
+        baseline = {"providers": {"provider": {"models": {
+            "removed-model": {"cost": cost},
+            "kept-model": {"cost": cost},
+        }}}}
+        current = {"providers": {"provider": {"models": {
+            "removed-model": 5,
+            "kept-model": {"cost": cost},
+        }}}}
+        with TemporaryDirectory() as directory:
+            bundled = Path(directory) / "bundled.json"
+            bundled.write_text(json.dumps(baseline), encoding="utf-8")
+            outcome = self._exchange(
+                _Reply(200, {"Content-Type": "application/json"}, json.dumps(current).encode()),
+                bundled=bundled)
+        self._assert_clean_failure(outcome)
+
+    def test_object_tiers_do_not_allow_a_misleading_report(self) -> None:
+        document = {"providers": {PROBE: {"models": {"probe-model": {
+            "cost": {"input": 1, "output": 2,
+                     "tiers": {"threshold": 100, "input": 3, "output": 4}},
+        }}}}}
+        self._assert_clean_failure(self._exchange(_Reply(
+            200, {"Content-Type": "application/json"}, json.dumps(document).encode())))
+
+    def test_flat_map_provider_shape_remains_supported(self) -> None:
+        document = {"flat-provider": {
+            "flat-model": {"cost": {"input": 1, "output": 2}},
+        }}
+        with TemporaryDirectory() as directory:
+            bundled = Path(directory) / "bundled.json"
+            bundled.write_text(json.dumps(document), encoding="utf-8")
+            outcome = self._exchange(
+                _Reply(200, {"Content-Type": "application/json"}, json.dumps(document).encode()),
+                bundled=bundled)
+        self.assertEqual(outcome.proc.returncode, 0, outcome.proc.stderr.decode(errors="replace"))
+        self.assertIsNotNone(outcome.report)
+
+    def test_valid_json_shorter_than_content_length_is_rejected(self) -> None:
+        document = {"providers": {PROBE: {"models": {"model": {
+            "cost": {"input": 1, "output": 2},
+        }}}}}
+        body = json.dumps(document).encode()
+        self._assert_clean_failure(self._exchange(_Reply(
+            200, {"Content-Type": "application/json"}, body,
+            content_length=len(body) + 7)))
+
     def test_valid_json_without_priced_providers_does_not_write_a_report(self) -> None:
         self._assert_clean_failure(self._exchange(_Reply(
             200, {"Content-Type": "application/json"}, b'{"providers":{}}')))
@@ -374,16 +443,32 @@ class PricingDriftDownloadTests(unittest.TestCase):
     def test_hostile_identifiers_render_literally_and_remain_raw_in_json(self) -> None:
         provider = 'vendor`|[click](https://evil.example)'
         model = 'model``|![pixel](https://evil.example/pixel)'
+        boundary_provider = "provider`"
+        boundary_model = "`model"
+        spaced_provider = " provider "
+        spaced_model = " model "
         added_provider = 'new`|[visit](https://evil.example)'
         added_model = 'new``<img src=//evil.example/pixel>'
-        baseline = {"providers": {provider: {"models": {model: {
-            "cost": {"input": 1, "output": 2},
-        }}}}}
+        baseline = {"providers": {
+            provider: {"models": {model: {"cost": {"input": 1, "output": 2}}}},
+            boundary_provider: {"models": {boundary_model: {
+                "cost": {"input": 1, "output": 2},
+            }}},
+            spaced_provider: {"models": {spaced_model: {
+                "cost": {"input": 1, "output": 2},
+            }}},
+        }}
         current = {"providers": {
             provider: {"models": {
                 model: {"cost": {"input": 2, "output": 3}},
                 added_model: {"cost": {"input": 4, "output": 5}},
             }},
+            boundary_provider: {"models": {boundary_model: {
+                "cost": {"input": 2, "output": 3},
+            }}},
+            spaced_provider: {"models": {spaced_model: {
+                "cost": {"input": 2, "output": 3},
+            }}},
             added_provider: {"models": {added_model: {"cost": {"input": 4, "output": 5}}}},
         }}
 
@@ -404,26 +489,44 @@ class PricingDriftDownloadTests(unittest.TestCase):
                 super().__init__(convert_charrefs=True)
                 self.tags = []
                 self.text = []
+                self.code_contents = []
+                self.current_code = None
 
             def handle_starttag(self, tag, attrs):
                 self.tags.append(tag)
+                if tag == "code":
+                    self.current_code = []
+
+            def handle_endtag(self, tag):
+                if tag == "code" and self.current_code is not None:
+                    self.code_contents.append("".join(self.current_code))
+                    self.current_code = None
 
             def handle_data(self, data):
                 self.text.append(data)
+                if self.current_code is not None:
+                    self.current_code.append(data)
 
         rendered = _RenderedHtml()
         rendered.feed(github_flavored_markdown_to_html(outcome.report))
         visible = "".join(rendered.text)
         for identifier in (provider, model, added_provider, added_model):
             self.assertIn(identifier, visible)
+        self.assertIn(boundary_provider, rendered.code_contents)
+        self.assertIn(boundary_model, rendered.code_contents)
+        self.assertIn(spaced_provider, rendered.code_contents)
+        self.assertIn(spaced_model, rendered.code_contents)
         self.assertNotIn("a", rendered.tags)
         self.assertNotIn("img", rendered.tags)
 
         sidecar = json.loads(outcome.sidecar)
         self.assertEqual(sidecar["added_providers"], [added_provider])
         self.assertEqual(sidecar["added_models"], [[provider, added_model]])
-        self.assertEqual(sidecar["rate_changes"][0]["provider"], provider)
-        self.assertEqual(sidecar["rate_changes"][0]["model"], model)
+        changes = {(row["provider"], row["model"]): row for row in sidecar["rate_changes"]}
+        self.assertEqual(changes[(provider, model)]["provider"], provider)
+        self.assertEqual(changes[(provider, model)]["model"], model)
+        self.assertEqual(changes[(boundary_provider, boundary_model)]["provider"], boundary_provider)
+        self.assertEqual(changes[(spaced_provider, spaced_model)]["model"], spaced_model)
 
     def _assert_compared(self, body: bytes) -> None:
         outcome = self._exchange(_Reply(200, {"Content-Type": "application/json"}, body))

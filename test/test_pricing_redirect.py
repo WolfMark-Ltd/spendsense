@@ -21,18 +21,21 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 import socket
 import tempfile
 import threading
 import unittest
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.request import Request
 from unittest import mock
 
 from wolfmark_ledger import catalogue_sources as S
-from wolfmark_ledger.pinned_http import open_pinned
+from wolfmark_ledger.pinned_http import _OriginBoundRedirectHandler, _origin, open_pinned
 from wolfmark_ledger import source_check as C
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -196,6 +199,14 @@ def _page(body, content_type):
 class PricingRedirectTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.proxy_environment = mock.patch.dict(os.environ, {
+            "http_proxy": "", "https_proxy": "", "all_proxy": "", "ftp_proxy": "",
+            "HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "", "FTP_PROXY": "",
+            "no_proxy": "127.0.0.1,localhost,::1",
+            "NO_PROXY": "127.0.0.1,localhost,::1",
+        })
+        cls.proxy_environment.start()
+        cls.addClassCleanup(cls.proxy_environment.stop)
         cls.reg_app = _App()
         cls.foreign_app = _App()
         cls.reg = _Server(("127.0.0.1", 0), _Handler)
@@ -289,7 +300,7 @@ class PricingRedirectTests(unittest.TestCase):
         report, out, stdout = self._run_check(
             "kilocode-pricing", self.reg_root + "/pricing")
         with self.reg_app.lock:
-            self.assertIn("/pricing", self.reg_app.requests)
+            self.assertEqual(self.reg_app.requests, ["/pricing", "/mid"])
         self._assert_foreign_untouched(_published(report, out, stdout))
 
     def test_direct_cross_host_redirect_is_not_fetched(self):
@@ -311,14 +322,36 @@ class PricingRedirectTests(unittest.TestCase):
 
     def test_rejected_redirect_error_is_closed_without_following_the_target(self):
         self.reg_app.routes["/pricing"] = _redirect(self.foreign_root + "/stolen")
-        with self.assertRaises(HTTPError) as caught:
+        with self.assertRaises(HTTPError):
             open_pinned(self.reg_root + "/pricing", timeout=2)
 
-        self.assertTrue(caught.exception.fp.closed)
         with self.reg_app.lock:
             self.assertEqual(self.reg_app.requests, ["/pricing"])
         with self.foreign_app.lock:
             self.assertEqual(self.foreign_app.requests, [])
+
+    def test_redirect_response_is_closed_without_reading_its_body(self):
+        class _Response:
+            def __init__(self):
+                self.read_calls = 0
+                self.close_calls = 0
+
+            def read(self, *args, **kwargs):
+                self.read_calls += 1
+                return b"redirect body"
+
+            def close(self):
+                self.close_calls += 1
+
+        response = _Response()
+        request = Request(self.reg_root + "/pricing")
+        headers = Message()
+        headers["Location"] = self.foreign_root + "/stolen"
+        handler = _OriginBoundRedirectHandler(_origin(self.reg_root))
+        with self.assertRaises(HTTPError):
+            handler.http_error_302(request, response, 302, "Found", headers)
+        self.assertEqual(response.read_calls, 0)
+        self.assertEqual(response.close_calls, 1)
 
     def test_same_host_different_port_redirect_is_not_fetched(self):
         self.reg_app.routes["/pricing"] = _redirect(self.foreign_root + "/stolen")

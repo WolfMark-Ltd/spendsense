@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from http.client import IncompleteRead
+from io import BytesIO
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -47,7 +49,8 @@ class _OriginBoundRedirectHandler(HTTPRedirectHandler):
             target_origin = None
         if target_origin != self.registered_origin:
             error = HTTPError(
-                req.full_url, code, "pricing redirect left the registered origin", headers, None)
+                req.full_url, code, "pricing redirect left the registered origin", headers,
+                BytesIO())
             error.close()
             raise error
         return super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -79,6 +82,17 @@ def read_limited(response, max_bytes: int) -> bytes:
         remaining = max_bytes + 1 - len(data)
         chunk = response.read(min(64 * 1024, remaining))
         if not chunk:
+            headers = getattr(response, "headers", None)
+            content_length = headers.get("Content-Length") if headers is not None else None
+            if content_length is not None:
+                try:
+                    declared = int(content_length)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("response has an invalid Content-Length") from exc
+                if declared < 0:
+                    raise ValueError("response has an invalid Content-Length")
+                if len(data) < declared:
+                    raise IncompleteRead(bytes(data), declared - len(data))
             return bytes(data)
         data.extend(chunk)
     raise ValueError(f"response exceeds the size cap ({max_bytes} bytes)")

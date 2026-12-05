@@ -30,7 +30,10 @@ def _code_span(value: str, *, table_cell: bool = False) -> str:
         text = text.replace("|", "\\|")
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
     fence = "`" * (longest + 1)
-    if text and not text.isspace() and (text.startswith(" ") or text.endswith(" ")):
+    if text and not text.isspace() and (
+        text.startswith(" ") or text.endswith(" ")
+        or text.startswith("`") or text.endswith("`")
+    ):
         text = f" {text} "
     return f"{fence}{text}{fence}"
 
@@ -67,6 +70,51 @@ def _decode_json(raw: bytes):
         return json.loads(text)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError("catalogue JSON is invalid or too deeply nested") from exc
+
+
+def _validate_catalogue_shape(raw: object) -> None:
+    """Reject malformed provider/model/tier containers before diffing prices.
+
+    ``providers`` entries may use the models.dev ``{"models": {...}}``
+    shape or the legacy flat provider-to-model map accepted by the shared
+    parser. A models.dev ``data`` envelope always requires its ``models`` map.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("catalogue must be an object")
+    models_dev_envelope = "data" in raw and "providers" not in raw
+    if "providers" in raw:
+        providers = raw["providers"]
+        if not isinstance(providers, dict):
+            raise ValueError("catalogue providers must be an object")
+    else:
+        providers = raw.get("data", raw)
+        if not isinstance(providers, dict):
+            raise ValueError("catalogue data must be an object")
+
+    for provider, entry in providers.items():
+        if not isinstance(provider, str) or not isinstance(entry, dict):
+            raise ValueError("catalogue provider entries must be objects")
+        if "models" in entry:
+            models = entry["models"]
+            if not isinstance(models, dict):
+                raise ValueError("catalogue provider models must be an object")
+        elif models_dev_envelope:
+            raise ValueError("models.dev provider is missing its models object")
+        else:
+            models = entry
+
+        for model, record in models.items():
+            if not isinstance(model, str) or not isinstance(record, dict):
+                raise ValueError("catalogue model entries must be objects")
+            cost = record.get("cost")
+            if cost is not None and not isinstance(cost, dict):
+                raise ValueError("catalogue model cost must be an object")
+            if cost is None and any(key in record for key in ("input", "output")):
+                cost = record
+            if isinstance(cost, dict) and "tiers" in cost:
+                tiers = cost["tiers"]
+                if not isinstance(tiers, list) or any(not isinstance(tier, dict) for tier in tiers):
+                    raise ValueError("catalogue model tiers must be an array of objects")
 
 
 def _load_file(target: Path):
@@ -107,6 +155,8 @@ def main() -> int:
         print(f"pricing-drift: {type(exc).__name__}; no report written", file=sys.stderr)
         return 1
     try:
+        _validate_catalogue_shape(current_raw)
+        _validate_catalogue_shape(bundled_raw)
         current = _parse_catalogue(current_raw, source="live", confidence="aggregator", as_of="", version="live")
         bundled = _parse_catalogue(bundled_raw, source="bundled", confidence="bundled", as_of="", version="bundled")
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
