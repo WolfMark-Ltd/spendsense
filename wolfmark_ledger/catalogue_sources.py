@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
+from . import pinned_http
 from .catalogue_money import (MONEY_TOKEN, amounts_in, html_rows, money, slug, table_by_headers,
                               text_of)
 
@@ -91,7 +92,7 @@ def fetch(source: Mapping[str, Any], *, offline_dir: Optional[Path | str] = None
                 "status": "not_fetched", "sha256": None, "body": ""}
     request = urllib.request.Request(str(source.get("url")), headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT) as response:
+        with pinned_http.urlopen(request, timeout=FETCH_TIMEOUT) as response:
             raw = response.read(SOURCE_MAX_BYTES + 1)
             if len(raw) > SOURCE_MAX_BYTES:
                 raise ValueError("source response exceeds the size cap")

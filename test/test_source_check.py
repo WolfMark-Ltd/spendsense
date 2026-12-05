@@ -150,7 +150,9 @@ class SourceCheckTests(unittest.TestCase):
 
     def test_no_network_access_is_used_with_fixtures(self):
         with mock.patch("urllib.request.urlopen",
-                        side_effect=AssertionError("network used")):
+                        side_effect=AssertionError("network used")), \
+                mock.patch("wolfmark_ledger.pinned_http.urlopen",
+                           side_effect=AssertionError("network used")):
             report = C.check(self.dir, offline_dir=self.offline)
         self.assertTrue(report["sources"])
         self.assertTrue(report["offline"])
