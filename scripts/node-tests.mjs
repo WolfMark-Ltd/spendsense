@@ -15,7 +15,7 @@ const suites = {
     ['news-editorial', 51], ['news-groups', 52], ['news-layout.chromium', 16],
     ['news-layout.harness', 4],
     ['news-render', 61, true], ['node-runner', 5], ['plugin', 71], ['query-retention', 21, true], ['recount', 16],
-    ['overview-render', 11, true], ['projects-render', 26, true],
+    ['overview-render', 11, true], ['projects-render', 27, true],
     ['overview-scheduling', 6, true],
     ['reports-layout.chromium', { posix: 19, win32: 17 }], ['reports-layout.devtools', 11],
     ['sidebar', 62, true], ['ui-labels', 58], ['connection-status', 9, true],

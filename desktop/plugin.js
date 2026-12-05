@@ -12725,9 +12725,9 @@ function ProjectsPage() {
   ].filter(Boolean) }) })
 }
 function markdownLiteral(value) {
-  let text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
-  for (const char of ['\\', '|', '<', '>', '*', '_', '`', '[', ']', '!', '~']) text = text.replaceAll(char, `\\${char}`)
-  return text
+  const text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
+  return text.replace(/(@(?=[A-Za-z0-9._-]*\.[A-Za-z0-9]))|(https?):(?=\/\/)|[\\|<>*_`\[\]!~]|(?<=[Ww][Ww][Ww])\./gi,
+    (char, mail, scheme) => mail ? '<!-- -->@' : scheme ? `${scheme}\\:` : `\\${char}`)
 }
 function projectReport(data, days, t, allProjects = data.projects || []) {
   const labels = projectLabels([...allProjects, ...(data.projects || [])], t)
@@ -20537,6 +20537,7 @@ export default {
 /** Pure internals, exported for the node test-suite (the host only reads `default`). */
 export const __test = {
   reconciliationText,
+  markdownLiteral,
   Chip, BudgetPanel, BudgetStatusIndicator, budgetLevel, budgetColour, sessionBudgetStatus, usageValueDelta, budgetQuery, budgetWrite, budgetError, budgetPayload, newBudgetDraft, budgetTooltip, $budgetDraft, $budgetBusy, $budgetNotice, BUDGET_CSS,
   connectionStatusOf, $connectionBusyBy, $connectionLastSuccessBy, $connectionFailuresBy, ConnectionStatus, ConnectionStatusIcon, CONNECTION_STATUS_CSS, LedgerTabs, ProductShell,
   analyticsDistribution, analyticsTrend, analyticsComposition, analyticsSort, analyticsPricing, analyticsInsights, analyticsExplorerCsv, explorerUnitCosts, deltaText, TOKEN_STREAMS, CHART_COLORS, sharePercent, analyticsListPartial,

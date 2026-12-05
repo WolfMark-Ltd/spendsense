@@ -35,6 +35,7 @@ Model rules (each has a regression test):
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
@@ -374,19 +375,43 @@ def _signed_money(amount: Any, currency: str | None = "USD") -> Optional[str]:
     return f"+{text}" if float(amount or 0) > 0 else text
 
 
+_LITERAL_MARKDOWN = re.compile(
+    r"(?P<mail>@(?=[A-Za-z0-9._-]*\.[A-Za-z0-9]))"
+    r"|(?P<scheme>(?i:https?)):(?=//)"
+    r"|[\\|<>*_`\[\]!~]|(?<=[Ww][Ww][Ww])\.")
+
+
+def _escape_markdown_delimiters(text: str) -> str:
+    for char in ("\\", "|", "<", ">", "*", "_", "`", "[", "]", "!", "~"):
+        text = text.replace(char, "\\" + char)
+    return text
+
+
 def _escape(cell: Any) -> str:
     """Render data as literal Markdown text.
 
     Escapes structure characters (pipes, newlines), HTML delimiters and the
     inline-formatting characters that would otherwise change how a stored
-    name looks once rendered, so exports read exactly like the preview.
+    name looks once rendered, and breaks GFM autolinks while keeping their
+    visible text unchanged.
     Characters that are harmless mid-line in table cells and list values
-    (dashes, dots, hashes) are left alone to keep the raw file readable.
+    (dashes, dots, hashes) are left alone to keep the raw file readable,
+    except the dot after ``www`` and address delimiters that GFM autolinks.
     """
     text = str(cell).replace("\r", "").replace("\n", " ")
-    for char in ("\\", "|", "<", ">", "*", "_", "`", "[", "]", "!", "~"):
-        text = text.replace(char, "\\" + char)
-    return text
+    parts: list[str] = []
+    start = 0
+    for match in _LITERAL_MARKDOWN.finditer(text):
+        parts.append(_escape_markdown_delimiters(text[start:match.start()]))
+        if match.group("mail"):
+            parts.append("<!-- -->@")
+        elif match.group("scheme"):
+            parts.append(match.group("scheme") + "\\:")
+        else:
+            parts.append("\\" + match.group())
+        start = match.end()
+    parts.append(_escape_markdown_delimiters(text[start:]))
+    return "".join(parts)
 
 
 def _utc_date(value: Any) -> str:

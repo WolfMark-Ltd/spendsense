@@ -36,9 +36,9 @@ def body(path: Path) -> str:
 class FetchTests(unittest.TestCase):
     def test_source_read_is_bounded_and_oversize_is_unreadable(self):
         with patch.object(S, "SOURCE_MAX_BYTES", 4), patch.object(
-            S.urllib.request, "urlopen", return_value=io.BytesIO(b"0123456789")
-        ) as urlopen:
-            response = urlopen.return_value
+            S, "open_pinned", return_value=io.BytesIO(b"0123456789")
+        ) as opener:
+            response = opener.return_value
             with patch.object(response, "read", wraps=response.read) as read:
                 result = S.fetch({"id": "test", "url": "https://example.test", "status": "verified"})
             read.assert_called_once_with(5)

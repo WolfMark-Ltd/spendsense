@@ -6,19 +6,72 @@ Exit 1 with --fail-on-change, for CI to open a review.
 """
 from __future__ import annotations
 
-import argparse, json, sys, urllib.request
+import argparse
+import http.client
+import json
+import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from wolfmark_ledger.pricing import _parse_catalogue  # noqa: E402
+from wolfmark_ledger.pinned_http import open_pinned, read_limited  # noqa: E402
+
+CATALOGUE_MAX_BYTES = 16 * 1024 * 1024
+JSON_MAX_DEPTH = 64
+
+
+def _validate_json_depth(text: str) -> None:
+    depth = 0
+    quoted = False
+    escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+            continue
+        if char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > JSON_MAX_DEPTH:
+                raise ValueError("catalogue JSON nesting exceeds the limit")
+        elif char in "]}":
+            depth -= 1
+            if depth < 0:
+                raise ValueError("catalogue JSON is malformed")
+
+
+def _decode_json(raw: bytes):
+    try:
+        text = raw.decode("utf-8-sig")
+        _validate_json_depth(text)
+        return json.loads(text)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError("catalogue JSON is invalid or too deeply nested") from exc
+
+
+def _load_file(target: Path):
+    with target.open("rb") as handle:
+        raw = handle.read(CATALOGUE_MAX_BYTES + 1)
+    if len(raw) > CATALOGUE_MAX_BYTES:
+        raise ValueError("catalogue file exceeds the size limit")
+    return _decode_json(raw)
+
 
 def load(target: Path | None, url: str | None, timeout: float = 20):
     if target:
-        return json.loads(target.read_text(encoding="utf-8-sig"))
+        return _load_file(target)
     req = urllib.request.Request(url, headers={"User-Agent": "spend-sense-drift"})
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+    with open_pinned(req, timeout=timeout) as response:
+        raw = read_limited(response, CATALOGUE_MAX_BYTES)
+    return _decode_json(raw)
 
 def table(cat):
     if cat is None:
@@ -35,10 +88,19 @@ def main() -> int:
     ap.add_argument("--fail-on-change", action="store_true")
     args = ap.parse_args()
 
-    current = _parse_catalogue(load(args.cache, None if args.cache else args.url),
-                               source="live", confidence="aggregator", as_of="", version="live")
-    bundled = _parse_catalogue(json.loads(args.bundled.read_text(encoding="utf-8")),
-                               source="bundled", confidence="bundled", as_of="", version="bundled")
+    try:
+        current_raw = load(args.cache, None if args.cache else args.url)
+        bundled_raw = _load_file(args.bundled)
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
+        print(f"pricing-drift: {type(exc).__name__}; no report written", file=sys.stderr)
+        return 1
+    try:
+        current = _parse_catalogue(current_raw, source="live", confidence="aggregator", as_of="", version="live")
+        bundled = _parse_catalogue(bundled_raw, source="bundled", confidence="bundled", as_of="", version="bundled")
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        print(f"pricing-drift: catalogue shape is invalid ({type(exc).__name__}); no report written",
+              file=sys.stderr)
+        return 1
     if current is None or bundled is None:
         print("pricing-drift: current or bundled catalogue is unusable; no report written",
               file=sys.stderr)
@@ -66,12 +128,13 @@ def main() -> int:
         lines += ["## Rate changes", "| Provider | Model | Bundled in/out/cr/cw | Live |", "|---|---|---|---|"]
         for p, m, before, after in changed[:300]:
             lines.append(f"| `{p}` | `{m}` | {before} | {after} |")
-    args.out.write_text("\n".join(lines) + "\n")
+    args.out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     args.out.with_suffix(".json").write_text(json.dumps(
         {"added_providers": added_p, "removed_providers": removed_p,
          "added_models": added_m[:500], "removed_models": removed_m[:500],
          "rate_changes": [{"provider": p, "model": m, "bundled": b, "live": a} for p, m, b, a in changed[:500]],
-         "counts": {"providers": len(now), "models": sum(len(v) for v in now.values())}}, indent=2) + "\n")
+         "counts": {"providers": len(now), "models": sum(len(v) for v in now.values())}}, indent=2) + "\n",
+        encoding="utf-8")
     print(f"wrote {args.out}: +{len(added_m)} models, -{len(removed_m)}, {len(changed)} rate changes")
     return 1 if args.fail_on_change and (added_p or removed_p or added_m or removed_m or changed) else 0
 

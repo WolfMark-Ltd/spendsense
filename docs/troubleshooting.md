@@ -262,12 +262,15 @@ import re
 import stat
 import tempfile
 from datetime import datetime, timezone
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
 REVISION = "FULL_40_CHARACTER_COMMIT_SHA"
 EXPECTED = "REVIEWED_64_CHARACTER_SHA256"
 TARGET = Path(r"ABSOLUTE_PATH_TO_INSTALLED_PLUGIN_JS").expanduser()
+MAX_BYTES = 16 * 1024 * 1024
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -286,8 +289,55 @@ url = (
     "https://raw.githubusercontent.com/WolfMark-Ltd/spendsense/"
     + REVISION + "/desktop/plugin.js"
 )
-with urlopen(url, timeout=30) as response:
-    source = response.read()
+
+def origin(value):
+    parts = urlsplit(value)
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("Expected an HTTP or HTTPS source URL.")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("Source URL must not contain credentials.")
+    port = parts.port
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return scheme, parts.hostname.lower(), port
+
+class NoReadResponse:
+    def __init__(self, response):
+        self.response = response
+    def read(self, *args, **kwargs):
+        return b""
+    def close(self):
+        return self.response.close()
+    def __getattr__(self, name):
+        return getattr(self.response, name)
+
+class SameOriginRedirect(HTTPRedirectHandler):
+    def __init__(self, source_url):
+        super().__init__()
+        self.registered_origin = origin(source_url)
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            target_origin = origin(newurl)
+        except ValueError:
+            target_origin = None
+        if target_origin != self.registered_origin:
+            raise HTTPError(req.full_url, code, "Redirect left the source origin.", headers, None)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    def http_error_302(self, req, fp, code, msg, headers):
+        try:
+            return super().http_error_302(req, NoReadResponse(fp), code, msg, headers)
+        finally:
+            fp.close()
+    http_error_301 = http_error_302
+    http_error_303 = http_error_302
+    http_error_307 = http_error_302
+    http_error_308 = http_error_302
+
+with build_opener(SameOriginRedirect(url)).open(Request(url), timeout=30) as response:
+    source = response.read(MAX_BYTES + 1)
+if len(source) > MAX_BYTES:
+    raise SystemExit("Download exceeds the size cap; no replacement.")
 if digest(source) != EXPECTED:
     raise SystemExit("Downloaded pinned source hash mismatch; no replacement.")
 print("Pinned source verified:", EXPECTED)
