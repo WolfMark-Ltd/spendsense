@@ -401,13 +401,23 @@ test('a failed Projects refresh keeps the retained export with the error visible
 })
 
 // Same character set and order as wolfmark_ledger/digest.py _escape. Newlines
-// collapse first, then each inline marker is escaped once, backslash first.
+// collapse first, then each inline marker is escaped once. The autolink
+// triggers (`www.`, `scheme://`, `//`, `@`) are broken too, and an email-shaped
+// at-sign gets a visible backslash.
 function literalMarkdown(value) {
-  let text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
-  for (const char of ['\\', '|', '<', '>', '*', '_', '`', '[', ']', '!', '~']) {
-    text = text.replaceAll(char, '\\' + char)
+  const text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
+  let out = ''
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]
+    const rest = text.slice(i + 1)
+    if (char === '@' && /^[A-Za-z0-9._-]*\.[A-Za-z0-9]/.test(rest)) out += '\\\\\\@'
+    else if ('\\|<>*_`[]!~@'.includes(char)
+      || (char === '.' && /www$/i.test(text.slice(0, i)))
+      || (char === ':' && rest.startsWith('//'))
+      || (char === '/' && rest.startsWith('/'))) out += '\\' + char
+    else out += char
   }
-  return text
+  return out
 }
 
 function capturedProjectReport() {
