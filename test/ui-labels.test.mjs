@@ -712,6 +712,12 @@ test('every settings string exists in English and Chinese', () => {
     'Central catalogue: stale The cached live catalogue is shown.')
   assert.equal(en.settingsCatalogueTotals(58, 50, 5, 3),
     '58 plans · 50 verified prices · 5 provisional · 3 without a published fee')
+  // The retired segment is omitted when zero (older responses and 4-arg calls
+  // render byte-identically); the activated catalogue reconciles visibly.
+  assert.equal(en.settingsCatalogueTotals(58, 50, 5, 3, 0),
+    '58 plans · 50 verified prices · 5 provisional · 3 without a published fee')
+  assert.equal(en.settingsCatalogueTotals(66, 52, 0, 13, 1),
+    '66 plans · 52 verified prices · 0 provisional · 1 retired · 13 without a published fee')
   assert.equal(en.settingsAboutVersion('0.6.19'), 'SpendSense 0.6.19')
   // Proper names survive in both languages; the legal credit is identical.
   assert.match(en.settingsPrivacyP2, /models\.dev/)
@@ -722,6 +728,9 @@ test('every settings string exists in English and Chinese', () => {
   // The Chinese composites interpolate every argument.
   assert.match(zh.settingsCatalogueVersion('实时', '2026-11-04.3', ' · 生成于X'), /实时会员目录/)
   assert.match(zh.settingsCatalogueTotals(58, 50, 5, 3), /58 个方案/)
+  assert.equal(zh.settingsCatalogueTotals(58, 50, 5, 3, 0),
+    zh.settingsCatalogueTotals(58, 50, 5, 3))
+  assert.match(zh.settingsCatalogueTotals(66, 52, 0, 13, 1), /1 个已停售/)
   assert.equal(zh.settingsAboutVersion('0.6.19'), 'SpendSense 0.6.19')
   // WP12: the subtitle scans operational-first, and the licence disclosure
   // names the exact distribution terms from NOTICE (GPL-3.0, no "or later").

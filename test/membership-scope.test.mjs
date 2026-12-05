@@ -1045,6 +1045,23 @@ test('Settings disclose catalogue provenance and Hermes-owned network refreshes 
     'opening Settings does not ask Hermes for model options')
 })
 
+test('Settings catalogue totals line reconciles visibly once retired plans are served', async () => {
+  queryClient.clear(); transportCtl.reset(); __hostRequests.length = 0
+  transportCtl.respond(call => call.path === '/rates'
+    ? { ok: true, catalogue: { source: 'bundled', as_of: null, age_seconds: null, stale: false } }
+    : call.path === '/membership/plans'
+      ? { ok: true, catalogue_version: '2026-12-02.1', families: [], sources: [],
+          totals: { plans: 66, verified: 52, provisional: 0, retired: 1, placeholders: 13 } }
+      : call.path === '/health' ? { ok: true, version: '0.6.67' }
+        : { ok: true, profiles: [], loaded: true, error: '' })
+  const container = document.createElement('div'); document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container); roots.push(root)
+  await React.act(async () => root.render(React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(T.SettingsPage))))
+  await flush(3)
+  assert.match(container.textContent,
+    /66 plans · 52 verified prices · 0 provisional · 1 retired · 13 without a published fee/)
+})
+
 test('model options stay offline unless automatic refresh is enabled or the user confirms a refresh', async () => {
   __hostRequests.length = 0
   T.$automaticModelOptions.set(false)

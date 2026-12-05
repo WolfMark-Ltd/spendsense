@@ -698,11 +698,37 @@ class PlansEndpointContract(TempStore):
         payload = api.plans_payload()
         totals = payload["totals"]
         self.assertEqual(totals["plans"], len(payload_family_plans(payload)))
-        self.assertEqual(totals["verified"] + totals["provisional"] + totals["placeholders"], totals["plans"])
+        self.assertEqual(totals["verified"] + totals["provisional"] + totals["retired"]
+                         + totals["placeholders"], totals["plans"])
         sources = {s["id"] for s in payload["sources"]}
         for family in payload["families"]:
             for plan in family["plans"]:
                 self.assertIn(plan["verification"]["source_id"], sources)
+
+    def test_retired_plans_split_by_priced_status(self):
+        # Priced retired plans get their own bucket; unpriced retired plans
+        # stay in placeholders ("without a published fee"). Catalogue
+        # 2026-12-02.1 activates this shape with commandcode.provider:
+        # 52 verified + 0 provisional + 1 retired + 13 placeholders = 66.
+        def plan(pid, family, amount, status):
+            return {"plan_id": pid, "provider_family": family,
+                    "price": {"amount": amount, "currency": "USD", "period": "month"},
+                    "verification": {"status": status, "source_id": "fixture"}}
+        book = {"catalogue_version": "fixture", "generated_at": "2026-12-03T00:00:00Z",
+                "sources": [{"id": "fixture"}], "plans": [
+                    plan("a.v", "a", 10, "verified"),
+                    plan("b.r", "b", 20, "retired"),
+                    plan("c.r", "c", None, "retired"),
+                    plan("d.p", "d", None, "verified"),
+                ]}
+        totals = api.plans_payload(catalogue=book)["totals"]
+        self.assertEqual(totals["plans"], 4)
+        self.assertEqual(totals["verified"], 1)
+        self.assertEqual(totals["provisional"], 0)
+        self.assertEqual(totals["retired"], 1)
+        self.assertEqual(totals["placeholders"], 2)
+        self.assertEqual(totals["verified"] + totals["provisional"] + totals["retired"]
+                         + totals["placeholders"], totals["plans"])
 
     def test_served_vocabulary_matches_the_model(self):
         # The pane renders its selects from this list; a drift here is a 422 on
