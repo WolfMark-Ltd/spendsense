@@ -23,6 +23,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 
 from .catalogue_money import (MONEY_TOKEN, amounts_in, html_rows, money, slug, table_by_headers,
                               text_of)
+from .pinned_http import open_pinned, read_limited
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES_PATH = ROOT / "catalogue" / "sources.json"
@@ -91,10 +92,8 @@ def fetch(source: Mapping[str, Any], *, offline_dir: Optional[Path | str] = None
                 "status": "not_fetched", "sha256": None, "body": ""}
     request = urllib.request.Request(str(source.get("url")), headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT) as response:
-            raw = response.read(SOURCE_MAX_BYTES + 1)
-            if len(raw) > SOURCE_MAX_BYTES:
-                raise ValueError("source response exceeds the size cap")
+        with open_pinned(request, timeout=FETCH_TIMEOUT) as response:
+            raw = read_limited(response, SOURCE_MAX_BYTES)
             body = raw.decode("utf-8", errors="replace")
             return {"source_id": sid, "url": source.get("url"), "retrieved_at": now,
                     "http_status": getattr(response, "status", 200), "status": "fetched",
