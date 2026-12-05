@@ -46,7 +46,10 @@ class _OriginBoundRedirectHandler(HTTPRedirectHandler):
         except ValueError:
             target_origin = None
         if target_origin != self.registered_origin:
-            raise HTTPError(req.full_url, code, "pricing redirect left the registered origin", headers, None)
+            error = HTTPError(
+                req.full_url, code, "pricing redirect left the registered origin", headers, None)
+            error.close()
+            raise error
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
     def http_error_302(self, req, fp, code, msg, headers):

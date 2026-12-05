@@ -28,9 +28,11 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import HTTPError
 from unittest import mock
 
 from wolfmark_ledger import catalogue_sources as S
+from wolfmark_ledger.pinned_http import open_pinned
 from wolfmark_ledger import source_check as C
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -306,6 +308,17 @@ class PricingRedirectTests(unittest.TestCase):
         self.assertNotIn(MARKER, result.get("body") or "")
         self.assertNotIn(PRICE, result.get("body") or "")
         self.assertNotIn(MARKER, result.get("error") or "")
+
+    def test_rejected_redirect_error_is_closed_without_following_the_target(self):
+        self.reg_app.routes["/pricing"] = _redirect(self.foreign_root + "/stolen")
+        with self.assertRaises(HTTPError) as caught:
+            open_pinned(self.reg_root + "/pricing", timeout=2)
+
+        self.assertTrue(caught.exception.fp.closed)
+        with self.reg_app.lock:
+            self.assertEqual(self.reg_app.requests, ["/pricing"])
+        with self.foreign_app.lock:
+            self.assertEqual(self.foreign_app.requests, [])
 
     def test_same_host_different_port_redirect_is_not_fetched(self):
         self.reg_app.routes["/pricing"] = _redirect(self.foreign_root + "/stolen")
