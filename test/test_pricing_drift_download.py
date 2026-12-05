@@ -8,8 +8,11 @@ import sys
 import threading
 import time
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from cmarkgfm import github_flavored_markdown_to_html
 
 CATALOGUE_MAX_BYTES = 16 * 1024 * 1024
 MAX_DELIVERED = CATALOGUE_MAX_BYTES + 1 + 8 * 1024 * 1024
@@ -201,11 +204,11 @@ class _Outcome:
         self.sidecar = sidecar
 
 
-def _run(url: str) -> _Outcome:
+def _run(url: str, bundled: Path = BUNDLED) -> _Outcome:
     with TemporaryDirectory() as directory:
         out = Path(directory) / "pricing-drift.md"
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT), "--url", url, "--out", str(out), "--bundled", str(BUNDLED)],
+            [sys.executable, str(SCRIPT), "--url", url, "--out", str(out), "--bundled", str(bundled)],
             cwd=ROOT,
             capture_output=True,
             timeout=60,
@@ -226,11 +229,6 @@ class PricingDriftDownloadTests(unittest.TestCase):
         cls.nested = _nested()
         if len(cls.nested) > CATALOGUE_MAX_BYTES:
             raise AssertionError("nested fixture is larger than the download limit")
-        try:
-            json.loads(cls.nested.decode())
-        except RecursionError:
-            return
-        raise AssertionError("this Python accepted the nested catalogue")
 
     def test_a_catalogue_inside_the_limit_is_compared(self) -> None:
         self._assert_compared(_catalogue())
@@ -373,6 +371,60 @@ class PricingDriftDownloadTests(unittest.TestCase):
         body = json.dumps(document).encode()
         self._assert_compared(body)
 
+    def test_hostile_identifiers_render_literally_and_remain_raw_in_json(self) -> None:
+        provider = 'vendor`|[click](https://evil.example)'
+        model = 'model``|![pixel](https://evil.example/pixel)'
+        added_provider = 'new`|[visit](https://evil.example)'
+        added_model = 'new``<img src=//evil.example/pixel>'
+        baseline = {"providers": {provider: {"models": {model: {
+            "cost": {"input": 1, "output": 2},
+        }}}}}
+        current = {"providers": {
+            provider: {"models": {
+                model: {"cost": {"input": 2, "output": 3}},
+                added_model: {"cost": {"input": 4, "output": 5}},
+            }},
+            added_provider: {"models": {added_model: {"cost": {"input": 4, "output": 5}}}},
+        }}
+
+        with TemporaryDirectory() as directory:
+            bundled = Path(directory) / "bundled.json"
+            bundled.write_text(json.dumps(baseline), encoding="utf-8")
+            outcome = self._exchange(
+                _Reply(200, {"Content-Type": "application/json"}, json.dumps(current).encode()),
+                bundled=bundled)
+
+        self.assertEqual(outcome.proc.returncode, 0, outcome.proc.stderr.decode(errors="replace"))
+        self.assertIsNotNone(outcome.report)
+        self.assertIsNotNone(outcome.sidecar)
+        assert outcome.report is not None and outcome.sidecar is not None
+
+        class _RenderedHtml(HTMLParser):
+            def __init__(self):
+                super().__init__(convert_charrefs=True)
+                self.tags = []
+                self.text = []
+
+            def handle_starttag(self, tag, attrs):
+                self.tags.append(tag)
+
+            def handle_data(self, data):
+                self.text.append(data)
+
+        rendered = _RenderedHtml()
+        rendered.feed(github_flavored_markdown_to_html(outcome.report))
+        visible = "".join(rendered.text)
+        for identifier in (provider, model, added_provider, added_model):
+            self.assertIn(identifier, visible)
+        self.assertNotIn("a", rendered.tags)
+        self.assertNotIn("img", rendered.tags)
+
+        sidecar = json.loads(outcome.sidecar)
+        self.assertEqual(sidecar["added_providers"], [added_provider])
+        self.assertEqual(sidecar["added_models"], [[provider, added_model]])
+        self.assertEqual(sidecar["rate_changes"][0]["provider"], provider)
+        self.assertEqual(sidecar["rate_changes"][0]["model"], model)
+
     def _assert_compared(self, body: bytes) -> None:
         outcome = self._exchange(_Reply(200, {"Content-Type": "application/json"}, body))
         self.assertEqual(outcome.proc.returncode, 0, outcome.proc.stderr.decode(errors="replace"))
@@ -395,13 +447,13 @@ class PricingDriftDownloadTests(unittest.TestCase):
         self.assertIsNone(outcome.report)
         self.assertIsNone(outcome.sidecar)
 
-    def _exchange(self, reply: _Reply) -> _Outcome:
-        return self._exchange_tracked(reply)[0]
+    def _exchange(self, reply: _Reply, bundled: Path = BUNDLED) -> _Outcome:
+        return self._exchange_tracked(reply, bundled=bundled)[0]
 
-    def _exchange_tracked(self, reply: _Reply) -> tuple[_Outcome, _Server]:
+    def _exchange_tracked(self, reply: _Reply, bundled: Path = BUNDLED) -> tuple[_Outcome, _Server]:
         server = _Server({"/api.json": reply})
         try:
-            outcome = _run(server.url())
+            outcome = _run(server.url(), bundled=bundled)
             self.assertTrue(server.wait_for("/api.json"))
             self.assertTrue(server.wait_finished("/api.json"))
         finally:

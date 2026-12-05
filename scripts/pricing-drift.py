@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -21,6 +22,17 @@ from wolfmark_ledger.pinned_http import open_pinned, read_limited  # noqa: E402
 
 CATALOGUE_MAX_BYTES = 16 * 1024 * 1024
 JSON_MAX_DEPTH = 64
+
+
+def _code_span(value: str, *, table_cell: bool = False) -> str:
+    text = value.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
+    if table_cell:
+        text = text.replace("|", "\\|")
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    if text and not text.isspace() and (text.startswith(" ") or text.endswith(" ")):
+        text = f" {text} "
+    return f"{fence}{text}{fence}"
 
 
 def _validate_json_depth(text: str) -> None:
@@ -120,14 +132,16 @@ def main() -> int:
     lines = ["# Pricing drift — bundled snapshot vs live models.dev", "",
              f"Providers: +{len(added_p)} / -{len(removed_p)} · Models: +{len(added_m)} / -{len(removed_m)} · "
              f"Rate changes: {len(changed)}", ""]
-    if added_p: lines += ["## New providers", *[f"- `{p}`" for p in added_p], ""]
-    if removed_p: lines += ["## Removed providers", *[f"- `{p}`" for p in removed_p], ""]
-    if added_m: lines += ["## New models", *[f"- `{p}/{m}`" for p, m in added_m[:200]], ""]
-    if removed_m: lines += ["## Removed models", *[f"- `{p}/{m}`" for p, m in removed_m[:200]], ""]
+    if added_p: lines += ["## New providers", *[f"- {_code_span(p)}" for p in added_p], ""]
+    if removed_p: lines += ["## Removed providers", *[f"- {_code_span(p)}" for p in removed_p], ""]
+    if added_m: lines += ["## New models", *[f"- {_code_span(p + '/' + m)}" for p, m in added_m[:200]], ""]
+    if removed_m: lines += ["## Removed models", *[f"- {_code_span(p + '/' + m)}" for p, m in removed_m[:200]], ""]
     if changed:
         lines += ["## Rate changes", "| Provider | Model | Bundled in/out/cr/cw | Live |", "|---|---|---|---|"]
         for p, m, before, after in changed[:300]:
-            lines.append(f"| `{p}` | `{m}` | {before} | {after} |")
+            lines.append(
+                f"| {_code_span(p, table_cell=True)} | {_code_span(m, table_cell=True)} "
+                f"| {before} | {after} |")
     args.out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     args.out.with_suffix(".json").write_text(json.dumps(
         {"added_providers": added_p, "removed_providers": removed_p,
