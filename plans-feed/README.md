@@ -8,6 +8,6 @@ Spend Sense can optionally download public subscription-plan data for its member
 - Schema: [schema.json](schema.json), version 1
 - Catalogue source: [../catalogue/plans.json](../catalogue/plans.json)
 
-The feed publishes current plans with their verification state. Retired plans are withheld so the plugin can ask members to reconfirm a stored plan. The public plan catalogue remains the source of plan details.
+The feed publishes every plan in the catalogue, each with its verification state. Retired plans are included, not withheld: a member who already holds one resolves that plan and its recorded fee from the downloaded feed, so withholding the row would drop the subscription from their fee summary without telling them. A retired plan keeps `verification.status: "retired"` in the feed and is never offered for a new selection — the plugin reads that status and refuses it, with the reason shown. The public plan catalogue remains the source of plan details.
 
 The request contains no local usage history, account identifiers, membership records or credentials. The plugin validates each response before showing it and keeps locally stored membership data under the user's control.

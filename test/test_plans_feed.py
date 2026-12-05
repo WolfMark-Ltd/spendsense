@@ -1,8 +1,15 @@
-"""Central membership-plan feed generator: current plans only, validated.
+"""Central membership-plan feed generator: every plan, validated.
 
-The published feed withholds retired plans, keeps the verification state
-of every current plan, refuses invalid catalogues, and always passes the
+The published feed carries every plan including retired ones, keeps the
+verification state of each, refuses invalid catalogues, and always passes the
 same client validation the desktop pane uses.
+
+Retired rows are published on purpose. A client with Live Updates enabled
+resolves a stored membership against the downloaded feed, so withholding a
+retired row removes that subscription's plan identity and its catalogue-derived
+fee from the member's fee summary without saying so. Retired plans stay
+unselectable for a *new* selection through membership.plan_eligibility, which
+reads verification.status from the row itself.
 """
 from __future__ import annotations
 
@@ -11,6 +18,7 @@ import unittest
 from pathlib import Path
 
 from wolfmark_ledger import plans_feed
+from wolfmark_ledger import membership as mem
 from wolfmark_ledger import membership_live as live
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,7 +39,7 @@ def catalogue(plans):
 
 
 class BuildFeedTests(unittest.TestCase):
-    def test_retired_plans_withheld(self):
+    def test_retired_plans_published_with_their_status(self):
         doc, problems = plans_feed.build_feed(catalogue(
             [plan("keep-verified", "verified"),
              plan("keep-prov", "provisional"),
@@ -41,7 +49,10 @@ class BuildFeedTests(unittest.TestCase):
         self.assertEqual(doc["version"], live.PLANS_FEED_VERSION)
         self.assertEqual(doc["catalogue_version"], "test-1")
         self.assertEqual(sorted(entry["id"] for entry in doc["plans"]),
-                         ["keep-prov", "keep-unver", "keep-verified"])
+                         ["gone", "keep-prov", "keep-unver", "keep-verified"])
+        statuses = {entry["id"]: entry["verification"]["status"]
+                    for entry in doc["plans"]}
+        self.assertEqual(statuses["gone"], "retired")
 
     def test_invalid_catalogue_returns_problems(self):
         doc, problems = plans_feed.build_feed(
@@ -70,8 +81,20 @@ class BuildFeedTests(unittest.TestCase):
         self.assertEqual(problems, [])
         statuses = {entry["verification"]["status"]
                     for entry in doc["plans"]}
-        self.assertNotIn("retired", statuses)
         self.assertTrue({"verified", "provisional", "unverified"} & statuses)
+
+        # Anchor the retention claim: the shipped catalogue does contain retired
+        # rows, and every one of them must be published. Without this the check
+        # below proves nothing whenever a catalogue happens to contain none.
+        recorded_retired = {p["id"] for p in raw["plans"]
+                            if (p.get("verification") or {}).get("status") == "retired"}
+        published_retired = {entry["id"] for entry in doc["plans"]
+                             if entry["verification"]["status"] == "retired"}
+        self.assertTrue(recorded_retired,
+                        "fixture catalogue has no retired rows to test")
+        self.assertEqual(published_retired, recorded_retired)
+        self.assertEqual(len(doc["plans"]), len(raw["plans"]))
+
         book, check = live.validate_feed(json.loads(json.dumps(doc)))
         self.assertEqual(check, [])
         self.assertEqual(len(book["plans"]), len(doc["plans"]))
