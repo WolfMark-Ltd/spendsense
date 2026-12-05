@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import ModuleType
 from unittest import mock
 
 from wolfmark_ledger import discovery, membership as M
@@ -39,6 +40,27 @@ def native_payload(provider="openai-codex", plan="Plus", used=24.0):
     }
 
 
+class HermesInventoryBoundary(unittest.TestCase):
+    def test_calls_only_the_active_profile_metadata_api(self):
+        auth = ModuleType("hermes_cli.auth")
+        auth.configured_credential_slot_counts = mock.Mock(return_value={"custom:office": 2})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, {"hermes_cli.auth": auth}):
+            active = Path(tmp) / "active"
+            with mock.patch.object(discovery, "hermes_home", return_value=active):
+                self.assertEqual(discovery.credential_slots(active)["custom:office"]["slots"], 2)
+                with self.assertRaises(discovery.CredentialInventoryUnavailable):
+                    discovery.credential_slots(Path(tmp) / "other")
+        auth.configured_credential_slot_counts.assert_called_once_with()
+
+    def test_missing_metadata_api_and_verified_empty_inventory_are_distinct(self):
+        auth = ModuleType("hermes_cli.auth")
+        with mock.patch.dict(sys.modules, {"hermes_cli.auth": auth}):
+            with self.assertRaises(discovery.CredentialInventoryUnavailable):
+                discovery.credential_slots()
+            auth.configured_credential_slot_counts = lambda: {}
+            self.assertEqual(discovery.credential_slots(), {})
+
+
 class TempStore(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -46,15 +68,13 @@ class TempStore(unittest.TestCase):
         self.store = self.dir / "memberships.json"
         self.home = self.dir / "hermes"
         self.home.mkdir()
-        (self.home / "auth.json").write_text(json.dumps({
-            "credential_pool": {
-                "openai-codex": [{"label": "device_code"}],
-                "commandcode": [{"label": "COMMANDCODE_API_KEY"}],
-                "commandcode-chat": [{"label": "COMMANDCODE_API_KEY"}],
-                "commandcode-claude": [{"label": "COMMANDCODE_API_KEY"}],
-                "photon": [{"label": "photon"}],
-            }
-        }))
+        self.counts = {
+            "openai-codex": 1, "commandcode": 1, "commandcode-chat": 1,
+            "commandcode-claude": 1, "photon": 1,
+        }
+        slots = mock.patch.object(discovery, "_slot_counts", side_effect=lambda home: self.counts)
+        slots.start()
+        self.addCleanup(slots.stop)
         self.catalogue = api.load_plans()
 
     def tearDown(self):
@@ -323,8 +343,7 @@ class BillingArrangementContract(TempStore):
         self.assertEqual(changed["fee"]["effective"]["currency"], "GBP")
 
     def test_alias_routes_offer_existing_copilot_and_xai_plans_without_merging_accounts(self):
-        (self.home / "auth.json").write_text(json.dumps({"credential_pool": {
-            "copilot": [{}], "copilot-acp": [{}], "xai": [{}], "xai-oauth": [{}]}}))
+        self.counts = {"copilot": 1, "copilot-acp": 1, "xai": 1, "xai-oauth": 1}
         result = discovery.discover(self.catalogue, include_native=False, home=self.home)
         self.assertEqual({a["family"] for a in result["accounts"]}, {"copilot", "copilot-acp", "xai", "xai-oauth"})
         for account in result["accounts"]:
@@ -445,30 +464,42 @@ class DiscoveryContract(TempStore):
         self.assertNotIn("photon", slots)
 
     def test_emptied_pool_entries_are_not_configured_providers(self):
-        # F138: a pool key left behind with no credentials (logout/removal
-        # residue, which `hermes auth list` no longer shows) must not count
-        # as a configured family — otherwise For You shows that provider's
+        # F138: a route left behind with zero slots (logout/removal residue,
+        # which `hermes auth list` no longer shows) must not count as a
+        # configured family — otherwise For You shows that provider's
         # updates although nothing is configured in this profile.
-        (self.home / "auth.json").write_text(json.dumps({
-            "credential_pool": {
-                "openai-codex": [{"label": "device_code"}],
-                "copilot": [],
-                "huggingface": {},
-            }
-        }))
+        # Malformed values (non-int counts) raise instead: see
+        # test_discovery_compat malformed-count coverage.
+        self.counts = {"openai-codex": 1, "copilot": 0}
         slots = discovery.credential_slots(self.home)
         self.assertEqual(set(slots), {"openai-codex"})
         self.assertEqual(slots["openai-codex"]["slots"], 1)
 
-    def test_discovery_never_carries_a_credential_value(self):
-        (self.home / "auth.json").write_text(json.dumps({
-            "credential_pool": {"openai-codex": [{"label": "device_code", "account": "acct-123",
-                                                  "access_token": "SUPER-SECRET-TOKEN"}]}}))
+    def test_custom_routes_keep_exact_slot_counts(self):
+        self.counts = {"custom:office": 3, "custom:studio": 1}
         found = discovery.discover(self.catalogue, include_native=False, home=self.home)
-        blob = json.dumps(found)
-        self.assertNotIn("SUPER-SECRET-TOKEN", blob)
-        self.assertNotIn("acct-123", blob)
-        self.assertEqual(found["accounts"][0]["family"], "openai-codex")
+        self.assertEqual(found["slots"], {
+            "custom:office": {"slots": 3, "route_slugs": ["custom:office"]},
+            "custom:studio": {"slots": 1, "route_slugs": ["custom:studio"]},
+        })
+        self.assertEqual([account["family"] for account in found["accounts"]],
+                         ["custom:office", "custom:studio"])
+
+    def test_unavailable_inventory_does_not_touch_saved_accounts(self):
+        # Degraded, not failed: no native families, saved accounts intact,
+        # and the payload says the inventory (not the families) is missing.
+        store.save_account(M.member_from_native(native_payload()), self.store)
+        before = self.store.read_bytes()
+        with mock.patch.object(discovery, "_slot_counts",
+                               side_effect=discovery.CredentialInventoryUnavailable):
+            payload = api.discover_payload(path=self.store, catalogue=self.catalogue,
+                                           home=self.home)
+        self.assertEqual(self.store.read_bytes(), before)
+        self.assertEqual(payload["native_inventory"], "unavailable")
+        self.assertEqual(payload["discovered"], 0)
+        self.assertEqual(payload["catalogued_without_credential"], [])
+        self.assertTrue(any("unavailable" in note for note in payload["notes"]))
+        self.assertEqual(len(payload["accounts"]), 1)
 
     def test_slot_only_accounts_are_marked_without_a_usage_source(self):
         found = discovery.discover(self.catalogue, include_native=False, home=self.home)

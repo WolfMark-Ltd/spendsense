@@ -3,7 +3,7 @@
 Some serving routes have no models.dev catalogue card at all (Nous is the live
 example), and even priced cards can miss the exact dated variant a route
 records. Hermes already resolves per-credential pricing for exactly those
-providers (``hermes_cli.models_pricing.get_pricing_for_provider``), returning
+providers (``hermes_cli.models_pricing.get_native_model_pricing``), returning
 the provider's own per-model price rows from its native API.
 
 A provider price row carries two different bases, and both are the provider's
@@ -35,8 +35,10 @@ import math
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .discovery import hermes_home
 from .pricing import Rate
 
 # One refresh attempt per provider per window. Hermes' own per-credential
@@ -47,8 +49,8 @@ SOURCE_LABEL = "provider-native rates"
 
 _lock = threading.Lock()
 _import_failed = False          # hermes_cli unavailable in this process
-_last_fetch_attempt: dict[str, float] = {}
-_missing_provider: set[str] = set()   # providers with no native pricing source
+_last_fetch_attempt: dict[tuple[Path, str], float] = {}
+_missing_provider: set[tuple[Path, str]] = set()
 
 
 @dataclass(frozen=True)
@@ -100,12 +102,12 @@ def reset_for_tests() -> None:
             _resolver = _real_resolver
 
 
-def _resolver() -> Callable[..., dict[str, dict[str, Any]]]:
+def _resolver() -> Optional[Callable[..., dict[str, dict[str, Any]]]]:
     """The Hermes pricing resolver, or None when the host app is absent."""
     global _import_failed
     try:
-        from hermes_cli.models_pricing import get_pricing_for_provider
-        return get_pricing_for_provider
+        from hermes_cli.models_pricing import get_native_model_pricing
+        return get_native_model_pricing
     except Exception:
         with _lock:
             _import_failed = True
@@ -129,14 +131,11 @@ def _has_native_fetcher(provider: str) -> Optional[bool]:
     providers.
     """
     try:
-        from hermes_cli.models_pricing import _PRICING_FETCHERS, resolve_pricing_provider
+        from hermes_cli.models_pricing import supports_native_pricing
+
+        return supports_native_pricing(provider)
     except Exception:
         return None
-    try:
-        normalized = resolve_pricing_provider(provider)
-    except Exception:
-        return None
-    return bool(normalized) and normalized in _PRICING_FETCHERS
 
 
 def _per_mtok(value: Any) -> Optional[float]:
@@ -167,7 +166,10 @@ def _native_rates(provider: str, *, allow_fetch: bool) -> dict[str, dict[str, An
     disable native pricing for the process lifetime.
     """
     key = provider.strip().lower()
-    if not key or key in _missing_provider:
+    if not key:
+        return {}
+    profile_key = (hermes_home(), key)
+    if profile_key in _missing_provider:
         return {}
     # The fetcher verdict uses the real resolver only: a test-injected (or
     # otherwise patched) resolver is authoritative for this process. A
@@ -177,11 +179,11 @@ def _native_rates(provider: str, *, allow_fetch: bool) -> dict[str, dict[str, An
     if _resolver is _real_resolver:
         supported = _has_native_fetcher(key)
         if supported is False:
-            # One permanent verdict per provider per process:
-            # get_pricing_for_provider serves no fetcher for it, so no future
+            # One permanent verdict per provider and profile:
+            # Hermes serves no native source for it, so no future
             # call can price this route.
             with _lock:
-                _missing_provider.add(key)
+                _missing_provider.add(profile_key)
             return {}
         if supported is None:
             # Unknown support status: stay retryable, nothing priced now.
@@ -190,23 +192,16 @@ def _native_rates(provider: str, *, allow_fetch: bool) -> dict[str, dict[str, An
     if resolver is None:
         return {}
     with _lock:
-        last = _last_fetch_attempt.get(key)
+        last = _last_fetch_attempt.get(profile_key)
         fresh = last is not None and (time.monotonic() - last) < NATIVE_TTL_SECONDS
         need_fetch = allow_fetch and not fresh
         if need_fetch:
-            _last_fetch_attempt[key] = time.monotonic()
-    if need_fetch:
-        try:
-            rows = resolver(key, force_refresh=False) or {}
-        except Exception:
-            # Transient: retried after the TTL window, never cached as absent.
-            return {}
-    else:
-        try:
-            rows = resolver(key, cached_only=True) or {}
-        except Exception:
-            return {}
-    return rows
+            _last_fetch_attempt[profile_key] = time.monotonic()
+    try:
+        return resolver(key, cached_only=not need_fetch) or {}
+    except Exception:
+        # Transient: retry after the TTL window.
+        return {}
 
 
 def _row_rate(provider: str, model: str, row: dict[str, Any], as_of: str) -> Optional[NativeRate]:

@@ -58,6 +58,11 @@ class NewsTestCase(unittest.TestCase):
         self.data = Path(self.scratch.name) / "plugin-data"
         self.events = Path(self.scratch.name) / "usage.db"
         self.home = Path(self.scratch.name) / "hermes-home"
+        self.slot_counts = {}
+        slots = mock.patch("wolfmark_ledger.discovery._slot_counts",
+                           side_effect=lambda home: self.slot_counts.get(home, {}))
+        slots.start()
+        self.addCleanup(slots.stop)
 
     def create_events(self, rows=()):
         with closing(sqlite3.connect(self.events)) as conn, conn:
@@ -70,9 +75,10 @@ class NewsTestCase(unittest.TestCase):
                 conn.execute(f"INSERT INTO calls ({','.join(columns)}) VALUES "
                              f"({','.join('?' for _ in columns)})", list(values.values()))
 
-    def write_auth(self, pool):
-        self.home.mkdir(parents=True, exist_ok=True)
-        (self.home / "auth.json").write_text(json.dumps({"credential_pool": pool}))
+    def set_slots(self, pool):
+        target = self.home
+        self.slot_counts[target] = {route: len(entries) for route, entries in pool.items()}
+
 
 
 # ------------------------------------------------------------------ local
@@ -861,7 +867,7 @@ class CentralFetchTests(NewsTestCase):
         # binds, even when the unsupported flood is newer.
         news = news_module()
         news.save_settings(True, news.settings_path(self.data))
-        self.write_auth({"groq": [{"token": "secret"}]})
+        self.set_slots({"groq": [{"token": "secret"}]})
         groq = [feed_item(f"g-{n}", provider="groq",
                           observed_at="2026-01-01T00:00:00+00:00")
                 for n in range(5)]
@@ -934,7 +940,7 @@ class RankingTests(NewsTestCase):
         # F138: usage annotates a configured provider, but usage alone never
         # qualifies a now-unconfigured one — evidence without membership.
         news = news_module()
-        self.write_auth({"commandcode": [{"token": "secret"}],
+        self.set_slots({"commandcode": [{"token": "secret"}],
                          "openrouter": [{"token": "secret"}]})
         self.create_events([
             {"provider": "openrouter", "model": "acme/alpha",
@@ -982,7 +988,7 @@ class RankingTests(NewsTestCase):
     def test_emptied_credential_slot_marks_nothing_for_you(self):
         # F138: an emptied pool entry is residue, not a configured provider.
         news = news_module()
-        self.write_auth({"copilot": [], "huggingface": [{"token": "secret"}]})
+        self.set_slots({"copilot": [], "huggingface": [{"token": "secret"}]})
         ranked = news.rank_items(
             [{"id": "a", "origin": "local", "category": "new_model",
               "provider": "github-copilot", "model": "copilot-x",
@@ -1314,7 +1320,7 @@ class EligibilityTests(NewsTestCase):
         # F138: a configured custom route is For You material (configured)
         # without qualifying for All Updates (not native).
         news = news_module()
-        self.write_auth({"groq": [{"token": "secret"}]})
+        self.set_slots({"groq": [{"token": "secret"}]})
         news.refresh_local(
             data_dir=self.data,
             catalogue=book([("groq", "alpha", Rate(3.0, 15.0))]),
