@@ -1,8 +1,8 @@
 {
   "adapter": "commandcode_pricing",
-  "catalogue_version": "2026-11-06.1",
+  "catalogue_version": "2026-12-02.1",
   "complete": true,
-  "derived_at": "2026-11-03T18:55:26Z",
+  "derived_at": "2026-12-03T21:15:08Z",
   "family": "commandcode",
   "note": "Reviewed baseline: family slice of catalogue/plans.json. Changes only in a reviewed commit.",
   "plans": [
@@ -126,10 +126,10 @@
       },
       "provider_family": "commandcode",
       "verification": {
-        "checked_at": "2026-10-30",
-        "notes": "Official Provider documentation states $15/month plus a $1.01 processing fee, with pay-as-you-go usage at underlying model rates.",
+        "checked_at": "2026-12-01",
+        "notes": "Retired 2026-12-01: the $15/month Provider plan is no longer published on any Command Code page. The provider route still exists but is metered on purchased credits, so no subscription plan describes it. Kept for historical fees and existing selections; not offered for selection.",
         "source_id": "commandcode-pricing",
-        "status": "verified"
+        "status": "retired"
       }
     },
     {
@@ -152,6 +152,6 @@
     }
   ],
   "source_id": "commandcode-pricing",
-  "source_retrieved_at": "2026-10-30T21:02:11Z",
+  "source_retrieved_at": "2026-11-04T04:20:20Z",
   "status": "reviewed"
 }
