@@ -1,9 +1,10 @@
 {
-  "generated_at": "2026-12-02T00:05:00Z",
+  "generated_at": "2026-12-03T21:30:00Z",
   "note": "Reviewed corrections applied by scripts/register-sources.py. Kept out of plans.json so regenerating the register never edits the active catalogue.",
   "notes": [
     "Register hand-corrected on 2026-12-01/02 by the G08 source review: four URL problems fixed (kimi/moonshot, minimax, volcengine, xai-grok), one duplicate marked as an alias, and retrieved_at moved forward only on rows that were actually re-read. No family, adapter, evidence_kind, complete flag or cited_by entry changed.",
-    "Alias rows carry no cited_by: a citation belongs to the canonical row so coverage is counted once. Aliases retained: minimax-coding-plan, moonshot-coding-plan, ollama-cloud-pricing, xai-grok-pricing."
+    "Alias rows carry no cited_by: a citation belongs to the canonical row so coverage is counted once. Aliases retained: minimax-coding-plan, moonshot-coding-plan, ollama-cloud-pricing, xai-grok-pricing.",
+    "2026-12-03 (WP63): minimax-m-plan repointed to the M Plan product page and reclassified docs_only -> price_page, because the annual tier prices are stated there and were read there on 2026-12-01. plans.json still records the docs URL, so the correction lives here."
   ],
   "overrides_version": 1,
   "sources": {
@@ -39,6 +40,14 @@
       "retrieved_at": null,
       "status": "not_fetched",
       "url": "https://www.minimax.io/m-plan"
+    },
+    "minimax-m-plan": {
+      "url": "https://www.minimax.io/m-plan",
+      "fetched_url": "https://www.minimax.io/m-plan",
+      "http_status": 200,
+      "retrieved_at": "2026-12-01T23:20:00Z",
+      "status": "fetched",
+      "notes": "M Plan product page states Go $220/yr (list $264), Explore $550/yr (list $660) and Build $1,320/yr (list $1,584) behind a Monthly/Yearly toggle; four tiers are offered (Go, Explore, Build, Scale) and Scale publishes no price. The monthly figures are not machine-readable. Checked 2026-12-01."
     },
     "models-dev-catalogue": {
       "notes": "Live models.dev api.json (324 providers) still enumerates cline-pass, kimi-code-plan-global, minimax-coding-plan, tencent-coding-plan, umans-ai-coding-plan, volcengine-coding-plan, opencode-go and commandcode. Presence is not evidence of a price or an entitlement, and it keeps retired products. Checked 2026-12-01.",
