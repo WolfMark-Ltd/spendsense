@@ -346,6 +346,17 @@ class PricingDriftDownloadTests(unittest.TestCase):
         self._assert_clean_failure(self._exchange(_Reply(
             200, {"Content-Type": "application/json"}, b'{"providers":')))
 
+    def test_malformed_catalogue_shape_does_not_write_a_report(self) -> None:
+        document = {
+            "providers": {PROBE: {
+                "models": {"probe-model": {
+                    "cost": {"input": 1, "output": 2, "tiers": 5},
+                }},
+            }},
+        }
+        self._assert_clean_failure(self._exchange(_Reply(
+            200, {"Content-Type": "application/json"}, json.dumps(document).encode())))
+
     def test_valid_json_without_priced_providers_does_not_write_a_report(self) -> None:
         self._assert_clean_failure(self._exchange(_Reply(
             200, {"Content-Type": "application/json"}, b'{"providers":{}}')))

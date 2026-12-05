@@ -94,8 +94,13 @@ def main() -> int:
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         print(f"pricing-drift: {type(exc).__name__}; no report written", file=sys.stderr)
         return 1
-    current = _parse_catalogue(current_raw, source="live", confidence="aggregator", as_of="", version="live")
-    bundled = _parse_catalogue(bundled_raw, source="bundled", confidence="bundled", as_of="", version="bundled")
+    try:
+        current = _parse_catalogue(current_raw, source="live", confidence="aggregator", as_of="", version="live")
+        bundled = _parse_catalogue(bundled_raw, source="bundled", confidence="bundled", as_of="", version="bundled")
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        print(f"pricing-drift: catalogue shape is invalid ({type(exc).__name__}); no report written",
+              file=sys.stderr)
+        return 1
     if current is None or bundled is None:
         print("pricing-drift: current or bundled catalogue is unusable; no report written",
               file=sys.stderr)
