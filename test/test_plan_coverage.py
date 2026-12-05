@@ -33,11 +33,12 @@ EXPECTED_FAMILIES = {
 #: when the vendor's own page was read and cited. alibaba-coding-plan left it
 #: on 2026-11-04 when the Coding Plan docs priced Pro at $50/month, and
 #: tencent-coding-plan left it the same day when the Token Plan split into
-#: four priced tiers. The credits arrangements stay: they publish a balance
-#: model, not a monthly price.
+#: four priced tiers, and minimax-coding-plan left it on 2026-12-02 when the
+#: M Plan tiers were priced from the vendor's product page. The credits
+#: arrangements stay: they publish a balance model, not a monthly price.
 PLACEHOLDER_ONLY = {
     "xai-oauth", "opencode-zen",
-    "minimax-coding-plan", "kimi-code-plan-global",
+    "kimi-code-plan-global",
     "volcengine-coding-plan", "cline-pass",
     "umans-ai-coding-plan",
 }
@@ -61,10 +62,10 @@ class CoverageAuditTests(unittest.TestCase):
         placeholders = [p for p in self.plans if p["price"]["amount"] is None]
         # Pinned deliberately: a newly verified price must move these numbers and
         # scripts/plan-coverage.py's table together.
-        self.assertEqual(len(self.plans), 59)
-        self.assertEqual(len(verified), 46)
-        self.assertEqual(len(provisional), 1)
-        self.assertEqual(len(placeholders), 12)
+        self.assertEqual(len(self.plans), 66)
+        self.assertEqual(len(verified), 52)
+        self.assertEqual(len(provisional), 0)
+        self.assertEqual(len(placeholders), 13)
 
     def test_verified_price_needs_a_source_and_a_date(self):
         for plan in self.plans:
@@ -138,7 +139,7 @@ class IdentitySplitTests(unittest.TestCase):
         self.assertEqual(legacy["verification"]["status"], "unverified")
         current = [p for p in self.catalogue["plans"]
                    if p["provider_family"] == "x-subscription"]
-        self.assertEqual(len(current), 7)
+        self.assertEqual(len(current), 9)
         for plan in current:
             self.assertEqual(plan["route_slugs"], ["x-subscription"], plan["id"])
             self.assertNotEqual(plan["id"], "xai-oauth.supergrok")
@@ -151,6 +152,8 @@ class IdentitySplitTests(unittest.TestCase):
             "x-subscription.super": 100.0,
             "x-subscription.ultra": 200.0,
             "x-subscription.teams": 30.0,
+            "x-subscription.teams-super": 100.0,
+            "x-subscription.teams-ultra": 200.0,
         })
 
     def test_business_standard_was_renamed_not_replaced(self):

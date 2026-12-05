@@ -1,8 +1,8 @@
 {
   "adapter": "ollama_pricing",
-  "catalogue_version": "2026-11-06.1",
+  "catalogue_version": "2026-12-02.1",
   "complete": true,
-  "derived_at": "2026-11-04T04:20:20Z",
+  "derived_at": "2026-12-03T21:15:08Z",
   "family": "ollama-cloud",
   "note": "Reviewed baseline: family slice of catalogue/plans.json. Changes only in a reviewed commit.",
   "plans": [

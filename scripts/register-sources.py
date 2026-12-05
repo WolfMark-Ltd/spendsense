@@ -46,7 +46,7 @@ KIND = {
     "kilocode-pricing": "price_page",
     "kimi-coding-plan": "docs_only",
     "minimax-coding-plan": "product_page",
-    "minimax-m-plan": "docs_only",
+    "minimax-m-plan": "price_page",
     "models-dev-catalogue": "aggregator",
     "moonshot-coding-plan": "docs_only",
     "nous-portal": "cannot_price",
