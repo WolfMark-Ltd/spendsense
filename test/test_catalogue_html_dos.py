@@ -234,9 +234,16 @@ class CatalogueHtmlDosTests(unittest.TestCase):
         with patch.dict(os.environ, proxy_environment if fetch_worker else {}):
             child_environment = os.environ.copy() if fetch_worker else None
             if child_environment is not None:
-                child_environment.update({name: "" for name in proxy_names})
-                child_environment["no_proxy"] = "127.0.0.1,localhost,::1"
-                child_environment["NO_PROXY"] = "127.0.0.1,localhost,::1"
+                proxy_names_lower = {name.lower() for name in proxy_names}
+                for name in tuple(child_environment):
+                    if name.lower() in proxy_names_lower or name.lower() == "no_proxy":
+                        child_environment.pop(name)
+                child_environment.update({
+                    name.upper() if os.name == "nt" else name: ""
+                    for name in proxy_names_lower
+                })
+                no_proxy_name = "NO_PROXY" if os.name == "nt" else "no_proxy"
+                child_environment[no_proxy_name] = "127.0.0.1,localhost,::1"
             try:
                 completed = subprocess.run(
                     [sys.executable, str(Path(__file__).resolve()), "--worker", kind],
