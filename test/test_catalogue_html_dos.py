@@ -302,13 +302,29 @@ class CatalogueHtmlDosTests(unittest.TestCase):
         upper = html_rows("<TABLE><TR><TH>Plan</TH><TD>Go</TD></TR></TABLE>")
         self.assertEqual(upper, [["Plan", "Go"]])
 
-    def test_nested_table_rows_stay_inside_the_outer_cell(self):
+    def test_nested_table_rows_stay_separate_from_outer_cells(self):
         html = ("<table><tr><th>Plan</th><th>Price</th></tr>"
                 "<tr><td>Go <b>monthly</b><table><tr><td>Sponsored</td></tr></table>"
                 "</td><td>$10</td></tr></table>")
-        self.assertEqual(html_rows(html), [["Plan", "Price"], ["Go monthly Sponsored", "$10"]])
+        self.assertEqual(html_rows(html), [
+            ["Plan", "Price"], ["Go monthly", "$10"], ["Sponsored"],
+        ])
         self.assertEqual(table_by_headers(html, ["Plan", "Price"]),
-                         [["Plan", "Price"], ["Go monthly Sponsored", "$10"]])
+                         [["Plan", "Price"], ["Go monthly", "$10"]])
+
+    def test_table_by_headers_does_not_append_unrelated_table_rows(self):
+        html = ("<table><tr><th>Plan</th><th>Price</th></tr></table>"
+                "<table><tr><td>Fake Pro</td><td>$900</td></tr></table>")
+        self.assertEqual(table_by_headers(html, ["Plan", "Price"]), [["Plan", "Price"]])
+
+    def test_a_new_row_implicitly_finishes_the_previous_row(self):
+        html = ("<table><tr><th>Plan</th><th>Price</th></tr>"
+                "<tr><td>Go</td><td>$10</td>"
+                "<tr><td>Pro</td><td>$20</td></tr></table>")
+        self.assertEqual(html_rows(html), [["Plan", "Price"], ["Go", "$10"], ["Pro", "$20"]])
+        parsed = parse_commandcode(html)
+        self.assertTrue(parsed["complete"])
+        self.assertEqual([plan["name"] for plan in parsed["plans"]], ["Go", "Pro"])
 
     def test_script_and_style_content_never_becomes_cell_text(self):
         html = ("<table><tr><td>Go</td><td><script>inject <tr><td>$900</td></script>"

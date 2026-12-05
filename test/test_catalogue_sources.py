@@ -162,6 +162,17 @@ class KilocodeParserTests(unittest.TestCase):
         # The free platform tier is not a subscription and must not appear.
         self.assertNotIn("kilocode.individual", {p["id"] for p in result["plans"]})
 
+    def test_pricing_table_nested_in_layout_table_is_parsed_separately(self):
+        nested = ("<table><tr><td>Pricing options:</td><td><table>"
+                  "<tr><th>Plan</th><th>Individual</th><th>Teams</th><th>Enterprise</th></tr>"
+                  "<tr><td>Platform plan</td><td>Free</td><td>$15/user/month</td>"
+                  "<td>Custom</td></tr></table></td></tr></table>")
+        result = S.parse_kilocode(nested)
+        self.assertTrue(result["complete"])
+        teams = next(p for p in result["plans"] if p["id"] == "kilocode.teams")
+        self.assertEqual(teams["price"]["amount"], 15.0)
+        self.assertEqual(teams["price"]["per_unit"], "user")
+
     def test_a_custom_quoted_tier_is_noted_not_catalogued(self):
         result = S.parse_kilocode(self.example)
         self.assertIn("Sold by quote", result["note"])
@@ -207,6 +218,12 @@ class CommandcodeWindowConflictTests(unittest.TestCase):
             "| Go | $1 | $10 of usage | $2 | $5 |",
             "| Go | $1 | $10 of usage | $3 | $6 |")
         self.assertNotIn("conflicts", S.parse_commandcode(aligned))
+
+    def test_limits_header_after_an_intro_row_is_still_found(self):
+        table = ("<table><tr><td>Usage limits</td></tr>"
+                 "<tr><th>Plan</th><th>5-hour limit</th><th>Weekly limit</th></tr>"
+                 "<tr><td>Go</td><td>$2</td><td>$5</td></tr></table>")
+        self.assertEqual(S._commandcode_limits(table), {"go": ("$2", "$5")})
 
     def test_no_go_answer_means_no_conflict(self):
         without_faq = self.page.split("## Go plan")[0]

@@ -121,27 +121,41 @@ def _YEN_PREFIXED(match: re.Match[str]) -> str:
     return f"{match.group(1)}{match.group(2)}"
 
 
+class _TableRows:
+    def __init__(self) -> None:
+        self.rows: list[list[str]] = []
+        self.row: Optional[list[str]] = None
+        self.cell: Optional[list[str]] = None
+
+
 class _Rows(HTMLParser):
     SKIP = _Text.SKIP
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.table_depth = 0
-        self.row_depth: Optional[int] = None
-        self.row: Optional[list[str]] = None
-        self.cell: Optional[list[str]] = None
-        self.rows: list[list[str]] = []
+        # Keep each table's row and cell state separate. The root state also
+        # accepts bare <tr> fragments used by saved vendor excerpts.
+        self.tables = [_TableRows()]
+        self.table_stack = [self.tables[0]]
         self.skip_stack: list[str] = []
 
     def _finish_cell(self) -> None:
-        if self.row is not None and self.cell is not None:
-            self.row.append(_WS.sub(" ", " ".join(self.cell)).strip())
-            self.cell = None
+        table = self.table_stack[-1]
+        if table.row is not None and table.cell is not None:
+            table.row.append(_WS.sub(" ", " ".join(table.cell)).strip())
+            table.cell = None
 
     def _discard_row(self) -> None:
-        self.row = None
-        self.cell = None
-        self.row_depth = None
+        table = self.table_stack[-1]
+        table.row = None
+        table.cell = None
+
+    def _finish_row(self) -> None:
+        table = self.table_stack[-1]
+        self._finish_cell()
+        if table.row:
+            table.rows.append(table.row)
+        self._discard_row()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
         name = str(tag).lower()
@@ -153,22 +167,19 @@ class _Rows(HTMLParser):
             self.skip_stack.append(name)
             return
         if name == "table":
-            self.table_depth += 1
+            table = _TableRows()
+            self.tables.append(table)
+            self.table_stack.append(table)
             return
-        if self.row is None:
-            if name == "tr" and self.table_depth <= 1:
-                self.row = []
-                self.row_depth = self.table_depth
-            return
-        if self.row_depth != self.table_depth:
-            return
+        table = self.table_stack[-1]
         if name == "tr":
-            self._discard_row()
-            self.row = []
-            self.row_depth = self.table_depth
+            # HTML permits a row to end when the next row starts.
+            self._finish_row()
+            table.row = []
         elif name in ("td", "th"):
-            self._finish_cell()
-            self.cell = []
+            if table.row is not None:
+                self._finish_cell()
+                table.cell = []
 
     def handle_endtag(self, tag: str) -> None:
         name = str(tag).lower()
@@ -177,27 +188,30 @@ class _Rows(HTMLParser):
                 self.skip_stack.pop()
             return
         if name == "table":
-            if self.row is not None and self.row_depth == self.table_depth:
+            if len(self.table_stack) > 1:
+                # A table end is a truncation boundary: do not certify a row
+                # whose cells or row were cut off by malformed markup.
                 self._discard_row()
-            self.table_depth = max(0, self.table_depth - 1)
+                self.table_stack.pop()
+            else:
+                self._discard_row()
             return
-        if self.row is None or self.row_depth != self.table_depth:
+        table = self.table_stack[-1]
+        if table.row is None:
             return
         if name in ("td", "th"):
             self._finish_cell()
         elif name == "tr":
-            self._finish_cell()
-            if self.row:
-                self.rows.append(self.row)
-            self._discard_row()
+            self._finish_row()
 
     def handle_data(self, data: str) -> None:
-        if self.row is not None and self.cell is not None and not self.skip_stack:
-            self.cell.append(data)
+        table = self.table_stack[-1]
+        if table.row is not None and table.cell is not None and not self.skip_stack:
+            table.cell.append(data)
 
 
-def html_rows(html: str) -> list[list[str]]:
-    """Cell text of every ``<tr>`` in the fragment."""
+def html_tables(html: str) -> list[list[list[str]]]:
+    """Rows grouped by HTML table, so nested and unrelated cells stay separate."""
     raw = str(html or "")
     if len(raw) > MAX_HTML_CHARS:
         return []
@@ -207,16 +221,21 @@ def html_rows(html: str) -> list[list[str]]:
         parser.close()
     except Exception:
         return []
-    return parser.rows
+    return [table.rows for table in parser.tables if table.rows]
+
+
+def html_rows(html: str) -> list[list[str]]:
+    """Cell text of every ``<tr>`` in the fragment, grouped by table order."""
+    return [row for table in html_tables(html) for row in table]
 
 
 def table_by_headers(html: str, headers: list[str]) -> list[list[str]]:
     """Rows of the first table whose header cell set contains every header."""
-    rows = html_rows(html)
-    for index, row in enumerate(rows):
-        joined = " ".join(c.lower() for c in row)
-        if all(h.lower() in joined for h in headers):
-            return rows[index:]
+    for rows in html_tables(html):
+        for index, row in enumerate(rows):
+            joined = " ".join(c.lower() for c in row)
+            if all(h.lower() in joined for h in headers):
+                return rows[index:]
     return []
 
 
