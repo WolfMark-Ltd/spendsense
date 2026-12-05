@@ -8,12 +8,24 @@ catalogue-derived fee vanished from the fee summary and from the currency
 totals, so the member's monthly total simply looked smaller with nothing to say
 a subscription had been dropped.
 
-Each test below pins one link in that chain against the real 2026-12-02.1
-catalogue, so a future change that reintroduces the filter fails here rather
-than in someone's accounts.
+Two kinds of assertion live here, deliberately separated:
+
+* **Historical facts** are pinned to
+  ``fixtures/catalogue/financial-2026-12-02.1/plans.json`` — a byte-identical
+  copy of the approved catalogue (digest asserted below). They state what that
+  revision retired and what each retired plan was worth, so a later catalogue
+  revision cannot silently change the numbers they check, nor make them fail for
+  an unrelated reason. A regression must be reported as a regression.
+* **Current behaviour** is validated against the live ``catalogue/plans.json``,
+  so a newer catalogue still has to satisfy every invariant: validation, limits,
+  retention of whatever rows it retires, and unselectability of those rows.
+
+If the live catalogue ever contains no retired plans, the current-behaviour
+checks skip with a stated reason rather than passing vacuously.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -26,30 +38,63 @@ from wolfmark_ledger import plans_feed
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOGUE = ROOT / "catalogue" / "plans.json"
+FIXTURE = ROOT / "test" / "fixtures" / "catalogue" / "financial-2026-12-02.1" / "plans.json"
 AT = "2026-12-04T00:00:00+00:00"
 
-# The two rows the approved catalogue retires. Named explicitly so this file
-# states what it is protecting rather than discovering it at runtime.
+#: The approved revision these historical assertions describe, and its digest.
+PINNED_VERSION = "2026-12-02.1"
+PINNED_SHA256 = "867553567227451a48dfd3a53b63687e65eaf3d84c871036ecf1857baf36ca25"
+PINNED_PLANS = 66
+
+# The rows that revision retires. Named explicitly so this file states what it
+# is protecting rather than discovering it at runtime.
 RETIRED_PROVIDER = "commandcode.provider"
 RETIRED_CLINE = "cline-pass.standard"
 
+# What the pinned revision records for them.
+PROVIDER_FEE = 15.0
+PROVIDER_CURRENCY = "USD"
+PROVIDER_NAME = "Provider"
 
-def load_catalogue():
-    return json.loads(CATALOGUE.read_text(encoding="utf-8-sig"))
+# A third, healthy subscription so totals can be shown to be complete.
+HEALTHY_GOAT = "commandcode.goat"
+HEALTHY_CLAUDE = "anthropic.claude-max-5x"
+TOTAL_WITH_PROVIDER = {"USD/month": 125.0}
 
 
-def build_feed():
-    doc, problems = plans_feed.build_feed(load_catalogue(), generated_at=AT)
+def _read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def load_fixture():
+    """The pinned 2026-12-02.1 catalogue. Historical facts come from here."""
+    return _read(FIXTURE)
+
+
+def load_live_catalogue():
+    """The current catalogue. Structural and behavioural checks come from here."""
+    return _read(CATALOGUE)
+
+
+def feed_from(catalogue):
+    doc, problems = plans_feed.build_feed(catalogue, generated_at=AT)
     assert not problems, problems
     return doc
 
 
-def validated_feed():
-    """The published feed as the client parses it, or a hard failure."""
-    doc = build_feed()
+def built_fixture_feed():
+    return feed_from(load_fixture())
+
+
+def built_live_feed():
+    return feed_from(load_live_catalogue())
+
+
+def validated(doc):
+    """The feed as the client parses it, or a hard failure."""
     book, problems = live.validate_feed(json.loads(json.dumps(doc)))
     if problems or book is None:
-        raise AssertionError(f"published feed failed client validation: {problems}")
+        raise AssertionError(f"feed failed client validation: {problems}")
     return book
 
 
@@ -81,108 +126,133 @@ def measure(catalogue, accounts):
     return cards, summary
 
 
-class PlanIdentitySurvivesRefresh(unittest.TestCase):
-    """1. Existing plan identity survives a feed refresh."""
+def retired_ids(catalogue):
+    return {p["id"] for p in catalogue["plans"]
+            if (p.get("verification") or {}).get("status") == "retired"}
+
+
+class PinnedFixtureIsTheApprovedRevision(unittest.TestCase):
+    """The pin itself: without this, every historical assertion below is unfounded."""
+
+    def test_fixture_matches_the_approved_digest(self):
+        digest = hashlib.sha256(FIXTURE.read_bytes()).hexdigest()
+        self.assertEqual(digest, PINNED_SHA256,
+                         "the pinned financial fixture is not the approved revision")
+
+    def test_fixture_is_the_expected_revision(self):
+        book = load_fixture()
+        self.assertEqual(book["catalogue_version"], PINNED_VERSION)
+        self.assertEqual(len(book["plans"]), PINNED_PLANS)
+
+    def test_fixture_still_contains_the_rows_it_protects(self):
+        retired = retired_ids(load_fixture())
+        self.assertIn(RETIRED_PROVIDER, retired)
+        self.assertIn(RETIRED_CLINE, retired)
+
+
+class HistoricPlanIdentitySurvivesRefresh(unittest.TestCase):
+    """1. Existing plan identity survives a feed refresh (pinned revision)."""
 
     def test_retired_plan_is_published(self):
-        ids = {entry["id"] for entry in build_feed()["plans"]}
+        ids = {entry["id"] for entry in built_fixture_feed()["plans"]}
         self.assertIn(RETIRED_PROVIDER, ids)
         self.assertIn(RETIRED_CLINE, ids)
 
     def test_retired_plan_keeps_its_retired_status_in_the_feed(self):
-        by_id = {entry["id"]: entry for entry in build_feed()["plans"]}
+        by_id = {entry["id"]: entry for entry in built_fixture_feed()["plans"]}
         for plan_id in (RETIRED_PROVIDER, RETIRED_CLINE):
             self.assertEqual(by_id[plan_id]["verification"]["status"], "retired")
 
     def test_existing_membership_keeps_its_plan_identity(self):
-        cards, _ = measure(build_feed(), [account(RETIRED_PROVIDER)])
+        cards, _ = measure(built_fixture_feed(), [account(RETIRED_PROVIDER)])
         card = cards["accounts"][0]
         self.assertEqual((card.get("plan") or {}).get("id"), RETIRED_PROVIDER)
-        self.assertEqual((card.get("plan") or {}).get("name"), "Provider")
+        self.assertEqual((card.get("plan") or {}).get("name"), PROVIDER_NAME)
 
     def test_identity_is_identical_between_bundled_and_published(self):
         """The refresh must not change what the member's plan resolves to."""
-        bundled, _ = measure(load_catalogue(), [account(RETIRED_PROVIDER)])
-        published, _ = measure(build_feed(), [account(RETIRED_PROVIDER)])
+        bundled, _ = measure(load_fixture(), [account(RETIRED_PROVIDER)])
+        published, _ = measure(built_fixture_feed(), [account(RETIRED_PROVIDER)])
         self.assertEqual((bundled["accounts"][0].get("plan") or {}).get("id"),
                          (published["accounts"][0].get("plan") or {}).get("id"))
 
 
-class FeesSurviveRefresh(unittest.TestCase):
-    """2. Catalogue-derived and overridden fees survive."""
+class HistoricFeesSurviveRefresh(unittest.TestCase):
+    """2. Catalogue-derived and overridden fees survive (pinned revision)."""
 
     def test_catalogue_derived_fee_survives(self):
-        cards, _ = measure(build_feed(), [account(RETIRED_PROVIDER)])
-        effective = ((cards["accounts"][0].get("fee") or {}).get("effective")) or {}
-        self.assertEqual(effective.get("amount"), 15.0)
-        self.assertEqual(effective.get("currency"), "USD")
-        self.assertEqual((cards["accounts"][0].get("fee") or {}).get("basis"),
-                         "catalogue")
+        cards, _ = measure(built_fixture_feed(), [account(RETIRED_PROVIDER)])
+        fee = cards["accounts"][0].get("fee") or {}
+        effective = fee.get("effective") or {}
+        self.assertEqual(effective.get("amount"), PROVIDER_FEE)
+        self.assertEqual(effective.get("currency"), PROVIDER_CURRENCY)
+        self.assertEqual(fee.get("basis"), "catalogue")
 
     def test_overridden_fee_survives(self):
-        accounts = [account(RETIRED_PROVIDER, [override(15.0, "provider")])]
-        cards, _ = measure(build_feed(), accounts)
+        accounts = [account(RETIRED_PROVIDER, [override(PROVIDER_FEE, "provider")])]
+        cards, _ = measure(built_fixture_feed(), accounts)
         fee = cards["accounts"][0].get("fee") or {}
-        self.assertEqual((fee.get("effective") or {}).get("amount"), 15.0)
+        self.assertEqual((fee.get("effective") or {}).get("amount"), PROVIDER_FEE)
         self.assertEqual((fee.get("effective") or {}).get("source"), "account_override")
 
     def test_overridden_fee_still_survives_when_it_differs_from_catalogue(self):
-        """A member paying a legacy amount keeps that amount, not the new one."""
+        """A member paying a legacy amount keeps that amount, not the catalogue one."""
         accounts = [account(RETIRED_PROVIDER, [override(12.5, "legacy")])]
-        cards, _ = measure(build_feed(), accounts)
+        cards, _ = measure(built_fixture_feed(), accounts)
         self.assertEqual(((cards["accounts"][0].get("fee") or {}).get("effective")
                           or {}).get("amount"), 12.5)
 
     def test_fee_is_identical_between_bundled_and_published(self):
-        for overrides in (None, [override(15.0, "provider")]):
+        for overrides in (None, [override(PROVIDER_FEE, "provider")]):
             accounts = [account(RETIRED_PROVIDER, overrides)]
-            bundled, _ = measure(load_catalogue(), accounts)
-            published, _ = measure(build_feed(), accounts)
+            bundled, _ = measure(load_fixture(), accounts)
+            published, _ = measure(built_fixture_feed(), accounts)
             self.assertEqual(
                 (bundled["accounts"][0].get("fee") or {}).get("effective"),
                 (published["accounts"][0].get("fee") or {}).get("effective"))
 
 
-class SummariesAndEconomicsStayAccurate(unittest.TestCase):
-    """3. Fee summaries and economics remain accurate."""
+class HistoricSummariesAndEconomicsStayAccurate(unittest.TestCase):
+    """3. Fee summaries and economics remain accurate (pinned revision)."""
 
     def test_fee_summary_lists_the_retired_plan(self):
-        _, summary = measure(build_feed(), [account(RETIRED_PROVIDER)])
+        _, summary = measure(built_fixture_feed(), [account(RETIRED_PROVIDER)])
         plan_ids = {entry["plan_id"] for entry in summary["fees"]}
         self.assertIn(RETIRED_PROVIDER, plan_ids)
 
     def test_currency_totals_match_between_bundled_and_published(self):
-        accounts = [account(RETIRED_PROVIDER), account("commandcode.goat"),
-                    account("anthropic.claude-max-5x")]
-        _, bundled = measure(load_catalogue(), accounts)
-        _, published = measure(build_feed(), accounts)
+        accounts = [account(RETIRED_PROVIDER), account(HEALTHY_GOAT),
+                    account(HEALTHY_CLAUDE)]
+        _, bundled = measure(load_fixture(), accounts)
+        _, published = measure(built_fixture_feed(), accounts)
         self.assertEqual(bundled["totals_by_currency_period"],
                          published["totals_by_currency_period"])
         # And the total is not silently short by the retired subscription.
-        self.assertEqual(published["totals_by_currency_period"], {"USD/month": 125.0})
+        self.assertEqual(published["totals_by_currency_period"], TOTAL_WITH_PROVIDER)
 
     def test_retired_plan_contributes_its_fee_to_the_total(self):
-        _, summary = measure(build_feed(), [account(RETIRED_PROVIDER)])
-        self.assertEqual(summary["totals_by_currency_period"], {"USD/month": 15.0})
+        _, summary = measure(built_fixture_feed(), [account(RETIRED_PROVIDER)])
+        self.assertEqual(summary["totals_by_currency_period"],
+                         {"USD/month": PROVIDER_FEE})
 
     def test_unpriced_retired_plan_adds_no_invented_fee(self):
         """Retention must not turn an unpriced plan into a priced one."""
-        _, summary = measure(build_feed(), [account(RETIRED_CLINE)])
+        _, summary = measure(built_fixture_feed(), [account(RETIRED_CLINE)])
         self.assertEqual(summary["totals_by_currency_period"], {})
 
     def test_economics_resolves_the_retired_plan(self):
         from wolfmark_ledger import economics
-        book = validated_feed()
-        resolved = economics._plan_for(account(RETIRED_PROVIDER), book)
+        resolved = economics._plan_for(account(RETIRED_PROVIDER),
+                                       validated(built_fixture_feed()))
         self.assertIsNotNone(resolved)
         self.assertEqual(resolved.get("id"), RETIRED_PROVIDER)
 
 
-class RetiredPlansCannotBeNewlySelected(unittest.TestCase):
-    """4. Retired plans cannot be newly selected."""
+class HistoricRetiredPlansCannotBeNewlySelected(unittest.TestCase):
+    """4. Retired plans cannot be newly selected (pinned revision)."""
 
     def test_retired_plan_is_not_eligible_for_selection(self):
-        book = validated_feed()
+        book = validated(built_fixture_feed())
         for plan_id in (RETIRED_PROVIDER, RETIRED_CLINE):
             family = plan_id.split(".")[0]
             eligible, excluded = mem.selectable_plans(book, family)
@@ -191,7 +261,7 @@ class RetiredPlansCannotBeNewlySelected(unittest.TestCase):
             self.assertTrue(any(p["id"] == plan_id for p in excluded))
 
     def test_eligibility_states_why_the_plan_is_excluded(self):
-        book = validated_feed()
+        book = validated(built_fixture_feed())
         _, excluded = mem.selectable_plans(book, "commandcode")
         row = next(p for p in excluded if p["id"] == RETIRED_PROVIDER)
         self.assertFalse(row["eligibility"]["eligible"])
@@ -200,37 +270,63 @@ class RetiredPlansCannotBeNewlySelected(unittest.TestCase):
 
     def test_publishing_the_row_does_not_make_it_selectable(self):
         """Retention and selectability are independent: prove the link."""
-        book = validated_feed()
+        book = validated(built_fixture_feed())
         self.assertIn(RETIRED_PROVIDER, mem.plan_index(book))
         eligible, _ = mem.selectable_plans(book, "commandcode")
         self.assertNotIn(RETIRED_PROVIDER, [p["id"] for p in eligible])
 
     def test_a_non_retired_plan_in_the_same_family_is_still_selectable(self):
-        book = validated_feed()
+        book = validated(built_fixture_feed())
         eligible, _ = mem.selectable_plans(book, "commandcode")
-        self.assertIn("commandcode.goat", [p["id"] for p in eligible])
+        self.assertIn(HEALTHY_GOAT, [p["id"] for p in eligible])
 
 
-class ValidationAndLimitsHold(unittest.TestCase):
-    """5. Feed validation and size limits remain satisfied."""
+class CurrentCatalogueHoldsTheSameInvariants(unittest.TestCase):
+    """5. The live catalogue still satisfies every invariant.
+
+    These are the checks that must survive catalogue revisions. Nothing here
+    asserts historical prices: it asserts structure and behaviour.
+    """
 
     def test_generated_feed_passes_client_validation(self):
-        book = validated_feed()
-        self.assertEqual(len(book["plans"]), len(build_feed()["plans"]))
+        doc = built_live_feed()
+        book = validated(doc)
+        self.assertEqual(len(book["plans"]), len(doc["plans"]))
 
     def test_feed_is_within_the_client_size_limit(self):
-        encoded = json.dumps(build_feed()).encode()
-        limit = live.FEED_MAX_BYTES
-        self.assertLessEqual(len(encoded), limit,
-                             f"feed is {len(encoded)} bytes, client limit {limit}")
+        encoded = json.dumps(built_live_feed()).encode()
+        self.assertLessEqual(len(encoded), live.FEED_MAX_BYTES,
+                             f"feed is {len(encoded)} bytes, client limit "
+                             f"{live.FEED_MAX_BYTES}")
 
     def test_feed_is_within_the_plan_count_limit(self):
-        doc = build_feed()
-        self.assertLessEqual(len(doc["plans"]), live.FEED_MAX_ITEMS)
+        self.assertLessEqual(len(built_live_feed()["plans"]), live.FEED_MAX_ITEMS)
 
     def test_every_catalogue_row_is_published(self):
-        raw = load_catalogue()
-        self.assertEqual(len(build_feed()["plans"]), len(raw["plans"]))
+        catalogue = load_live_catalogue()
+        self.assertEqual(len(built_live_feed()["plans"]), len(catalogue["plans"]))
+
+    def test_no_retired_row_the_catalogue_records_is_withheld(self):
+        catalogue = load_live_catalogue()
+        expected = retired_ids(catalogue)
+        if not expected:
+            self.skipTest("the live catalogue retires no plans; nothing to retain")
+        published = {entry["id"] for entry in built_live_feed()["plans"]
+                     if entry["verification"]["status"] == "retired"}
+        self.assertEqual(published, expected,
+                         "every retired catalogue row must be published")
+
+    def test_retired_rows_in_the_live_catalogue_are_unselectable(self):
+        book = validated(built_live_feed())
+        expected = retired_ids(load_live_catalogue())
+        if not expected:
+            self.skipTest("the live catalogue retires no plans; nothing to check")
+        for plan_id in expected:
+            family = plan_id.split(".")[0]
+            eligible, excluded = mem.selectable_plans(book, family)
+            self.assertNotIn(plan_id, [p["id"] for p in eligible],
+                             f"{plan_id} is retired but offered for selection")
+            self.assertIn(plan_id, [p["id"] for p in excluded])
 
     def test_over_limit_is_reported_not_silently_truncated(self):
         many = [{"id": f"p-{i:03d}", "provider_family": "demo",
