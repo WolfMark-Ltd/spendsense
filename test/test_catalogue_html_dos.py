@@ -13,6 +13,7 @@ of the same shape must still parse.
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ import unittest
 from argparse import Namespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -222,19 +224,33 @@ def _worker(kind: str) -> None:
 
 class CatalogueHtmlDosTests(unittest.TestCase):
     def _expect_within_budget(self, kind: str) -> None:
-        try:
-            completed = subprocess.run(
-                [sys.executable, str(Path(__file__).resolve()), "--worker", kind],
-                cwd=ROOT,
-                timeout=BUDGET_SECONDS,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            self.fail(
-                f"{kind} did not finish within {BUDGET_SECONDS:.0f}s; "
-                "unclosed table tags still backtrack")
+        fetch_worker = kind in {"fetch-kilo", "fetch-command", "fetch-go"}
+        proxy_names = (
+            "http_proxy", "https_proxy", "all_proxy", "ftp_proxy",
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY",
+        )
+        proxy_environment = {name: "http://127.0.0.1:1" for name in proxy_names}
+        proxy_environment.update({"no_proxy": "", "NO_PROXY": ""})
+        with patch.dict(os.environ, proxy_environment if fetch_worker else {}):
+            child_environment = os.environ.copy() if fetch_worker else None
+            if child_environment is not None:
+                child_environment.update({name: "" for name in proxy_names})
+                child_environment["no_proxy"] = "127.0.0.1,localhost,::1"
+                child_environment["NO_PROXY"] = "127.0.0.1,localhost,::1"
+            try:
+                completed = subprocess.run(
+                    [sys.executable, str(Path(__file__).resolve()), "--worker", kind],
+                    cwd=ROOT,
+                    env=child_environment,
+                    timeout=BUDGET_SECONDS,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                self.fail(
+                    f"{kind} did not finish within {BUDGET_SECONDS:.0f}s; "
+                    "unclosed table tags still backtrack")
         self.assertEqual(
             completed.returncode, 0,
             f"{kind} exited {completed.returncode}\n{completed.stdout}\n{completed.stderr}")
