@@ -78,4 +78,4 @@ def read_limited(response, max_bytes: int) -> bytes:
         if not chunk:
             return bytes(data)
         data.extend(chunk)
-    raise ValueError(f"response exceeds the {max_bytes}-byte limit")
+    raise ValueError(f"response exceeds the size cap ({max_bytes} bytes)")
