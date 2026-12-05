@@ -268,6 +268,7 @@ from uuid import uuid4
 REVISION = "FULL_40_CHARACTER_COMMIT_SHA"
 EXPECTED = "REVIEWED_64_CHARACTER_SHA256"
 TARGET = Path(r"ABSOLUTE_PATH_TO_INSTALLED_PLUGIN_JS").expanduser()
+MAX_BYTES = 16 * 1024 * 1024
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -287,7 +288,9 @@ url = (
     + REVISION + "/desktop/plugin.js"
 )
 with urlopen(url, timeout=30) as response:
-    source = response.read()
+    source = response.read(MAX_BYTES + 1)
+if len(source) > MAX_BYTES:
+    raise SystemExit("Download exceeds the size cap; no replacement.")
 if digest(source) != EXPECTED:
     raise SystemExit("Downloaded pinned source hash mismatch; no replacement.")
 print("Pinned source verified:", EXPECTED)
