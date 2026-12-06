@@ -21,11 +21,12 @@ from pathlib import Path
 from threading import Lock, Thread
 from time import monotonic
 from typing import Any, Mapping, Optional
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from . import membership as mem
 from . import news as news_mod
 from .filelock import locked as _locked
+from .pinned_http import open_pinned
 # The cache helpers live in wolfmark_ledger.news so the two feeds share one
 # atomic read/write discipline rather than a copy that could drift.
 from .news import _atomic_write_json, _now_iso, _read_json, _resolve
@@ -262,7 +263,7 @@ def fetch_central(*, data_dir: Optional[Path | str] = None,
         fetched_ok = True
         fetched: dict[str, Any] = {}
         try:
-            with urlopen(request, timeout=FEED_TIMEOUT) as response:  # noqa: S310 - fixed https host
+            with open_pinned(request, timeout=FEED_TIMEOUT) as response:
                 body = response.read(FEED_MAX_BYTES + 1)
             if len(body) > FEED_MAX_BYTES:
                 raise ValueError("feed exceeds the size cap")
