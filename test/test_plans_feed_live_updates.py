@@ -16,6 +16,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from wolfmark_ledger import membership_api as api
 from wolfmark_ledger import membership_live as live
@@ -53,6 +54,15 @@ class LiveUpdatesCachedFeedTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.data = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        # The bundled catalogue is a repository file that a future release will
+        # change. These tests describe one historical revision, so the bundled
+        # copy is pinned to the same fixture: otherwise a later bundled catalogue
+        # could satisfy (or defeat) an assertion for reasons unrelated to the
+        # cached feed being tested.
+        patcher = mock.patch.object(api, "load_plans", lambda *a, **k: fixture_book())
+        patcher.start()
+        self.addCleanup(patcher.stop)
         book = fixture_book()
         # A published feed exactly as the publisher would build it.
         from wolfmark_ledger import plans_feed
@@ -62,9 +72,6 @@ class LiveUpdatesCachedFeedTest(unittest.TestCase):
 
         live.cache_path(self.data).write_text(json.dumps(cache_document(published)))
         self._write_settings(live_updates=True)
-
-    def tearDown(self):
-        self._tmp.cleanup()
 
     def _write_settings(self, *, live_updates):
         from wolfmark_ledger import news as news_mod
@@ -124,24 +131,47 @@ class LiveUpdatesCachedFeedTest(unittest.TestCase):
         self.assertEqual(summary["totals_by_currency_period"], TOTAL_WITH_PROVIDER)
         self.assertIn(RETIRED_PROVIDER, {e["plan_id"] for e in summary["fees"]})
 
-    def test_reconfirmation_does_not_propose_a_replacement_for_a_retired_plan(self):
-        """The cached feed must not turn retention into a 'switch plan' prompt.
+    def test_reconfirmation_never_proposes_a_retired_plan(self):
+        """The cached feed must not turn retention into advice to re-buy a dead plan.
 
-        The provider still reports a live tier ("Goat"), which is exactly the case
-        that produced a wrong suggestion before: with the retired row resolvable
-        again, the saved plan was found and compared, and the member was asked to
-        move to commandcode.pro.
+        A retired plan is now resolvable in the cached book, so it could be
+        proposed. The provider reporting a label that names only the retired plan
+        must produce no prompt.
         """
+        book = fixture_book()
+        row = next(p for p in book["plans"] if p["id"] == HEALTHY_GOAT)
+        store = self._store([{"id": "a-goat", "family": row["provider_family"],
+                              "plan_id": HEALTHY_GOAT,
+                              "billing_arrangement": "subscription"}])
+        payload = api.accounts_payload(
+            path=store, data_dir=self.data, at=AT,
+            native_snapshots={"commandcode": {"state": "ok", "plan": "Provider"}})
+        card = payload["accounts"][0]
+        self.assertIn("plan_reconfirmation", card)
+        self.assertIsNone(card["plan_reconfirmation"],
+                          "a retired plan must never be proposed")
+
+    def test_a_member_on_a_retired_plan_can_move_to_a_live_tier(self):
+        """Retired -> current is a legitimate reconfirmation through the cache."""
         book = fixture_book()
         store = self._store([with_member_on_retired_plan(book)])
         payload = api.accounts_payload(
             path=store, data_dir=self.data, at=AT,
             native_snapshots={"commandcode": {"state": "ok", "plan": "Goat"}})
-        card = payload["accounts"][0]
-        # Guard against asserting on a field name that does not exist.
-        self.assertIn("plan_reconfirmation", card)
-        self.assertIsNone(card["plan_reconfirmation"],
-                          "a retired plan must never be replaced")
+        flag = payload["accounts"][0]["plan_reconfirmation"]
+        self.assertIsNotNone(flag, "moving off a retired plan must be offered")
+        assert flag is not None
+        self.assertEqual(flag["suggested_plan_id"], HEALTHY_GOAT)
+        self.assertEqual(flag["saved_plan_id"], RETIRED_PROVIDER)
+
+    def test_a_member_on_a_retired_plan_sees_no_prompt_when_nothing_changed(self):
+        """Retired -> same retired produces no prompt."""
+        book = fixture_book()
+        store = self._store([with_member_on_retired_plan(book)])
+        payload = api.accounts_payload(
+            path=store, data_dir=self.data, at=AT,
+            native_snapshots={"commandcode": {"state": "ok", "plan": "Provider"}})
+        self.assertIsNone(payload["accounts"][0]["plan_reconfirmation"])
 
     def test_a_current_plan_is_still_reconfirmed_against_a_live_tier(self):
         """The guard must be narrow: current-tier reconfirmation keeps working."""

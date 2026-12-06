@@ -271,16 +271,90 @@ class HistoricSummariesAndEconomicsStayAccurate(unittest.TestCase):
         self.assertEqual(summary["totals_by_currency_period"], {})
 
     def test_retired_plan_is_never_proposed_as_a_replacement(self):
-        """Retention must not turn into 'switch plan' advice for a prior purchase."""
-        account_row = account(RETIRED_PROVIDER)
-        for reported in ("Provider", "Goat", "Max 20x"):
+        """A retired plan must not become advice to re-buy it.
+
+        The saved plan is not exempt, so this checks the *candidate*: a member on
+        a current plan whose provider reports a label naming only a retired plan
+        gets no prompt.
+        """
+        book = validated(built_fixture_feed())
+        for reported in ("Provider",):
             self.assertIsNone(
-                mem.plan_reconfirmation(account_row, validated(built_fixture_feed()),
-                                        {"plan": reported}),
-                f"a retired plan must not be reconfirmed against {reported!r}")
+                mem.plan_reconfirmation(account(HEALTHY_GOAT), book, {"plan": reported}),
+                f"a retired plan must not be proposed for {reported!r}")
+
+    def test_a_current_plan_is_not_reconfirmed_towards_a_retired_plan(self):
+        """Current -> retired: the retired row is resolvable but never suggested."""
+        book = validated(built_fixture_feed())
+        self.assertIsNone(
+            mem.plan_reconfirmation(account(HEALTHY_GOAT), book, {"plan": "Provider"}),
+            "a retired plan must never be proposed for a current plan")
+
+    def test_retired_plan_can_be_reconfirmed_onto_a_current_tier(self):
+        """Retired -> current: moving off a dead plan is a legitimate reconfirmation."""
+        book = validated(built_fixture_feed())
+        flag = mem.plan_reconfirmation(account(RETIRED_PROVIDER), book, {"plan": "Goat"})
+        self.assertIsNotNone(flag, "a member on a retired plan may move to a live one")
+        assert flag is not None
+        self.assertTrue(flag["required"])
+        self.assertEqual(flag["suggested_plan_id"], HEALTHY_GOAT)
+        self.assertEqual(flag["saved_plan_id"], RETIRED_PROVIDER)
+
+    def test_retired_plan_reported_unchanged_is_not_flagged(self):
+        """Retired -> same retired: nothing changed, so no prompt."""
+        book = validated(built_fixture_feed())
+        self.assertIsNone(
+            mem.plan_reconfirmation(account(RETIRED_PROVIDER), book, {"plan": PROVIDER_NAME}))
+
+    def test_ambiguous_label_fallback_ignores_retired_candidates(self):
+        """The no-single-candidate branch must not recognise a retired-only label.
+
+        Uses a small synthetic family: two retired rows share the label
+        "Legacy", so there is no exact match and more than one alias candidate —
+        exactly the shape that reaches the fallback. In the real commandcode
+        catalogue every such label also substring-matches the live "Pro" plan,
+        which would mask the behaviour under test.
+        """
+        def row(plan_id, name, status):
+            return {"id": plan_id, "provider_family": "demo", "name": name,
+                    "price": {"amount": 5.0, "currency": "USD", "period": "month"},
+                    "verification": {"status": status}}
+
+        book = {"catalogue_version": "t-1", "plans": [
+            row("demo.current", "Current", "verified"),
+            row("demo.legacy-one", "Legacy One", "retired"),
+            row("demo.legacy-two", "Legacy Two", "retired"),
+        ], "sources": []}
+        saved = {"id": "a", "family": "demo", "plan_id": "demo.current",
+                 "billing_arrangement": "subscription"}
+
+        # Confirm the fallback is what this case exercises, not an earlier return.
+        proposal = mem.propose_plan({"plan": "Legacy"}, book, "demo") or {}
+        self.assertIsNone(proposal.get("plan_id"), "the label must reach the fallback")
+        self.assertEqual(proposal.get("confidence"), "none")
+
+        # Only retired rows recognise "Legacy". Excluding them means no prompt.
+        self.assertIsNone(
+            mem.plan_reconfirmation(saved, book, {"plan": "Legacy"}),
+            "a retired-only label must not prompt")
+
+        # Control: the same shape with live rows still prompts, proving the branch
+        # is exercised rather than skipped for an unrelated reason.
+        live_only = {"catalogue_version": "t-1", "plans": [
+            row("demo.current", "Current", "verified"),
+            row("demo.other-one", "Other One", "verified"),
+            row("demo.other-two", "Other Two", "verified"),
+        ], "sources": []}
+        other = {"id": "b", "family": "demo", "plan_id": "demo.current",
+                 "billing_arrangement": "subscription"}
+        control = mem.propose_plan({"plan": "Other"}, live_only, "demo") or {}
+        self.assertIsNone(control.get("plan_id"))
+        self.assertIsNotNone(
+            mem.plan_reconfirmation(other, live_only, {"plan": "Other"}),
+            "a live-only ambiguous label still reconfirms")
 
     def test_a_current_plan_is_still_reconfirmed_against_a_live_tier(self):
-        """The retired-plan guard is narrow: current tiers still reconfirm."""
+        """Current -> different current: the ordinary case still works."""
         book = validated(built_fixture_feed())
         flag = mem.plan_reconfirmation(account(HEALTHY_GOAT), book, {"plan": "Max 20x"})
         self.assertIsNotNone(flag, "a current plan reported under another tier must flag")
