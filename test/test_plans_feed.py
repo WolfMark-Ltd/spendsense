@@ -82,17 +82,9 @@ class BuildFeedTests(unittest.TestCase):
         statuses = {entry["verification"]["status"]
                     for entry in doc["plans"]}
         self.assertTrue({"verified", "provisional", "unverified"} & statuses)
-
-        # Anchor the retention claim: the shipped catalogue does contain retired
-        # rows, and every one of them must be published. Without this the check
-        # below proves nothing whenever a catalogue happens to contain none.
-        recorded_retired = {p["id"] for p in raw["plans"]
-                            if (p.get("verification") or {}).get("status") == "retired"}
-        published_retired = {entry["id"] for entry in doc["plans"]
-                             if entry["verification"]["status"] == "retired"}
-        self.assertTrue(recorded_retired,
-                        "fixture catalogue has no retired rows to test")
-        self.assertEqual(published_retired, recorded_retired)
+        # Every row the catalogue carries is published, whatever its status. What
+        # "retired" means for a specific revision is pinned in
+        # test_plans_feed_retention.py, not asserted against this mutable catalogue.
         self.assertEqual(len(doc["plans"]), len(raw["plans"]))
 
         book, check = live.validate_feed(json.loads(json.dumps(doc)))

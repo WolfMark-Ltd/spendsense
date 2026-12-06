@@ -1117,6 +1117,12 @@ def plan_reconfirmation(membership: Mapping[str, Any], catalogue: Mapping[str, A
     family = str(membership.get("family") or "")
     index = plan_index(catalogue)
     saved = index.get(saved_id)
+    if (saved or {}).get("verification", {}).get("status") == "retired":
+        # A retired plan is never replaced. It stays the member's record and keeps
+        # resolving for display and fees; suggesting a current tier would ask them
+        # to re-buy a plan that no longer exists, or flag them for doing nothing
+        # wrong. Only a *current* plan can be reconfirmed against a live tier.
+        return None
     label = _slug(label_raw)
     if saved and label in (_slug(saved.get("name")), _slug(saved_id.split(".")[-1])):
         return None

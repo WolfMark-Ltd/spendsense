@@ -119,8 +119,20 @@ def override(amount, tag, currency="USD"):
             "recorded_at": "2026-10-01T09:00:00Z"}
 
 
-def account(plan_id, fee_overrides=None):
-    record = {"id": f"a-{plan_id}", "family": plan_id.split(".")[0],
+def family_of(plan_id, catalogue):
+    """The row's own provider_family, which the feed schema makes mandatory."""
+    row = next(p for p in catalogue["plans"] if p["id"] == plan_id)
+    return row["provider_family"]
+
+
+def account(plan_id, fee_overrides=None, *, catalogue=None):
+    """A stored membership whose family is taken from the catalogue row.
+
+    Deriving the family from the plan id would encode an assumption the product
+    does not make: `provider_family` is a required feed field precisely because
+    the id prefix is not authoritative.
+    """
+    record = {"id": f"a-{plan_id}", "family": family_of(plan_id, catalogue or load_fixture()),
               "plan_id": plan_id, "billing_arrangement": "subscription",
               "label": f"{plan_id} account"}
     if fee_overrides:
@@ -258,6 +270,23 @@ class HistoricSummariesAndEconomicsStayAccurate(unittest.TestCase):
         _, summary = measure(built_fixture_feed(), [account(RETIRED_CLINE)])
         self.assertEqual(summary["totals_by_currency_period"], {})
 
+    def test_retired_plan_is_never_proposed_as_a_replacement(self):
+        """Retention must not turn into 'switch plan' advice for a prior purchase."""
+        account_row = account(RETIRED_PROVIDER)
+        for reported in ("Provider", "Goat", "Max 20x"):
+            self.assertIsNone(
+                mem.plan_reconfirmation(account_row, validated(built_fixture_feed()),
+                                        {"plan": reported}),
+                f"a retired plan must not be reconfirmed against {reported!r}")
+
+    def test_a_current_plan_is_still_reconfirmed_against_a_live_tier(self):
+        """The retired-plan guard is narrow: current tiers still reconfirm."""
+        book = validated(built_fixture_feed())
+        flag = mem.plan_reconfirmation(account(HEALTHY_GOAT), book, {"plan": "Max 20x"})
+        self.assertIsNotNone(flag, "a current plan reported under another tier must flag")
+        assert flag is not None  # narrowed for the type checker; asserted above
+        self.assertTrue(flag["required"])
+
     def test_economics_resolves_the_retired_plan(self):
         from wolfmark_ledger import economics
         resolved = economics._plan_for(account(RETIRED_PROVIDER),
@@ -271,9 +300,9 @@ class HistoricRetiredPlansCannotBeNewlySelected(unittest.TestCase):
 
     def test_retired_plan_is_not_eligible_for_selection(self):
         book = validated(built_fixture_feed())
+        rows = {entry["id"]: entry for entry in book["plans"]}
         for plan_id in (RETIRED_PROVIDER, RETIRED_CLINE):
-            family = plan_id.split(".")[0]
-            eligible, excluded = mem.selectable_plans(book, family)
+            eligible, excluded = mem.selectable_plans(book, rows[plan_id]["provider_family"])
             self.assertFalse(any(p["id"] == plan_id for p in eligible),
                              f"{plan_id} is retired but offered for selection")
             self.assertTrue(any(p["id"] == plan_id for p in excluded))
@@ -339,9 +368,9 @@ class CurrentCatalogueHoldsTheSameInvariants(unittest.TestCase):
         expected = retired_ids(load_live_catalogue())
         if not expected:
             self.skipTest("the live catalogue retires no plans; nothing to check")
+        rows = {entry["id"]: entry for entry in book["plans"]}
         for plan_id in expected:
-            family = plan_id.split(".")[0]
-            eligible, excluded = mem.selectable_plans(book, family)
+            eligible, excluded = mem.selectable_plans(book, rows[plan_id]["provider_family"])
             self.assertNotIn(plan_id, [p["id"] for p in eligible],
                              f"{plan_id} is retired but offered for selection")
             self.assertIn(plan_id, [p["id"] for p in excluded])
