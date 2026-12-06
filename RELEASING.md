@@ -31,7 +31,7 @@ assets have separate terms in BRANDING.md.
 
 ## Release identity and the pairing contract
 
-The current source declares `0.6.67` in `plugin.yaml`, `PLUGIN_VERSION`,
+The current source declares `0.6.77` in `plugin.yaml`, `PLUGIN_VERSION`,
 `dashboard/manifest.json`, `plugin_api.VERSION` and the README version badge.
 PR #125 merged as `0.6.45`; PR #126 was cut from `0.6.44` main before that
 merge and reused the number, so the release identity advanced to `0.6.46`
@@ -49,7 +49,10 @@ from `0.6.58` by one patch for each of the merged product PRs #143, #144 and #14
 the coordinated `0.6.61` identity lands only in final PR #145. The following
 wave advances from `0.6.61` by one patch for each of the merged product PRs
 #146, #147, #148, #149 and #150, plus this final WP61 PR #152; the coordinated
-`0.6.67` identity lands only in final PR #152.
+`0.6.67` identity lands only in final PR #152. The catch-up wave advances from
+`0.6.67` by one patch for each of the merged product PRs #154, #138, #108, #155,
+#159, #156, #164, #171, #172 and #173; the coordinated `0.6.77` identity lands in
+this catch-up PR, which carries no functional change.
 The UAT correction wave advances from `0.6.34` by one patch for each of
 PRs #112, #113, #114 and #115, with the bump landing in the final Sidebar PR.
 The coordinated release wave advances from `0.6.25` by one patch for each
