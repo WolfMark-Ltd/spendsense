@@ -1095,6 +1095,11 @@ def propose_plan(snapshot: Mapping[str, Any] | None, catalogue: Mapping[str, Any
             "requires_confirmation": True, "candidates": [p["id"] for p in candidates]}
 
 
+def _is_retired(plan: Mapping[str, Any] | None) -> bool:
+    """Whether a catalogue row is retired (and so must not be proposed)."""
+    return bool(plan) and (plan.get("verification") or {}).get("status") == "retired"
+
+
 def plan_reconfirmation(membership: Mapping[str, Any], catalogue: Mapping[str, Any] | None,
                         snapshot: Mapping[str, Any] | None = None) -> Optional[dict[str, Any]]:
     """Flag a saved plan that the provider no longer reports, without changing it.
@@ -1104,6 +1109,12 @@ def plan_reconfirmation(membership: Mapping[str, Any], catalogue: Mapping[str, A
     A flag is returned only when that mapping confidently names a different
     plan; an unrecognised label proves nothing and flags nothing. A
     user-defined plan is the owner's own record and is never flagged.
+
+    A *retired* plan is never proposed as the replacement. Retention keeps
+    retired rows in the published catalogue so an existing membership still
+    resolves its plan and fee; that must not turn a dead plan into advice to
+    re-buy it. The saved plan itself is not exempt: moving off a retired plan to
+    a live one is a legitimate reconfirmation.
     """
     saved_id = str(membership.get("plan_id") or "").strip()
     if not saved_id:
@@ -1135,13 +1146,20 @@ def plan_reconfirmation(membership: Mapping[str, Any], catalogue: Mapping[str, A
             return None
         # No single candidate (tiered names share a label, e.g. Pro): flag
         # only when the label still recognisably names a plan in this family.
+        # Retired rows are excluded here too: a label matching only a plan the
+        # provider no longer sells must not produce a prompt with no suggestion.
+        candidates = [p for p in plans_for_family(catalogue, family) if not _is_retired(p)]
         recognised = any(
             label in _slug(p.get("name")) or _slug(p.get("name")) in label
             or label in _slug(str(p.get("id") or "").split(".")[-1])
-            for p in plans_for_family(catalogue, family))
+            for p in candidates)
         if not recognised:
             return None
     suggested = index.get(str(suggested_id)) if suggested_id else {}
+    if _is_retired(suggested):
+        # The label maps to a plan the provider no longer sells. Suggesting it
+        # would ask the member to re-buy it; showing nothing is the honest answer.
+        return None
     return {
         "required": True,
         "reason": "provider-reported plan differs from the saved plan",
