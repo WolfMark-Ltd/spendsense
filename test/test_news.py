@@ -827,7 +827,7 @@ class CentralFetchTests(NewsTestCase):
 
     def test_disabled_makes_no_request(self):
         news = news_module()
-        with mock.patch.object(news, "urlopen") as opener:
+        with mock.patch.object(news, "open_pinned") as opener:
             result = news.fetch_central(data_dir=self.data, now=NOW)
         opener.assert_not_called()
         self.assertEqual(result["state"], "disabled")
@@ -843,7 +843,7 @@ class CentralFetchTests(NewsTestCase):
                                for key, value in request.header_items()}
             return self.fake_response(feed_doc([feed_item()]))
 
-        with mock.patch.object(news, "urlopen", side_effect=opener):
+        with mock.patch.object(news, "open_pinned", side_effect=opener):
             result = news.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(result["state"], "ok")
         self.assertEqual(seen["url"], news.FEED_URL)
@@ -869,7 +869,7 @@ class CentralFetchTests(NewsTestCase):
                           observed_at=f"2026-03-{(n % 27) + 1:02d}"
                                       f"T{n % 24:02d}:00:00+00:00")
                 for n in range(news.FEED_MAX_ITEMS + 5)]
-        with mock.patch.object(news, "urlopen",
+        with mock.patch.object(news, "open_pinned",
                                return_value=self.fake_response(
                                    feed_doc(groq + rest))):
             result = news.fetch_central(data_dir=self.data, home=self.home,
@@ -883,12 +883,12 @@ class CentralFetchTests(NewsTestCase):
     def test_successful_fetch_cached(self):
         news = news_module()
         news.save_settings(True, news.settings_path(self.data))
-        with mock.patch.object(news, "urlopen",
+        with mock.patch.object(news, "open_pinned",
                                return_value=self.fake_response(feed_doc([feed_item()]))):
             first = news.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(first["state"], "ok")
         self.assertTrue((self.data / "news-feed-cache.json").exists())
-        with mock.patch.object(news, "urlopen") as opener:
+        with mock.patch.object(news, "open_pinned") as opener:
             second = news.fetch_central(data_dir=self.data, now=NOW + 60)
         opener.assert_not_called()
         self.assertEqual(second["state"], "ok")
@@ -900,7 +900,7 @@ class CentralFetchTests(NewsTestCase):
         big.read.return_value = b"x" * (news.FEED_MAX_BYTES + 1)
         big.__enter__.return_value = big
         big.__exit__.return_value = False
-        with mock.patch.object(news, "urlopen", return_value=big):
+        with mock.patch.object(news, "open_pinned", return_value=big):
             result = news.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(result["state"], "error")
         self.assertIsNone(result["feed"])
@@ -908,10 +908,10 @@ class CentralFetchTests(NewsTestCase):
     def test_offline_keeps_cache_and_reports_error(self):
         news = news_module()
         news.save_settings(True, news.settings_path(self.data))
-        with mock.patch.object(news, "urlopen",
+        with mock.patch.object(news, "open_pinned",
                                return_value=self.fake_response(feed_doc([feed_item()]))):
             news.fetch_central(data_dir=self.data, now=NOW)
-        with mock.patch.object(news, "urlopen", side_effect=OSError("offline")):
+        with mock.patch.object(news, "open_pinned", side_effect=OSError("offline")):
             result = news.fetch_central(data_dir=self.data, now=NOW + news.FEED_CACHE_SECONDS + 1,
                                         force=True)
         self.assertEqual(result["state"], "stale")
@@ -921,7 +921,7 @@ class CentralFetchTests(NewsTestCase):
     def test_offline_without_cache_is_error_not_crash(self):
         news = news_module()
         news.save_settings(True, news.settings_path(self.data))
-        with mock.patch.object(news, "urlopen", side_effect=OSError("offline")):
+        with mock.patch.object(news, "open_pinned", side_effect=OSError("offline")):
             result = news.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(result["state"], "error")
         self.assertIsNone(result["feed"])
@@ -1102,7 +1102,7 @@ class PayloadTests(NewsTestCase):
                            catalogue=book([("acme", "alpha", Rate(3.0, 15.0))]),
                            plans_doc=plans_doc([]), now=NOW)
         news.save_settings(True, news.settings_path(self.data))
-        with mock.patch.object(news, "urlopen",
+        with mock.patch.object(news, "open_pinned",
                                return_value=self.fake(feed_doc([feed_item("c-9")]))):
             payload = news.refresh_payload(
                 data_dir=self.data, event_db=self.events, home=self.home,
@@ -1127,7 +1127,7 @@ class PayloadTests(NewsTestCase):
                            catalogue=book([("acme", "alpha", Rate(1.0, 2.0))]),
                            plans_doc=plans_doc([]), now=NOW)
         news.save_settings(True, news.settings_path(self.data))
-        with mock.patch.object(news, "urlopen",
+        with mock.patch.object(news, "open_pinned",
                                return_value=self.fake(feed_doc([feed_item("c-1")]))):
             news.refresh_payload(data_dir=self.data, event_db=self.events,
                                  home=self.home,
@@ -1142,7 +1142,7 @@ class PayloadTests(NewsTestCase):
 
     def test_refresh_payload_never_fetches_when_disabled(self):
         news = news_module()
-        with mock.patch.object(news, "urlopen") as opener:
+        with mock.patch.object(news, "open_pinned") as opener:
             payload = news.refresh_payload(
                 data_dir=self.data, event_db=self.events, home=self.home,
                 catalogue=book([("acme", "alpha", Rate(1.0, 2.0))]),
