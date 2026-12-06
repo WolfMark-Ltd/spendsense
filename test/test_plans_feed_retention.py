@@ -66,6 +66,18 @@ def _read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
+def _content_digest(path):
+    """sha256 of the file's content, with line endings normalised to LF.
+
+    A Windows checkout translates the stored LF endings to CRLF (``core.autocrlf``),
+    which changes the byte digest while leaving the document identical. Pinning the
+    raw-byte digest would fail on Windows for a reason that has nothing to do with
+    the catalogue's content, so the comparison is made on normalised bytes.
+    """
+    raw = path.read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def load_fixture():
     """The pinned 2026-12-02.1 catalogue. Historical facts come from here."""
     return _read(FIXTURE)
@@ -135,9 +147,15 @@ class PinnedFixtureIsTheApprovedRevision(unittest.TestCase):
     """The pin itself: without this, every historical assertion below is unfounded."""
 
     def test_fixture_matches_the_approved_digest(self):
-        digest = hashlib.sha256(FIXTURE.read_bytes()).hexdigest()
+        digest = _content_digest(FIXTURE)
         self.assertEqual(digest, PINNED_SHA256,
                          "the pinned financial fixture is not the approved revision")
+
+    def test_fixture_matches_the_approved_digest_as_stored(self):
+        """On a checkout that does not rewrite line endings, the raw bytes match too."""
+        if b"\r" in FIXTURE.read_bytes():
+            self.skipTest("checkout uses CRLF; content digest above already covers it")
+        self.assertEqual(hashlib.sha256(FIXTURE.read_bytes()).hexdigest(), PINNED_SHA256)
 
     def test_fixture_is_the_expected_revision(self):
         book = load_fixture()
