@@ -26,13 +26,14 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from . import discovery
 from . import membership as mem
 from . import news_briefing
 from . import store as usage_store
 from .atomic_file import atomic_writer
+from .deadline_http import urlopen
 from .filelock import locked as _locked
 from .pricing import PROVIDER_ALIASES, Catalogue
 
