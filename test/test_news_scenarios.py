@@ -152,7 +152,7 @@ class OfflineScenarioTests(ScenarioTestCase):
 
     def test_read_and_refresh_paths_make_no_requests(self):
         seeded = self.seed()
-        with mock.patch.object(news, "urlopen",
+        with mock.patch.object(news, "open_pinned",
                                side_effect=AssertionError("network touched")) as opener:
             payload = news.news_payload(data_dir=self.data, event_db=self.events,
                                         home=self.home, now=NOW)
@@ -171,7 +171,7 @@ class OfflineScenarioTests(ScenarioTestCase):
 
     def test_personalised_dashboard_view_serves_offline(self):
         self.seed()
-        with mock.patch.object(news, "urlopen",
+        with mock.patch.object(news, "open_pinned",
                                side_effect=AssertionError("network touched")):
             payload = news.news_payload(data_dir=self.data, event_db=self.events,
                                         home=self.home, now=NOW)
@@ -191,7 +191,7 @@ class StaleFeedScenarioTests(ScenarioTestCase):
 
     def test_expired_cache_failure_keeps_previous_items(self):
         news.save_settings(True, news.settings_path(self.data))
-        with mock.patch.object(news, "urlopen",
+        with mock.patch.object(news, "open_pinned",
                                return_value=self.fake_response(
                                    feed_doc([feed_item("c-9")]))):
             first = news.fetch_central(data_dir=self.data, now=NOW)
@@ -200,7 +200,7 @@ class StaleFeedScenarioTests(ScenarioTestCase):
         self.assertTrue(cache_file.exists())
 
         stale_moment = NOW + news.FEED_CACHE_SECONDS + 1
-        with mock.patch.object(news, "urlopen", side_effect=OSError("offline")):
+        with mock.patch.object(news, "open_pinned", side_effect=OSError("offline")):
             payload = news.refresh_payload(
                 data_dir=self.data, event_db=self.events, home=self.home,
                 catalogue=book([("acme", "alpha", Rate(1.0, 2.0))]),
@@ -298,7 +298,7 @@ class IdentitySwitchingTests(ScenarioTestCase):
         self.assertEqual(guest_view["empty"]["state"], "no_config")
 
         news.save_settings(True, news.settings_path(primary["data"]))
-        with mock.patch.object(news, "urlopen",
+        with mock.patch.object(news, "open_pinned",
                                return_value=self.fake_response(
                                    feed_doc([feed_item("c-9")]))):
             fetched = news.fetch_central(data_dir=primary["data"], now=NOW)
@@ -336,7 +336,7 @@ class MultiProviderScenarioTests(ScenarioTestCase):
                       model="", previous=None, current=None),
             feed_item("c-stranger", provider="stranger", model="zzz"),
         ])
-        with mock.patch.object(news, "urlopen",
+        with mock.patch.object(news, "open_pinned",
                                return_value=self.fake_response(central)):
             fetched = news.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(fetched["state"], "ok")

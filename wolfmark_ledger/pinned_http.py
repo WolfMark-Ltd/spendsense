@@ -11,13 +11,13 @@ def _origin(url: str) -> tuple[str, str, int]:
     parts = urlsplit(str(url))
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError("pricing URL must have an HTTP or HTTPS origin")
+        raise ValueError("URL must have an HTTP or HTTPS origin")
     if parts.username is not None or parts.password is not None:
-        raise ValueError("pricing URL must not include credentials")
+        raise ValueError("URL must not include credentials")
     try:
         port = parts.port
     except ValueError as exc:
-        raise ValueError("pricing URL has an invalid port") from exc
+        raise ValueError("URL has an invalid port") from exc
     if port is None:
         port = 443 if scheme == "https" else 80
     return scheme, parts.hostname.lower(), port
@@ -49,7 +49,7 @@ class _OriginBoundRedirectHandler(HTTPRedirectHandler):
             target_origin = None
         if target_origin != self.registered_origin:
             error = HTTPError(
-                req.full_url, code, "pricing redirect left the registered origin", headers,
+                req.full_url, code, "redirect left the registered origin", headers,
                 BytesIO())
             error.close()
             raise error
