@@ -1,4 +1,4 @@
-"""Synthetic projects and digest benchmark: python bench/bench_projects_digest.py SOURCE_ROOT.
+"""Synthetic projects and digest benchmark: python test/bench/bench_projects_digest.py SOURCE_ROOT.
 
 Output includes wall and CPU time, peak process RSS and hashes of the entire
 normalised reports for before/after comparison.
@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 root = Path(sys.argv[1])
-sys.path[:0] = [str(root), str(root / "bench")]
+sys.path[:0] = [str(root), str(root / "test" / "bench")]
 import bench_reports as br
 import perf_fixture as pf
 

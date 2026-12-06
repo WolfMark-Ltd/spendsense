@@ -4,9 +4,9 @@ Machine-dependent thresholds live here, not in CI tests. CI tests assert
 call counts and output equivalence (see test/test_perf_memo.py).
 
 Usage:
-  python3 bench/bench_reports.py --events 1000 17000 [--reps 2] [--snapshot FILE | --check FILE]
-  python3 bench/bench_reports.py --events 17000 --concurrent 4 --reps 1
-  python3 bench/bench_reports.py --events 17000 --cold   # subprocess per build
+  python3 test/bench/bench_reports.py --events 1000 17000 [--reps 2] [--snapshot FILE | --check FILE]
+  python3 test/bench/bench_reports.py --events 17000 --concurrent 4 --reps 1
+  python3 test/bench/bench_reports.py --events 17000 --cold   # subprocess per build
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import time
 import tracemalloc
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 

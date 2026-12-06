@@ -1,4 +1,4 @@
-"""Offline benchmark: python bench/bench_hermes_resolver.py SOURCE_ROOT HERMES_SOURCE.
+"""Offline benchmark: python test/bench/bench_hermes_resolver.py SOURCE_ROOT HERMES_SOURCE.
 
 Uses Hermes cached-only pricing with synthetic seeded rows and profile.
 The Hermes models module is stubbed for provider normalisation and profile
@@ -15,7 +15,7 @@ import types
 from pathlib import Path
 
 root = Path(sys.argv[1])
-sys.path[:0] = [str(root), str(root / "bench"), sys.argv[2]]
+sys.path[:0] = [str(root), str(root / "test" / "bench"), sys.argv[2]]
 import hermes_cli.models_pricing as hp
 import perf_fixture as pf
 from hermes_constants import hermes_home_key

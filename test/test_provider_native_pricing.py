@@ -14,6 +14,7 @@ import unittest
 from decimal import Decimal
 from contextlib import closing
 from pathlib import Path
+from unittest import mock
 
 from wolfmark_ledger import analytics, provider_native, store
 from wolfmark_ledger.pricing import Catalogue, Rate, load_catalogue, load_official, resolve_rate
@@ -222,7 +223,7 @@ class ProviderNativeTestCase(unittest.TestCase):
         self.inject({"nous": {}})
         self.assertIsNone(provider_native.lookup("nous", "m"))
         # Still retryable: no _missing_provider verdict for a served provider.
-        self.assertNotIn("nous", provider_native._missing_provider)
+        self.assertNotIn((provider_native.hermes_home(), "nous"), provider_native._missing_provider)
 
     def test_unknown_fetcher_verdict_is_retryable_not_permanent(self):
         # When the fetcher check itself cannot decide (the Hermes internals
@@ -237,15 +238,32 @@ class ProviderNativeTestCase(unittest.TestCase):
         provider_native._has_native_fetcher = lambda key: None  # type: ignore[method-assign]
         try:
             self.assertIsNone(provider_native.lookup("nous", "m"))
-            self.assertNotIn("nous", provider_native._missing_provider,
+            self.assertNotIn((provider_native.hermes_home(), "nous"), provider_native._missing_provider,
                              "an unknown verdict must never cache absence")
             provider_native._has_native_fetcher = lambda key: False  # type: ignore[method-assign]
             provider_native._missing_provider.clear()
             self.assertIsNone(provider_native.lookup("nous", "m"))
-            self.assertIn("nous", provider_native._missing_provider,
+            self.assertIn((provider_native.hermes_home(), "nous"), provider_native._missing_provider,
                           "a definitive no-fetcher verdict is permanent")
         finally:
             provider_native._has_native_fetcher = real  # type: ignore[method-assign]
+
+    def test_refresh_throttling_stays_with_the_active_profile(self):
+        resolve = mock.Mock(return_value={"m": dict(NOUS_ROW)})
+        with tempfile.TemporaryDirectory() as tmp:
+            profile_a = Path(tmp) / "a"
+            profile_b = Path(tmp) / "b"
+            with mock.patch.object(provider_native, "_resolver", return_value=resolve), \
+                 mock.patch.object(provider_native, "hermes_home",
+                                   side_effect=[profile_a, profile_b, profile_a]):
+                self.assertIsNotNone(provider_native.lookup("nous", "m"))
+                self.assertIsNotNone(provider_native.lookup("nous", "m"))
+                self.assertIsNotNone(provider_native.lookup("nous", "m"))
+        self.assertEqual(resolve.call_args_list, [
+            mock.call("nous", cached_only=False),
+            mock.call("nous", cached_only=False),
+            mock.call("nous", cached_only=True),
+        ])
 
     # -- 2. explicit model identity ---------------------------------------
     def test_exact_dated_variant_matches_exactly(self):

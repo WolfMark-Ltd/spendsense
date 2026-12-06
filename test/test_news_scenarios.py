@@ -70,6 +70,11 @@ class ScenarioTestCase(unittest.TestCase):
         self.events = Path(self.scratch.name) / "usage.db"
         self.home = Path(self.scratch.name) / "hermes-home"
         self.store_file = Path(self.scratch.name) / "memberships.json"
+        self.slot_counts = {}
+        slots = mock.patch("wolfmark_ledger.discovery._slot_counts",
+                           side_effect=lambda home: self.slot_counts.get(home, {}))
+        slots.start()
+        self.addCleanup(slots.stop)
 
     def create_events(self, rows=(), target=None):
         db = Path(target) if target else self.events
@@ -83,10 +88,11 @@ class ScenarioTestCase(unittest.TestCase):
                 conn.execute(f"INSERT INTO calls ({','.join(columns)}) VALUES "
                              f"({','.join('?' for _ in columns)})", list(values.values()))
 
-    def write_auth(self, pool, home=None):
+    def set_slots(self, pool, home=None):
         target = Path(home) if home else self.home
         target.mkdir(parents=True, exist_ok=True)
-        (target / "auth.json").write_text(json.dumps({"credential_pool": pool}))
+        self.slot_counts[target] = {route: len(entries) for route, entries in pool.items()}
+
 
     def write_store(self, accounts, target=None):
         path = Path(target) if target else self.store_file
@@ -230,7 +236,7 @@ class IdentitySwitchingTests(ScenarioTestCase):
     def test_signals_and_relevance_follow_the_active_identity(self):
         primary = self.identity("primary")
         guest = self.identity("guest")
-        self.write_auth({"anthropic": [{"id": "one"}]}, home=primary["home"])
+        self.set_slots({"anthropic": [{"id": "one"}]}, home=primary["home"])
         self.create_events([{"provider": "anthropic", "model": "claude-sonnet"}],
                            target=primary["events"])
         self.write_store([{"id": "a1", "family": "demo",
@@ -261,8 +267,8 @@ class IdentitySwitchingTests(ScenarioTestCase):
             book([("openai", "alpha", Rate(3.0, 15.0))]),
             book([("openai", "alpha", Rate(2.0, 10.0))]))
         other_home = Path(self.scratch.name) / "other-home"
-        self.write_auth({"openai": [{"id": "one"}]})
-        self.write_auth({"anthropic": [{"id": "two"}]}, home=other_home)
+        self.set_slots({"openai": [{"id": "one"}]})
+        self.set_slots({"anthropic": [{"id": "two"}]}, home=other_home)
         mine = news.news_payload(data_dir=self.data, event_db=self.events,
                                  home=self.home, now=NOW)
         theirs = news.news_payload(data_dir=self.data, event_db=self.events,
@@ -283,7 +289,7 @@ class IdentitySwitchingTests(ScenarioTestCase):
                       ("anthropic", "claude-new", Rate(1.0, 2.0))])
         self.seed_local_news(primary["data"], before, after)
         self.seed_local_news(guest["data"], before, after)
-        self.write_auth({"anthropic": [{"id": "one"}]}, home=primary["home"])
+        self.set_slots({"anthropic": [{"id": "one"}]}, home=primary["home"])
 
         primary_view = monitoring.news_view(
             data_dir=primary["data"], event_db=primary["events"],
@@ -318,7 +324,7 @@ class MultiProviderScenarioTests(ScenarioTestCase):
     def test_each_item_explains_its_own_relevance(self):
         # F138: usage annotates a configured provider; it cannot qualify an
         # unconfigured one, so openai is configured here.
-        self.write_auth({"anthropic": [{"id": "one"}],
+        self.set_slots({"anthropic": [{"id": "one"}],
                          "openai": [{"id": "two"}]})
         self.create_events([{"provider": "openai-codex", "model": "gpt-x",
                              "input_tokens": 100, "output_tokens": 50}])
