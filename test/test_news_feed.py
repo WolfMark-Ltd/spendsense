@@ -1082,6 +1082,72 @@ class RenderedBudgetTests(unittest.TestCase):
         expected = [f"model-{n:03d}" for n in sorted(range(120), reverse=True)][:len(kept)]
         self.assertEqual(kept, expected, "the drop is a suffix of the newest-first order")
 
+    def test_byte_pressure_below_the_item_cap_keeps_the_older_native_event(self):
+        from unittest import mock
+
+        feed = feed_module()
+        # One native event, observed a week before the flood that follows. The
+        # item cap (200) does not bind: 161 events is below it, so only the
+        # rendered byte budget decides what survives.
+        native_previous = models([("nous", "hermes-4", {"input": 3.0, "output": 15.0})])
+        native_current = models([("nous", "hermes-4", {"input": 2.0, "output": 10.0})])
+        first, problems = feed.build_feed(
+            native_current, native_previous, {"announcements": []},
+            observed_at="2026-11-30T00:00:00+00:00")
+        self.assertEqual(problems, [])
+        self.assertTrue(any(item.get("provider") == "nous" for item in first["items"]))
+
+        names = [f"community-{n:03d}-" + "x" * 140 for n in range(160)]
+        previous = models([("nous", "hermes-4", {"input": 2.0, "output": 10.0})]
+                          + [("community", name, {"input": 1.0, "output": 1.0})
+                             for name in names])
+        current = models([("nous", "hermes-4", {"input": 2.0, "output": 10.0})]
+                         + [("community", name, {"input": 2.0, "output": 2.0})
+                            for name in names])
+        with mock.patch.object(feed, "FEED_RENDER_BYTES", 48 * 1024):
+            doc, problems = feed.build_feed(
+                current, previous, {"announcements": []},
+                observed_at=self.OBSERVED, prior_feed=first, retain_days=90)
+        self.assertEqual(problems, [])
+        self.assertLessEqual(feed._rendered_bytes(doc), 48 * 1024)
+        self.assertGreater(doc["truncated"]["model_items_dropped"], 0,
+                           "the flood alone cannot fit the budget")
+        providers = [item.get("provider") for item in doc["items"]]
+        self.assertIn("nous", providers,
+                      "byte pressure must not trade the older native update for newer long-tail news")
+        self.assertNotIn(names[0], [item.get("model") for item in doc["items"]],
+                         "the least actionable end of the ranking is what gets surrendered")
+
+    def test_thinning_fit_includes_generated_at_and_truncated(self):
+        feed = feed_module()
+        item = {
+            "id": "md-thin", "category": "price_reduction", "provider": "acme",
+            "model": "alpha", "summary": "Rates drop across the board.",
+            "previous": {"input": 3.0, "output": 15.0,
+                         "cache_read": None, "cache_write": None},
+            "current": {"input": 2.0, "output": 10.0,
+                        "cache_read": None, "cache_write": None},
+            "change": {"input": -33.3, "output": -33.3},
+            "observed_at": self.OBSERVED, "effective_at": "",
+            "source_url": "https://models.dev", "confidence": "observed",
+            "provenance": "models.dev", "conditions": "",
+        }
+        thinned = {key: value for key, value in item.items() if key != "change"}
+        envelope = {"version": 1, "generated_at": self.OBSERVED,
+                    "truncated": {"model_items_dropped": 1}}
+        full_size = feed._rendered_bytes({**envelope, "items": [item]})
+        thinned_size = feed._rendered_bytes({**envelope, "items": [thinned]})
+        wrapper_size = feed._rendered_bytes({"version": 1, "items": [item]})
+        self.assertLess(thinned_size, full_size)
+        self.assertLess(wrapper_size, full_size,
+                        "the item wrapper alone is smaller than the published document")
+
+        bounded = feed._bounded_items([item], thinned_size,
+                                      generated_at=self.OBSERVED, dropped=1)
+        self.assertEqual(bounded, [thinned],
+                         "thinning must be tried against the published envelope, "
+                         "not the bare item wrapper")
+
     def test_feed_within_budget_is_untouched(self):
         feed = feed_module()
         current, previous = self._large_pair(count=4)

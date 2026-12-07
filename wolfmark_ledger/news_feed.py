@@ -640,34 +640,34 @@ def _is_generic_listing(item: Mapping[str, Any]) -> bool:
             and not str(item.get("model") or "").strip())
 
 
-def _document_bytes(items: list[dict[str, Any]]) -> int:
-    return len(json.dumps({"version": 1, "items": items}, separators=(",", ":")))
-
-
 def _rendered_bytes(doc: Mapping[str, Any]) -> int:
     """Bytes the publisher actually writes: indented and key-sorted.
 
-    ``_document_bytes`` deliberately measures the compact form because that is
-    the right basis for deciding whether field-thinning is worth its cost. Size
-    *limits*, however, apply to the file on disk, and judging those on compact
-    JSON understates the document by roughly a third.
+    Size *limits* apply to the file on disk. Judging them on compact JSON
+    understates the document by roughly a third, so every budget check in this
+    module measures this form (with compact JSON kept only as the separate
+    ``FEED_SOFT_BYTES`` proxy).
     """
     return len(json.dumps(doc, indent=2, sort_keys=True).encode("utf-8"))
 
 
-def _rendered_items_bytes(items: list[dict[str, Any]]) -> int:
-    return len(json.dumps({"version": 1, "items": items},
-                          indent=2, sort_keys=True).encode("utf-8"))
-
-
 def _bounded_items(items: list[dict[str, Any]],
-                   budget: Optional[int] = None) -> list[dict[str, Any]]:
+                   budget: Optional[int] = None, *,
+                   generated_at: Optional[str] = None,
+                   dropped: int = 0) -> list[dict[str, Any]]:
     """Drop derivable per-item metadata when the archive alone is too big.
 
     ``change`` is recomputable from ``previous``/``current`` and is the first
     thing a size squeeze costs; the enrichment fields follow. Events are never
     dropped here — a feed that silently loses catalogue changes is worse than
     one whose client can recompute a percentage.
+
+    The fit check measures the document that will actually be published,
+    including ``generated_at`` and the ``truncated`` block for the candidate's
+    drop count. Measuring only the item wrapper let a document that fitted
+    before its envelope did skip thinning and remove an event instead — an
+    event thinning would have kept. The briefing stays out of this check
+    because it is added only after the document fits.
 
     Two budgets apply: the compact form is the cheap proxy, and the rendered
     form is what the client actually receives. Checking only the compact form
@@ -677,9 +677,19 @@ def _bounded_items(items: list[dict[str, Any]],
     if budget is None:
         budget = FEED_RENDER_BYTES
 
+    def document(candidate: list[dict[str, Any]]) -> dict[str, Any]:
+        doc: dict[str, Any] = {"version": 1}
+        if generated_at is not None:
+            doc["generated_at"] = generated_at
+        if dropped:
+            doc["truncated"] = {"model_items_dropped": dropped}
+        doc["items"] = candidate
+        return doc
+
     def fits(candidate: list[dict[str, Any]]) -> bool:
-        return (_document_bytes(candidate) <= FEED_SOFT_BYTES
-                and _rendered_items_bytes(candidate) <= budget)
+        published = document(candidate)
+        return (len(json.dumps(published, separators=(",", ":"))) <= FEED_SOFT_BYTES
+                and _rendered_bytes(published) <= budget)
 
     if fits(items):
         return items
@@ -758,34 +768,29 @@ def build_feed(current: Any, previous: Any, curated_doc: Any, *,
     model_items.sort(key=_sort_key, reverse=True)
     curated_items.sort(key=_sort_key, reverse=True)
     room = max(0, FEED_MAX_ITEMS - len(curated_items))
-    if len(model_items) > room:
-        # The cap costs the least actionable events first: Hermes-native
-        # providers ahead of the long tail (so unsupported providers cannot
-        # displace eligible updates), and — within each side — generic
-        # "provider newly listed" lines after every event with a model
-        # identity, since they name no model and describe catalogue
-        # bookkeeping.
-        native = set(NATIVE_FEED_PROVIDERS)
-        liked = [item for item in model_items
-                 if matches_preference(item.get("provider"), native)]
-        rest = [item for item in model_items
-                if not matches_preference(item.get("provider"), native)]
+    # The cap costs the least actionable events first: Hermes-native providers
+    # ahead of the long tail (so unsupported providers cannot displace eligible
+    # updates), and — within each side — generic "provider newly listed" lines
+    # after every event with a model identity, since they name no model and
+    # describe catalogue bookkeeping.
+    #
+    # This is the order events lose in, not just the order the cap keeps: the
+    # byte budget surrenders from the tail of the same list. Ranking only when
+    # the item cap binds left byte pressure dropping the newest-first tail,
+    # which is to say the oldest events — so an older native update could be
+    # traded for a newer long-tail listing.
+    native = set(NATIVE_FEED_PROVIDERS)
+    liked = [item for item in model_items
+             if matches_preference(item.get("provider"), native)]
+    rest = [item for item in model_items
+            if not matches_preference(item.get("provider"), native)]
 
-        def _ordered(pool: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            generic = [item for item in pool if _is_generic_listing(item)]
-            specific = [item for item in pool if not _is_generic_listing(item)]
-            return specific + generic
+    def _ordered(pool: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        generic = [item for item in pool if _is_generic_listing(item)]
+        specific = [item for item in pool if not _is_generic_listing(item)]
+        return specific + generic
 
-        # Priority order is the cap's own order: native providers first, and
-        # within each side every event naming a model before generic
-        # bookkeeping. It is also the drop order under byte pressure, so a
-        # budget squeeze costs the same class of events the item cap would —
-        # the least actionable go first, never a native update to preserve a
-        # long-tail listing.
-        ranked_models = _ordered(liked) + _ordered(rest)
-        kept_models = ranked_models[:room]
-    else:
-        kept_models = model_items[:room]
+    kept_models = (_ordered(liked) + _ordered(rest))[:room]
     dropped = len(model_items) - len(kept_models)
     doc = _budgeted_document(kept_models, curated_items, observed_at, dropped, history)
     return doc, problems
@@ -810,10 +815,10 @@ def _budgeted_document(kept_models: list[dict[str, Any]],
 
     def assemble(limit: int) -> tuple[dict[str, Any], int]:
         models = kept_models[:limit]
-        items = _bounded_items(sorted(models + curated_items, key=_sort_key, reverse=True),
-                               budget)
-        doc: dict[str, Any] = {"version": 1, "generated_at": observed_at, "items": items}
         total = dropped + (len(kept_models) - limit)
+        items = _bounded_items(sorted(models + curated_items, key=_sort_key, reverse=True),
+                               budget, generated_at=observed_at, dropped=total)
+        doc: dict[str, Any] = {"version": 1, "generated_at": observed_at, "items": items}
         if total:
             doc["truncated"] = {"model_items_dropped": total}
         briefing = _fitted_briefing(doc, items, observed_at,
