@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import json
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from wolfmark_ledger import catalogue_revisions as R
 from wolfmark_ledger import catalogue_sources as S
@@ -621,6 +623,215 @@ class ProvenanceReconciliation(CatalogueCase):
         self.assertEqual(result.returncode, 1, msg=result.stderr)
         self.assertIn("FAIL", result.stdout)
         self.assertIn("active catalogue", result.stdout)
+
+
+class RevisionStatusProjection(ApprovedAncestryCase):
+    """Read-only approval metadata for the unprivileged health observer.
+
+    The observer cannot read the revision record: it carries observations and
+    the proposed price payload, so a root-owned workflow quite rightly writes
+    it 0600. Publishing the record itself to answer "is this approved?" would
+    leak unapproved pricing. A projection with only the decision is written
+    beside it instead, carrying the record's stat identity so the observer can
+    detect a projection that no longer describes the record without reading it.
+    """
+
+    def status_path(self, revision):
+        return (self.catalogue_dir / "revision-status"
+                / f"{revision['revision_id']}.json")
+
+    def record_path(self, revision):
+        return self.catalogue_dir / "revisions" / f"{revision['revision_id']}.json"
+
+    def projection(self, revision):
+        return json.loads(self.status_path(revision).read_text())
+
+    def test_staging_publishes_a_readable_projection_next_to_a_private_record(self):
+        revision = self.stage("demo-change")
+        status = self.status_path(revision)
+        self.assertTrue(status.exists(), "every revision publishes its status")
+        self.assertEqual(status.stat().st_mode & 0o777, 0o644,
+                         "the observer must be able to read the decision")
+        status_dir = self.catalogue_dir / "revision-status"
+        self.assertEqual(status_dir.stat().st_mode & 0o777, 0o755,
+                         "a restrictive umask must not hide the projection directory")
+        record = self.record_path(revision)
+        self.assertEqual(record.stat().st_mode & 0o777, 0o600,
+                         "the record keeps its prices private")
+
+    def test_projection_carries_the_decision_and_no_catalogue_content(self):
+        revision = self.stage("demo-change")
+        payload = self.projection(revision)
+        self.assertEqual(payload["revision_id"], revision["revision_id"])
+        self.assertEqual(payload["status"], "staged")
+        self.assertEqual(payload["proposed_version"], revision["proposed_version"])
+        for forbidden in ("observations", "diff", "decisions", "changes",
+                          "corrections", "sources", "preconditions"):
+            self.assertNotIn(forbidden, payload)
+        self.assertNotIn("input", self.status_path(revision).read_text(),
+                         "no rate survives into the projection")
+
+    def test_projection_carries_the_record_identity_the_observer_can_stat(self):
+        revision = self.stage("demo-change")
+        payload = self.projection(revision)
+        record = self.record_path(revision)
+        self.assertEqual(payload["record_identity"], R.record_identity(record))
+
+        # The observer never needs read permission for this check. Drop the
+        # record's mode to 000 and stat still answers; reading it would fail.
+        os.chmod(record, 0o000)
+        try:
+            self.assertEqual(R.record_identity(record),
+                             payload["record_identity"],
+                             "stat identity must be verifiable without read access")
+            if os.geteuid() != 0:  # root can read a 000 file; the point needs an unprivileged reader
+                with self.assertRaises(OSError):
+                    record.read_bytes()
+        finally:
+            os.chmod(record, 0o600)
+
+    def test_approval_rewrites_the_projection(self):
+        revision = self.stage("demo-change")
+        R.approve(self.catalogue_dir, revision["revision_id"],
+                  {"price_changed:opencode-go.go": "accept",
+                   "price_changed:opencode-go.go-plus": "accept"},
+                  by="reviewer")
+        payload = self.projection(revision)
+        self.assertEqual(payload["status"], "approved")
+        self.assertEqual([item.get("by") for item in payload["approvals"]], ["reviewer"])
+        self.assertTrue(all(item.get("complete") is not None
+                            for item in payload["approvals"]))
+        self.assertEqual(payload["record_identity"],
+                         R.record_identity(self.record_path(revision)),
+                         "an approval rebinds the projection to the new record")
+
+    def test_projection_is_not_read_as_a_revision(self):
+        revision = self.stage("demo-change")
+        listed = sorted(item["revision_id"] for item in R.list_revisions(self.catalogue_dir))
+        records = sorted(path.stem for path in
+                         (self.catalogue_dir / "revisions").glob("rev-*.json"))
+        self.assertEqual(listed, records,
+                         "the status directory must not pollute the revision list")
+        self.assertIn(revision["revision_id"], listed)
+
+    def test_projection_identity_changes_when_the_record_is_replaced(self):
+        revision = self.stage("demo-change")
+        status = self.projection(revision)
+        path = self.record_path(revision)
+        payload = json.loads(path.read_text())
+        payload["status"] = "approved"
+        with R.atomic_writer(path) as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+
+        self.assertNotEqual(R.record_identity(path), status["record_identity"],
+                            "a replacement changes the identity the projection claims")
+
+    def test_interruption_before_the_record_write_leaves_no_projection(self):
+        revision = self.stage("demo-change")
+        path = self.record_path(revision)
+        before = path.read_bytes()
+        rewritten = dict(revision, status="approved")
+        real_write = R._write_plain_json
+
+        def fail_on_record(target, payload):
+            if target == path:
+                raise OSError("simulated death before the record write")
+            return real_write(target, payload)
+
+        with mock.patch.object(R, "_write_plain_json", side_effect=fail_on_record):
+            with self.assertRaises(OSError):
+                R._write_revision(path, rewritten)
+        self.assertFalse(self.status_path(revision).exists(),
+                         "invalidation happens before the record is touched")
+        self.assertEqual(path.read_bytes(), before,
+                         "the previous record is still intact and unapproved by default")
+
+    def test_interruption_between_record_and_projection_leaves_no_projection(self):
+        revision = self.stage("demo-change")
+        path = self.record_path(revision)
+        status = self.status_path(revision)
+        rewritten = dict(revision, status="approved")
+        real_write = R._write_plain_json
+
+        def fail_on_status(target, payload):
+            if target == status:
+                raise OSError("simulated death before the projection write")
+            return real_write(target, payload)
+
+        with mock.patch.object(R, "_write_plain_json", side_effect=fail_on_status):
+            with self.assertRaises(OSError):
+                R._write_revision(path, rewritten)
+        self.assertFalse(status.exists(),
+                         "no stale projection may outlive the record it described")
+        self.assertEqual(json.loads(path.read_text())["status"], "approved",
+                         "the record write itself committed")
+
+    def test_sidecar_writer_cannot_bypass_the_projection(self):
+        revision = self.stage("demo-change")
+        path = self.record_path(revision)
+        payload = json.loads(path.read_text())
+        payload["status"] = "approved"
+        R._write_json(path, payload)
+        status = self.projection(revision)
+        self.assertEqual(status["status"], "approved")
+        self.assertEqual(status["record_identity"], R.record_identity(path))
+
+    def test_backfill_publishes_projections_for_records_that_predate_them(self):
+        revision = self.stage("demo-change")
+        status = self.status_path(revision)
+        status.unlink()
+
+        checked = R.backfill_revision_status(self.catalogue_dir, check=True)
+        self.assertEqual(checked["would_write"], 2,
+                         "the staged revision and the seeded ancestry record both predate projections")
+        self.assertFalse(status.exists(), "--check writes nothing")
+
+        result = R.backfill_revision_status(self.catalogue_dir)
+        self.assertEqual(result["written"], 2)
+        self.assertEqual(result["failed"], 0)
+        payload = self.projection(revision)
+        self.assertEqual(payload["record_identity"],
+                         R.record_identity(self.record_path(revision)))
+        self.assertEqual(status.stat().st_mode & 0o777, 0o644)
+
+        again = R.backfill_revision_status(self.catalogue_dir)
+        self.assertEqual(again["written"], 0)
+        self.assertEqual(again["unchanged"], 2, "backfill is idempotent")
+
+    def test_backfill_replaces_a_stale_projection(self):
+        revision = self.stage("demo-change")
+        stale = self.projection(revision)
+        stale["status"] = "activated"  # an over-claim the record no longer supports
+        self.status_path(revision).write_text(json.dumps(stale))
+
+        result = R.backfill_revision_status(self.catalogue_dir)
+        self.assertEqual(result["written"], 2,
+                         "the stale projection and the unprojected ancestry record are rewritten")
+        self.assertEqual(self.projection(revision)["status"], "staged")
+
+    def test_backfill_reports_an_unreadable_record_instead_of_inventing_one(self):
+        revision = self.stage("demo-change")
+        self.status_path(revision).unlink()
+        self.record_path(revision).write_text("{not json")
+
+        result = R.backfill_revision_status(self.catalogue_dir)
+        self.assertEqual(result["failed"], 1)
+        self.assertTrue(result["failures"])
+        self.assertFalse(self.status_path(revision).exists(),
+                         "a record that cannot be read publishes no authority")
+
+    def test_cli_backfill_checks_without_writing(self):
+        revision = self.stage("demo-change")
+        status = self.status_path(revision)
+        status.unlink()
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "catalogue-maintain.py"),
+             "--catalogue-dir", str(self.catalogue_dir), "status-backfill", "--check"],
+            capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("would-write=", result.stdout)
+        self.assertFalse(status.exists(), "--check must not publish")
 
 
 if __name__ == "__main__":

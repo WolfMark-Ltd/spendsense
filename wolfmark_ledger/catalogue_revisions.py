@@ -427,6 +427,207 @@ def history_dir(catalogue_dir: Path | str) -> Path:
     return Path(catalogue_dir) / HISTORY_DIR
 
 
+#: Published approval metadata, beside the revision records rather than among
+#: them: ``list_revisions`` globs ``rev-*.json`` and a projection sharing that
+#: name pattern would be read as a revision.
+STATUS_DIR = "revision-status"
+
+#: The projection is read-only operational metadata with no prices in it, so it
+#: is world-readable while the record it comes from stays private.
+STATUS_MODE = 0o644
+
+#: The observer must be able to list and traverse the status directory, and
+#: ``mkdir`` honours the writer's umask. The mode is set explicitly rather than
+#: inherited so a restrictive root umask cannot hide every projection.
+STATUS_DIR_MODE = 0o755
+
+#: Fields carried into the projection. Approval decisions, never catalogue
+#: content: the record also holds observations and the proposed price payload,
+#: and those must not become readable just to answer "is this approved?".
+STATUS_APPROVAL_FIELDS = ("by", "kind", "complete", "approved_at", "at")
+
+
+def revision_status_dir(catalogue_dir: Path | str) -> Path:
+    return Path(catalogue_dir) / STATUS_DIR
+
+
+def record_identity(path: Path | str) -> dict[str, Any]:
+    """Stat identity of a revision record, checkable without read access.
+
+    The observer runs unprivileged and the record is 0600, so it cannot read
+    the bytes to verify a content hash. It can ``stat`` the path, and an atomic
+    replacement changes at least the inode (and normally the size and mtime),
+    which is what lets a projection prove it still describes the record on
+    disk. The fields are serialised with ``mtime_ns`` as a string because the
+    value exceeds the exact integer range of some JSON readers.
+    """
+    stat = Path(path).stat()
+    return {"dev": int(stat.st_dev), "ino": int(stat.st_ino),
+            "size": int(stat.st_size), "mtime_ns": str(stat.st_mtime_ns)}
+
+
+def revision_status(revision: Mapping[str, Any], *,
+                    identity: Optional[Mapping[str, Any]] = None
+                    ) -> dict[str, Any]:
+    """Approval metadata for one revision, safe to publish read-only.
+
+    ``record_identity`` binds the projection to the exact record file on disk.
+    Two atomic writes are not one operation: a process that dies between them,
+    or any code that rewrites the record without the projection, leaves a
+    projection that only *looks* like a decision. The identity is the part an
+    unprivileged observer can verify with a stat call, so a stale projection is
+    detected without reading the private record.
+    """
+    approvals = revision.get("approvals")
+    named: list[dict[str, Any]] = []
+    if isinstance(approvals, list):
+        for item in approvals:
+            if isinstance(item, dict):
+                named.append({k: item.get(k) for k in STATUS_APPROVAL_FIELDS
+                              if k in item})
+    payload = {
+        "revision_id": str(revision.get("revision_id") or ""),
+        "status": revision.get("status"),
+        "proposed_version": revision.get("proposed_version"),
+        "applied_version": revision.get("applied_version"),
+        "created_at": revision.get("created_at"),
+        "approvals": named,
+    }
+    if identity is not None:
+        payload["record_identity"] = {
+            "dev": int(identity["dev"]), "ino": int(identity["ino"]),
+            "size": int(identity["size"]), "mtime_ns": str(identity["mtime_ns"]),
+        }
+    return payload
+
+
+def _ensure_status_dir(catalogue_dir: Path | str) -> Path:
+    directory = revision_status_dir(catalogue_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    directory.chmod(STATUS_DIR_MODE)
+    return directory
+
+
+def _write_revision(path: Path, payload: Mapping[str, Any]) -> None:
+    """Persist a revision record and its readable approval projection.
+
+    Both are written from the same in-memory record, and the projection carries
+    the record's stat identity, so a reader can prove the projection describes
+    the file it can see. Writing them together is what makes the access
+    durable: every future revision — staged, approved, activated or rolled
+    back — publishes its own status without a separate deploy step.
+
+    Order matters, and the projection is *invalidated first*. Two atomic writes
+    are not one operation: a process that dies between them, or any writer that
+    updates the record alone, would otherwise leave a projection that still
+    reads as an approval for a record that has moved on. Removing the
+    projection before touching the record means the only window in which a
+    reader can see a record without a projection is a window in which no
+    authority is claimed at all — which is exactly what the observer must
+    report. The identity catches the remaining case, a projection that outlives
+    its record by other means.
+    """
+    catalogue_dir = path.parent.parent
+    status_dir = _ensure_status_dir(catalogue_dir)
+    status_path = status_dir / path.name
+    status_path.unlink(missing_ok=True)
+    _write_plain_json(path, payload)
+    identity = record_identity(path)
+    _write_plain_json(status_path, revision_status(payload, identity=identity))
+    status_path.chmod(STATUS_MODE)
+
+
+def _is_revision_record(path: Path) -> bool:
+    """True for ``catalogue/revisions/rev-*.json``."""
+    return path.parent.name == REVISIONS_DIR and path.name.startswith("rev-")
+
+
+def _write_plain_json(path: Path, payload: Mapping[str, Any]) -> None:
+    with atomic_writer(path) as handle:
+        json.dump(payload, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+
+
+def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
+    """Write a sidecar; revision records keep their projection in step.
+
+    Every caller of ``_write_json`` — including one added during a partial
+    upgrade — goes through the same funnel, so no code path can update a
+    revision record while leaving its published approval metadata behind.
+    """
+    if _is_revision_record(Path(path)):
+        _write_revision(Path(path), payload)
+        return
+    _write_plain_json(Path(path), payload)
+
+
+def _read_record_with_identity(path: Path,
+                               attempts: int = 3) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read a record only if its stat identity is stable across the read.
+
+    Backfill reads records written before projections existed. A concurrent
+    writer could replace the record between the read and the stat, which would
+    bind the old decision to the new bytes. Requiring an identical stat before
+    and after the read refuses that, and a later run retries the record.
+    """
+    for _ in range(attempts):
+        before = record_identity(path)
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        after = record_identity(path)
+        if before == after:
+            return payload, after
+    raise OSError("record changed while it was being read")
+
+
+def backfill_revision_status(catalogue_dir: Path | str, *,
+                             check: bool = False) -> dict[str, Any]:
+    """Publish projections for revision records that predate them.
+
+    Idempotent: a projection whose content already matches is left untouched.
+    Records are never modified. Runs where the records are readable (root in
+    production); an unreadable or concurrently replaced record is reported and
+    skipped rather than guessed at. The identity is re-checked immediately
+    before publishing, so a race leaves no projection at all — the fail-safe
+    state — rather than a projection claiming the wrong record.
+    """
+    records = sorted(revisions_dir(catalogue_dir).glob("rev-*.json"))
+    status_dir = revision_status_dir(catalogue_dir)
+    result: dict[str, Any] = {"records": len(records), "written": 0,
+                              "would_write": 0, "unchanged": 0, "failed": 0,
+                              "failures": []}
+    for path in records:
+        try:
+            payload, identity = _read_record_with_identity(path)
+            expected = revision_status(payload, identity=identity)
+        except (OSError, ValueError) as exc:
+            result["failed"] += 1
+            result["failures"].append(f"{path.name}: {exc}")
+            continue
+        target = status_dir / path.name
+        try:
+            existing = json.loads(target.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            existing = None
+        if existing == expected:
+            result["unchanged"] += 1
+            continue
+        if check:
+            result["would_write"] += 1
+            continue
+        try:
+            _ensure_status_dir(catalogue_dir)
+            if record_identity(path) != identity:
+                raise OSError("record changed while the projection was built")
+            _write_plain_json(target, expected)
+            target.chmod(STATUS_MODE)
+        except OSError as exc:
+            result["failed"] += 1
+            result["failures"].append(f"{path.name}: {exc}")
+            continue
+        result["written"] += 1
+    return result
+
+
 def list_revisions(catalogue_dir: Path | str) -> list[dict[str, Any]]:
     out = []
     for path in sorted(revisions_dir(catalogue_dir).glob("rev-*.json")):
@@ -442,12 +643,6 @@ def load_revision(catalogue_dir: Path | str, revision_id: str) -> dict[str, Any]
     if not path.exists():
         raise KeyError(revision_id)
     return json.loads(path.read_text())
-
-
-def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    with atomic_writer(path) as handle:
-        json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.write("\n")
 
 
 def _read_raw(path: Path | str) -> tuple[bytes, dict[str, Any]]:
@@ -742,7 +937,7 @@ def stage(catalogue_dir: Path | str, catalogue: Mapping[str, Any], observations:
         revision["requires"] = required
     if required_preconditions:
         revision["preconditions"] = required_preconditions
-    _write_json(revisions_dir(catalogue_dir) / f"{revision_id}.json", revision)
+    _write_revision(revisions_dir(catalogue_dir) / f"{revision_id}.json", revision)
     return revision
 
 
@@ -969,7 +1164,7 @@ def approve(catalogue_dir: Path | str, revision_id: str, decisions: Mapping[str,
         active = catalogue if catalogue is not None else _load_active(catalogue_dir)
         problems = validate(revision, active, catalogue_dir=catalogue_dir)
         revision["validation"] = {"ok": not problems, "problems": problems}
-    _write_json(revisions_dir(catalogue_dir) / f"{revision_id}.json", revision)
+    _write_revision(revisions_dir(catalogue_dir) / f"{revision_id}.json", revision)
     return revision
 
 
@@ -1134,7 +1329,7 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
                 "history": [*(revision.get("history") or []),
                             {"action": "activated", "at": now_iso(), "by": by,
                              "version": candidate.get("catalogue_version")}]}
-    _write_json(revisions_dir(catalogue_dir) / f"{revision_id}.json", revision)
+    _write_revision(revisions_dir(catalogue_dir) / f"{revision_id}.json", revision)
     result.update({"activated": True, "archive": str(archive)})
     return result
 
@@ -1245,7 +1440,7 @@ def reconcile(catalogue_dir: Path | str, revision_id: str, *, base_version: str,
                  "catalogue_sha256": digest},
             ],
         }
-        _write_json(revision_path, record)
+        _write_revision(revision_path, record)
     return {"revision_id": revision_id, "version": active_version,
             "catalogue_sha256": digest, "archive": str(archive),
             "reconciled": True, "approval_required": True}
@@ -1399,7 +1594,7 @@ def rollback(catalogue_dir: Path | str, version: str, *, by: str, dry_run: bool 
                         str(current.get("catalogue_version") or "unknown"), current_bytes)
         _write_bytes_atomic(target, restored_bytes)
     record["applied_version"] = restored.get("catalogue_version")
-    _write_json(revisions_dir(catalogue_dir) / f"{record['revision_id']}.json", record)
+    _write_revision(revisions_dir(catalogue_dir) / f"{record['revision_id']}.json", record)
     result["rolled_back"] = True
     return result
 

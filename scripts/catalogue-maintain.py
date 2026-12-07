@@ -21,6 +21,10 @@ and are never read or written by this tool.
     python3 scripts/catalogue-maintain.py activate rev-… --by mark [--dry-run]
     python3 scripts/catalogue-maintain.py rollback 2026-10-30.3 --by mark [--dry-run]
 
+    # Publish approval projections for records written before they existed.
+    # Run as the user that can read the revision records; --check reports first.
+    python3 scripts/catalogue-maintain.py status-backfill [--check]
+
     # After an activation that adds a plan, rebuild the source register and
     # commit it with plans.json:
     python3 scripts/register-sources.py --write
@@ -164,8 +168,28 @@ def main(argv: list[str] | None = None) -> int:
     reconcile_p.add_argument("--changes", type=Path, required=True)
     reconcile_p.add_argument("--note", default="")
 
+    backfill_p = sub.add_parser(
+        "status-backfill",
+        help="publish approval projections for revision records that predate them")
+    backfill_p.add_argument("--check", action="store_true",
+                            help="report what would change without writing")
+
     args = parser.parse_args(argv)
     cdir = _catalogue_dir(args)
+
+    if args.command == "status-backfill":
+        result = revisions.backfill_revision_status(cdir, check=args.check)
+        if args.json:
+            print(json.dumps(result, indent=2, default=str))
+        else:
+            for failure in result["failures"]:
+                print(f"  FAIL {failure}", file=sys.stderr)
+            changed = result["would_write"] if args.check else result["written"]
+            print(f"records={result['records']} "
+                  f"{'would-write' if args.check else 'written'}={changed} "
+                  f"unchanged={result['unchanged']} failed={result['failed']}")
+        return 1 if result["failed"] else 0
+
     active = mem.load_plan_catalogue(cdir / "plans.json")
 
     if args.command == "check":
