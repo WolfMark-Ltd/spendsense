@@ -796,6 +796,16 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
         handle.write(data)
 
 
+def serialised_bytes(payload: Mapping[str, Any]) -> bytes:
+    """The exact bytes ``_write_plain_json`` publishes for a payload.
+
+    Callers that need a digest of a file they are about to write must hash this,
+    not a second ``json.dumps``: text mode translates newlines on Windows, so a
+    separately serialised digest can describe bytes that never reach the disk.
+    """
+    return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
 def _ensure_archive(hist: Path | str, version: str, raw_bytes: bytes) -> Path:
     """Store raw bytes as the archive for ``version``, byte for byte.
 
@@ -1471,11 +1481,14 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
         # comes from the candidate bytes in memory — exactly the bytes the next
         # write publishes — and is verified against the file afterwards.
         record_path = revisions_dir(catalogue_dir) / f"{revision_id}.json"
+        # Serialise once, to the exact bytes that will be on disk. Predicting the
+        # digest from a separate ``json.dumps`` is wrong on Windows, where text
+        # mode translates every newline, and a digest that describes bytes other
+        # than the published file is worse than no digest at all.
+        candidate_bytes = serialised_bytes(candidate)
         activated = {**revision, "status": "activated",
                      "applied_version": candidate.get("catalogue_version"),
-                     "active_catalogue_sha256": hashlib.sha256(
-                         json.dumps(candidate, indent=2, sort_keys=True).encode("utf-8") + b"\n"
-                     ).hexdigest(),
+                     "active_catalogue_sha256": hashlib.sha256(candidate_bytes).hexdigest(),
                      "activated_at": now_iso(), "activated_by": by,
                      "history": [*(revision.get("history") or []),
                                  {"action": "activated", "at": now_iso(), "by": by,
@@ -1483,7 +1496,7 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
         _ensure_status_dir(catalogue_dir)
         _write_revision(record_path, activated)
         try:
-            _write_json(target, candidate)
+            _write_bytes_atomic(target, candidate_bytes)
         except BaseException:
             # Put the approval record back so the catalogue and the ledger stay
             # in the state the operator can retry from. If this restore fails

@@ -284,14 +284,14 @@ class Activation(ApprovedAncestryCase):
                                                  "price_changed:opencode-go.go-plus": "accept"})
         before = (self.catalogue_dir / "plans.json").read_bytes()
         target = self.catalogue_dir / "plans.json"
-        real_write = R._write_json
+        real_write = R._write_bytes_atomic
 
-        def fail_for_catalogue(path, payload):
+        def fail_for_catalogue(path, data):
             if Path(path) == target:
                 raise OSError("simulated catalogue write failure")
-            return real_write(path, payload)
+            return real_write(path, data)
 
-        with mock.patch.object(R, "_write_json", side_effect=fail_for_catalogue):
+        with mock.patch.object(R, "_write_bytes_atomic", side_effect=fail_for_catalogue):
             with self.assertRaises(OSError):
                 R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
         self.assertEqual(target.read_bytes(), before)
