@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -837,6 +839,67 @@ class RevisionStatusProjection(ApprovedAncestryCase):
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn("would-write=", result.stdout)
         self.assertFalse(status.exists(), "--check must not publish")
+
+    def test_two_writers_cannot_interleave_the_record_and_projection(self):
+        revision = self.stage("demo-change")
+        path = self.record_path(revision)
+        real_write = R._write_plain_json
+        competitor_acquired = threading.Event()
+        observed_while_held = []
+        thread_holder = []
+
+        def compete():
+            with R._revision_write_lock(path):
+                competitor_acquired.set()
+
+        def hook(target, payload):
+            result = real_write(target, payload)
+            if target == path and not thread_holder:
+                thread = threading.Thread(target=compete)
+                thread_holder.append(thread)
+                thread.start()
+                # Give the competitor time to take the lock if it were not
+                # serialised against this publication.
+                time.sleep(0.5)
+                observed_while_held.append(competitor_acquired.is_set())
+            return result
+
+        with mock.patch.object(R, "_write_plain_json", side_effect=hook):
+            R._write_revision(path, dict(revision, status="approved"))
+        for thread in thread_holder:
+            thread.join(5)
+
+        self.assertEqual(observed_while_held, [False],
+                         "a competing writer must not enter the record/projection pair")
+        self.assertTrue(competitor_acquired.is_set(),
+                        "the competing writer proceeds once the pair completes")
+        self.assertEqual(self.projection(revision)["status"], "approved")
+        self.assertEqual(self.projection(revision)["record_identity"],
+                         R.record_identity(path),
+                         "the projection still describes the record it published")
+
+    def test_backfill_repairs_an_unreadable_projection_with_matching_content(self):
+        if os.name != "posix":
+            return  # Windows ACL inheritance does not expose this residue
+        revision = self.stage("demo-change")
+        R.backfill_revision_status(self.catalogue_dir)  # settle the other record
+        status = self.status_path(revision)
+        self.assertEqual(R.backfill_revision_status(self.catalogue_dir)["written"], 0)
+
+        os.chmod(status, 0o600)  # died between the atomic replace and the chmod
+        checked = R.backfill_revision_status(self.catalogue_dir, check=True)
+        self.assertEqual(checked["would_write"], 1,
+                         "--check must report an unreadable projection")
+
+        result = R.backfill_revision_status(self.catalogue_dir)
+        self.assertEqual(result["written"], 1)
+        self.assertEqual(status.stat().st_mode & 0o777, 0o644,
+                         "backfill must restore readability, not just equality")
+
+        os.chmod(status.parent, 0o700)  # a restrictive directory hides it too
+        result = R.backfill_revision_status(self.catalogue_dir)
+        self.assertEqual(result["written"], 1)
+        self.assertEqual(status.parent.stat().st_mode & 0o777, 0o755)
 
 
 if __name__ == "__main__":

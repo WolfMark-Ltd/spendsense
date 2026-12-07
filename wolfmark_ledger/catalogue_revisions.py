@@ -14,15 +14,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Iterable, Iterator, Mapping, Optional
 
 from . import catalogue_sources as sources_mod
 from . import membership as mem
 from .atomic_file import atomic_writer
+from .filelock import LockUnavailable
 from .filelock import locked as _locked
 
 REVISIONS_DIR = "revisions"
@@ -526,15 +529,22 @@ def _write_revision(path: Path, payload: Mapping[str, Any]) -> None:
     authority is claimed at all — which is exactly what the observer must
     report. The identity catches the remaining case, a projection that outlives
     its record by other means.
+
+    The whole publication runs under the per-revision lock. Without it two
+    overlapping writers could interleave between this record's replace and its
+    stat, and this invocation would publish its own approval payload under the
+    other writer's identity — a projection that verifies while describing a
+    different decision.
     """
     catalogue_dir = path.parent.parent
-    status_dir = _ensure_status_dir(catalogue_dir)
-    status_path = status_dir / path.name
-    status_path.unlink(missing_ok=True)
-    _write_plain_json(path, payload)
-    identity = record_identity(path)
-    _write_plain_json(status_path, revision_status(payload, identity=identity))
-    status_path.chmod(STATUS_MODE)
+    with _revision_write_lock(path):
+        status_dir = _ensure_status_dir(catalogue_dir)
+        status_path = status_dir / path.name
+        status_path.unlink(missing_ok=True)
+        _write_plain_json(path, payload)
+        identity = record_identity(path)
+        _write_plain_json(status_path, revision_status(payload, identity=identity))
+        status_path.chmod(STATUS_MODE)
 
 
 def _is_revision_record(path: Path) -> bool:
@@ -561,6 +571,25 @@ def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
     _write_plain_json(Path(path), payload)
 
 
+@contextmanager
+def _revision_write_lock(path: Path) -> Iterator[None]:
+    """Serialise one revision's record-plus-projection publication.
+
+    The projection carries the record's identity, so the two writes must not
+    interleave with another writer's: an overlapping write could replace the
+    record between our replace and our stat, and this invocation would then
+    publish its own approval payload under the other writer's identity. The
+    lock makes the pair atomic with respect to other revision writers, and
+    ``filelock.locked`` puts the lock beside the target as
+    ``rev-*.json.lock``, which is already the store's convention.
+    """
+    try:
+        with _locked(path):
+            yield
+    except LockUnavailable as exc:
+        raise RuntimeError(f"catalogue revision lock unavailable: {exc}") from exc
+
+
 def _read_record_with_identity(path: Path,
                                attempts: int = 3) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a record only if its stat identity is stable across the read.
@@ -579,16 +608,47 @@ def _read_record_with_identity(path: Path,
     raise OSError("record changed while it was being read")
 
 
+def _projection_is_readable(path: Path, *, check_dir: bool = True) -> bool:
+    """True when a reader without extra privilege could read the projection.
+
+    The projection is committed by an atomic replace and chmod'ed afterwards,
+    so a process that dies between them leaves a 0600 file: syntactically
+    correct and invisible to the observer. Content equality alone therefore
+    cannot decide that a projection needs no repair. POSIX modes are the only
+    place this is expressible; Windows ACL inheritance is not modelled here.
+    """
+    if os.name != "posix":
+        return True
+    try:
+        if path.stat().st_mode & 0o444 != 0o444:
+            return False
+    except OSError:
+        return False
+    if check_dir:
+        try:
+            if path.parent.stat().st_mode & 0o555 != 0o555:
+                return False
+        except OSError:
+            return False
+    return True
+
+
 def backfill_revision_status(catalogue_dir: Path | str, *,
                              check: bool = False) -> dict[str, Any]:
     """Publish projections for revision records that predate them.
 
-    Idempotent: a projection whose content already matches is left untouched.
+    Idempotent: a projection whose content already matches *and* is readable is
+    left untouched. A matching but unreadable projection — the residue of a
+    process that died between the atomic replace and the chmod — is repaired
+    rather than counted as done, because otherwise the observer could never
+    read it.
+
     Records are never modified. Runs where the records are readable (root in
     production); an unreadable or concurrently replaced record is reported and
     skipped rather than guessed at. The identity is re-checked immediately
-    before publishing, so a race leaves no projection at all — the fail-safe
-    state — rather than a projection claiming the wrong record.
+    before publishing, and the whole record-plus-projection publication runs
+    under the per-revision lock, so a race leaves no projection at all — the
+    fail-safe state — rather than a projection claiming the wrong record.
     """
     records = sorted(revisions_dir(catalogue_dir).glob("rev-*.json"))
     status_dir = revision_status_dir(catalogue_dir)
@@ -596,6 +656,7 @@ def backfill_revision_status(catalogue_dir: Path | str, *,
                               "would_write": 0, "unchanged": 0, "failed": 0,
                               "failures": []}
     for path in records:
+        target = status_dir / path.name
         try:
             payload, identity = _read_record_with_identity(path)
             expected = revision_status(payload, identity=identity)
@@ -603,24 +664,24 @@ def backfill_revision_status(catalogue_dir: Path | str, *,
             result["failed"] += 1
             result["failures"].append(f"{path.name}: {exc}")
             continue
-        target = status_dir / path.name
         try:
             existing = json.loads(target.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             existing = None
-        if existing == expected:
+        if existing == expected and _projection_is_readable(target):
             result["unchanged"] += 1
             continue
         if check:
             result["would_write"] += 1
             continue
         try:
-            _ensure_status_dir(catalogue_dir)
-            if record_identity(path) != identity:
-                raise OSError("record changed while the projection was built")
-            _write_plain_json(target, expected)
-            target.chmod(STATUS_MODE)
-        except OSError as exc:
+            with _revision_write_lock(path):
+                _ensure_status_dir(catalogue_dir)
+                if record_identity(path) != identity:
+                    raise OSError("record changed while the projection was built")
+                _write_plain_json(target, expected)
+                target.chmod(STATUS_MODE)
+        except (OSError, RuntimeError) as exc:
             result["failed"] += 1
             result["failures"].append(f"{path.name}: {exc}")
             continue

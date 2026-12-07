@@ -13,6 +13,7 @@ review/
 *.key
 *.zip
 /catalogue/plans.json.lock
+/catalogue/revisions/*.lock
 
 # Shared symlink into the production checkout's installed deps — never commit.
 test/harness/node_modules
