@@ -546,6 +546,103 @@ class MoaAdvisorTests(EventLedgerCase):
         self.assertEqual(report["events"]["calls"], 3)
         self.assertEqual(report["totals"]["tokens"], 2720)
 
+        from wolfmark_ledger.aggregate import build_event_period
+        from wolfmark_ledger.pricing import Catalogue, Rate
+        book = Catalogue({
+            "commandcode": {"deepseek/deepseek-v4.1-flash": Rate(1.0, 2.0)},
+            "openai": {"gpt-6.1-sol": Rate(3.0, 4.0)},
+            "openrouter": {"agg-model": Rate(5.0, 6.0)},
+        }, "fixture", "test", "", "1")
+        priced = build_event_period(self.event_db, days=1, catalogue=book, now=NOW)
+        self.assertAlmostEqual(priced["totals"]["list_usd"], 0.00802, places=8)
+
+    def test_auxiliary_retry_fallback_keeps_one_logical_slot_and_dedupes_delivery(self):
+        fallback_usage = {
+            "input_tokens": 1000, "output_tokens": 50,
+            "cache_read_reported": 1, "cache_write_reported": 1,
+        }
+        aggregator_usage = {"input_tokens": 200, "output_tokens": 20}
+        fallback_ref = {
+            "label": "advisor-a", "model": "fallback-model",
+            "provider": "fallback-route", "usage": fallback_usage,
+            "cost_status": "estimated",
+        }
+        failed_attempt = self._auxiliary(
+            "advisor-retry", "moa_reference", "primary-model", "primary-route", None,
+            retry_count=0, error_type="RateLimitError", error={"type": "RateLimitError"},
+        )
+        fallback_attempt = self._auxiliary(
+            "advisor-retry", "moa_reference", "fallback-model", "fallback-route",
+            fallback_usage, retry_count=1, api_call_count=2,
+        )
+        aggregator = self._auxiliary(
+            "aggregator-retry", "moa_aggregator", "agg-model", "openrouter",
+            aggregator_usage,
+        )
+        main = {
+            "api_request_id": "main-moa-retry", "session_id": "s1",
+            "task_id": "t1", "turn_id": "turn1", "platform": "desktop",
+            "model": "moa-preset", "provider": "moa", "api_call_count": 1,
+            "started_at": NOW - 4, "ended_at": NOW - 1,
+            "usage": aggregator_usage, "moa_references": [fallback_ref],
+        }
+
+        self._run_callbacks([
+            (collector._post_auxiliary_call, failed_attempt),
+            (collector._post_auxiliary_call, fallback_attempt),
+            (collector._post_auxiliary_call, fallback_attempt),
+            (collector._post_auxiliary_call, aggregator),
+            (collector._post_api_request, main),
+        ])
+
+        rows = self._rows()
+        self.assertEqual(len(rows), 2)
+        advisor = next(row for row in rows if row[0] == "aux:advisor-retry")
+        self.assertEqual((advisor[1], advisor[2], advisor[3], advisor[4]),
+                         ("fallback-model", "fallback-route", 1050, "ok"))
+        conn = sqlite3.connect(self.event_db)
+        try:
+            provenance = conn.execute(
+                "SELECT api_call_count, call_class, cache_read_reported, "
+                "cache_write_reported FROM calls WHERE event_id='aux:advisor-retry'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(provenance, (2, "auxiliary", 1, 1))
+        report = self.report(1)
+        self.assertEqual(report["events"]["calls"], 2)
+        self.assertEqual(report["totals"]["tokens"], 1270)
+
+    def test_compression_auxiliary_event_counts_reported_usage_once(self):
+        usage = {
+            "input_tokens": 400, "output_tokens": 50,
+            "cache_read_tokens": 0, "cache_write_tokens": 0,
+            "cache_read_reported": 1, "cache_write_reported": 1,
+        }
+        call = self._auxiliary(
+            "compression-1", "compression", "compression-model",
+            "compression-route", usage,
+        )
+        self._run_callbacks([(collector._post_auxiliary_call, call)])
+
+        self.assertEqual(self._rows(), [
+            ("aux:compression-1", "compression-model", "compression-route",
+             450, "ok", 0),
+        ])
+        conn = sqlite3.connect(self.event_db)
+        try:
+            provenance = conn.execute(
+                "SELECT api_call_count, call_class, cache_read_reported, "
+                "cache_write_reported FROM calls WHERE event_id='aux:compression-1'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(provenance, (1, "auxiliary", 1, 1))
+        report = self.report(1)
+        self.assertEqual(report["events"]["calls"], 1)
+        self.assertEqual(report["events"]["missing_usage"], 0)
+        self.assertEqual(report["totals"]["tokens"], 450)
+
     def test_streaming_aggregator_usage_updates_its_physical_event(self):
         usage = {"input_tokens": 900, "output_tokens": 150}
         auxiliary = self._auxiliary(
