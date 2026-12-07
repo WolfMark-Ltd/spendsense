@@ -442,6 +442,45 @@ class BaselineTests(EventLedgerCase):
 class MoaAdvisorTests(EventLedgerCase):
     """F129: per-slot MoA advisor spend is attributed, never dropped."""
 
+    def tearDown(self):
+        collector._PENDING_MOA_AGGREGATOR.set(None)
+        super().tearDown()
+
+    def _run_callbacks(self, calls, auxiliary_registered=True):
+        collector._PENDING_MOA_AGGREGATOR.set(None)
+        with patch.object(collector, "_AUXILIARY_HOOK_REGISTERED", auxiliary_registered), \
+             patch.object(store, "event_db_path", return_value=self.event_db), \
+             patch.object(store, "default_db_path", return_value=self.state_db):
+            for callback, payload in calls:
+                callback(**payload)
+
+    def _auxiliary(self, request_id, task, model, provider, usage, **extra):
+        return {
+            "api_request_id": request_id,
+            "session_id": "s1",
+            "task_id": "t1",
+            "turn_id": "turn1",
+            "platform": "desktop",
+            "model": model,
+            "provider": provider,
+            "aux_task": task,
+            "api_call_count": 1,
+            "started_at": NOW - 3,
+            "ended_at": NOW - 2,
+            "usage": usage,
+            **extra,
+        }
+
+    def _rows(self):
+        conn = sqlite3.connect(self.event_db)
+        try:
+            return conn.execute(
+                "SELECT event_id, model, provider, total_tokens, outcome, streaming "
+                "FROM calls ORDER BY event_id"
+            ).fetchall()
+        finally:
+            conn.close()
+
     def _parent(self, **overrides):
         record = {
             "event_id": "api:req-1", "ts": NOW, "started_at": NOW - 1,
@@ -467,6 +506,91 @@ class MoaAdvisorTests(EventLedgerCase):
                        "cache_read_tokens": 0, "cache_write_tokens": 0,
                        "reasoning_tokens": 0}},
         ]
+
+    def test_physical_moa_events_prevent_summary_double_count(self):
+        advisor_a = self._refs()[0]
+        advisor_b = self._refs()[1]
+        aggregator_usage = {"input_tokens": 800, "output_tokens": 120}
+        main = {
+            "api_request_id": "main-moa-1", "session_id": "s1",
+            "task_id": "t1", "turn_id": "turn1", "platform": "desktop",
+            "model": "moa-preset", "provider": "moa", "api_call_count": 1,
+            "started_at": NOW - 4, "ended_at": NOW - 1,
+            "usage": aggregator_usage, "moa_references": self._refs(),
+        }
+        self._run_callbacks([
+            (collector._post_auxiliary_call, self._auxiliary(
+                "advisor-1", "moa_reference", advisor_a["model"],
+                advisor_a["provider"], advisor_a["usage"])),
+            (collector._post_auxiliary_call, self._auxiliary(
+                "advisor-2", "moa_reference", advisor_b["model"],
+                advisor_b["provider"], advisor_b["usage"])),
+            (collector._post_auxiliary_call, self._auxiliary(
+                "aggregator-1", "moa_aggregator", "agg-model", "openrouter",
+                aggregator_usage)),
+            (collector._post_api_request, main),
+        ])
+
+        rows = self._rows()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum(row[3] for row in rows), 2720)
+        self.assertEqual({row[0] for row in rows}, {
+            "aux:advisor-1", "aux:advisor-2", "aux:aggregator-1",
+        })
+        self.assertEqual({(row[1], row[2]) for row in rows}, {
+            (advisor_a["model"], advisor_a["provider"]),
+            (advisor_b["model"], advisor_b["provider"]),
+            ("agg-model", "openrouter"),
+        })
+        report = self.report(1)
+        self.assertEqual(report["events"]["calls"], 3)
+        self.assertEqual(report["totals"]["tokens"], 2720)
+
+    def test_streaming_aggregator_usage_updates_its_physical_event(self):
+        usage = {"input_tokens": 900, "output_tokens": 150}
+        auxiliary = self._auxiliary(
+            "aggregator-stream", "moa_aggregator", "agg-model", "openrouter",
+            None, streaming=True)
+        main = {
+            "api_request_id": "main-moa-stream", "session_id": "s1",
+            "task_id": "t1", "turn_id": "turn1", "platform": "desktop",
+            "model": "moa-preset", "provider": "moa", "api_call_count": 1,
+            "started_at": NOW - 4, "ended_at": NOW - 1, "usage": usage,
+        }
+        self._run_callbacks([
+            (collector._post_auxiliary_call, auxiliary),
+            (collector._post_api_request, main),
+        ])
+
+        self.assertEqual(self._rows(), [
+            ("aux:aggregator-stream", "agg-model", "openrouter", 1050, "ok", 1),
+        ])
+        conn = sqlite3.connect(self.event_db)
+        try:
+            physical_timing = conn.execute(
+                "SELECT ts, started_at, ended_at FROM calls"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(physical_timing, (NOW - 2, NOW - 3, NOW - 2))
+        report = self.report(1)
+        self.assertEqual(report["events"]["calls"], 1)
+        self.assertEqual(report["events"]["missing_usage"], 0)
+        self.assertEqual(report["totals"]["tokens"], 1050)
+
+    def test_hosts_without_auxiliary_hooks_keep_summary_fallback(self):
+        main = {
+            "api_request_id": "legacy-moa", "session_id": "s1",
+            "task_id": "t1", "turn_id": "turn1", "platform": "desktop",
+            "model": "agg-model", "provider": "openrouter",
+            "started_at": NOW - 2, "ended_at": NOW - 1,
+            "usage": {"input_tokens": 800, "output_tokens": 120},
+            "moa_references": self._refs(),
+        }
+        self._run_callbacks([(collector._post_api_request, main)], auxiliary_registered=False)
+        rows = self._rows()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum(row[3] for row in rows), 2720)
 
     def test_advisor_slots_become_priced_rows(self):
         rows = collector._advisor_records(self._parent(), {"moa_references": self._refs()})

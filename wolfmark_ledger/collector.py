@@ -14,6 +14,7 @@ import logging
 import sqlite3
 import time
 import uuid
+from contextvars import ContextVar
 from typing import Any
 
 try:
@@ -24,10 +25,16 @@ except ImportError:  # isolated capability probe loads collector as top-level
 log = logging.getLogger(__name__)
 
 _HOOKS = ("post_api_request", "post_auxiliary_call", "api_request_error")
+_AUXILIARY_HOOK_REGISTERED = False
+_PENDING_MOA_AGGREGATOR: ContextVar[dict[str, Any] | None] = ContextVar(
+    "spend_sense_pending_moa_aggregator", default=None
+)
 
 
 def install(ctx: Any) -> None:
     """Register the hooks. Missing support or a storage error never blocks Hermes."""
+    global _AUXILIARY_HOOK_REGISTERED
+    _AUXILIARY_HOOK_REGISTERED = False
     register = getattr(ctx, "register_hook", None)
     if not callable(register):
         log.debug("spend-sense: ctx.register_hook unavailable; collector disabled")
@@ -49,6 +56,9 @@ def install(ctx: Any) -> None:
             register(name, _HANDLERS[name])
         except Exception:
             log.warning("spend-sense: could not register %s; continuing", name)
+        else:
+            if name == "post_auxiliary_call":
+                _AUXILIARY_HOOK_REGISTERED = True
     register_idle_task = getattr(ctx, "register_idle_task", None)
     if callable(register_idle_task):
         try:
@@ -310,12 +320,37 @@ def _record_advisors(parent: dict[str, Any], kwargs: dict[str, Any], hook: str) 
             log.debug("spend-sense: %s advisor record failed", hook)
 
 
+def _merge_moa_aggregator_usage(
+    aggregator: dict[str, Any], kwargs: dict[str, Any],
+) -> dict[str, Any]:
+    merged = dict(aggregator)
+    usage = _usage_tokens(kwargs.get("usage"))
+    merged.update(usage)
+    merged.update(_usage_provenance(kwargs.get("usage")))
+    merged["outcome"] = "ok"
+    merged["error_type"] = ""
+    merged["status_code"] = None
+    merged["recorded_at"] = time.time()
+    return merged
+
+
 def _post_api_request(**kwargs: Any) -> None:
     try:
+        provider = _text(kwargs.get("provider"), 80).strip().lower()
+        pending_aggregator = _PENDING_MOA_AGGREGATOR.get()
+        _PENDING_MOA_AGGREGATOR.set(None)
+        if provider == "moa" and _AUXILIARY_HOOK_REGISTERED and pending_aggregator:
+            if (not pending_aggregator.get("total_tokens")
+                    and _usage_tokens(kwargs.get("usage"))["total_tokens"] > 0):
+                pending_aggregator = _merge_moa_aggregator_usage(pending_aggregator, kwargs)
+            store.record(pending_aggregator)
+            return
+
         record = _base_record("main", kwargs)
         record["outcome"] = "ok" if record["total_tokens"] > 0 else "missing_usage"
         store.record(record)
-        _record_advisors(record, kwargs, "post_api_request")
+        if not _AUXILIARY_HOOK_REGISTERED:
+            _record_advisors(record, kwargs, "post_api_request")
     except Exception:
         log.debug("spend-sense: post_api_request record failed")
 
@@ -330,13 +365,18 @@ def _post_auxiliary_call(**kwargs: Any) -> None:
         else:
             record["outcome"] = "missing_usage"
         store.record(record)
-        _record_advisors(record, kwargs, "post_auxiliary_call")
+        if (_AUXILIARY_HOOK_REGISTERED
+                and _text(kwargs.get("aux_task"), 64) == "moa_aggregator"):
+            _PENDING_MOA_AGGREGATOR.set(record)
+        if not _AUXILIARY_HOOK_REGISTERED:
+            _record_advisors(record, kwargs, "post_auxiliary_call")
     except Exception:
         log.debug("spend-sense: post_auxiliary_call record failed")
 
 
 def _api_request_error(**kwargs: Any) -> None:
     try:
+        _PENDING_MOA_AGGREGATOR.set(None)
         record = _base_record("main", kwargs)
         record["outcome"] = "error"
         # Preserve any usage the provider reported for the failed attempt; the
