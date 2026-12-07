@@ -253,6 +253,55 @@ class Activation(ApprovedAncestryCase):
         self.assertIn("candidate", result)
         self.assertEqual((self.catalogue_dir / "plans.json").read_bytes(), before)
 
+    def test_activation_record_is_published_before_the_catalogue_moves(self):
+        """A failed record write must not publish prices with no approval record.
+
+        The projection publication can fail (a status directory the process does
+        not own, a full disk). If it ran after ``plans.json``, the new catalogue
+        would be live while the revision still read ``approved``, and no retry
+        could recover because the base version would already have moved.
+        """
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        before = (self.catalogue_dir / "plans.json").read_bytes()
+        real_write = R._write_revision
+
+        def fail_for_record(target, payload):
+            if target.name == f"{revision['revision_id']}.json":
+                raise OSError("simulated publication failure")
+            return real_write(target, payload)
+
+        with mock.patch.object(R, "_write_revision", side_effect=fail_for_record):
+            with self.assertRaises(OSError):
+                R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        self.assertEqual((self.catalogue_dir / "plans.json").read_bytes(), before,
+                         "a record failure leaves the active catalogue untouched")
+        self.assertEqual(R.load_revision(self.catalogue_dir, revision["revision_id"])["status"],
+                         "approved", "the revision is still approved and retryable")
+
+    def test_a_failed_catalogue_write_restores_the_approval_record(self):
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        before = (self.catalogue_dir / "plans.json").read_bytes()
+        target = self.catalogue_dir / "plans.json"
+        real_write = R._write_json
+
+        def fail_for_catalogue(path, payload):
+            if Path(path) == target:
+                raise OSError("simulated catalogue write failure")
+            return real_write(path, payload)
+
+        with mock.patch.object(R, "_write_json", side_effect=fail_for_catalogue):
+            with self.assertRaises(OSError):
+                R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        self.assertEqual(target.read_bytes(), before)
+        record = R.load_revision(self.catalogue_dir, revision["revision_id"])
+        self.assertEqual(record["status"], "approved",
+                         "the rolled-back record must not claim a version that is not live")
+        # The retry path works, which is the property the ordering exists for.
+        result = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        self.assertTrue(result["activated"])
+
     def test_rollback_restores_the_archive(self):
         """Verify rollback restores the archive."""
         revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
@@ -668,11 +717,70 @@ class RevisionStatusProjection(ApprovedAncestryCase):
         self.assertEqual(payload["revision_id"], revision["revision_id"])
         self.assertEqual(payload["status"], "staged")
         self.assertEqual(payload["proposed_version"], revision["proposed_version"])
-        for forbidden in ("observations", "diff", "decisions", "changes",
+        for forbidden in ("observations", "diff", "changes",
                           "corrections", "sources", "preconditions"):
             self.assertNotIn(forbidden, payload)
         self.assertNotIn("input", self.status_path(revision).read_text(),
                          "no rate survives into the projection")
+
+    def test_projection_publishes_the_contract_verdict_and_decisions(self):
+        revision = self.stage("demo-change")
+        approved = R.approve(self.catalogue_dir, revision["revision_id"],
+                             {"price_changed:opencode-go.go": "accept",
+                              "price_changed:opencode-go.go-plus": "reject"},
+                             by="reviewer")
+        payload = self.projection(revision)
+        self.assertEqual(payload["validation"]["ok"], approved["validation"]["ok"])
+        self.assertEqual(payload["decisions"],
+                         {"price_changed:opencode-go.go": "accept",
+                          "price_changed:opencode-go.go-plus": "reject"})
+        self.assertNotIn("problems", payload["validation"],
+                         "problem prose can quote rates; only the verdict travels")
+        self.assertNotIn("input", self.status_path(revision).read_text())
+
+    def test_reconciled_reject_all_cannot_publish_as_complete_approval(self):
+        """A rejected reconciled change is not settled, so it is not approval.
+
+        ``approve`` used to count ``reject`` as decided for a reconciled record
+        and publish ``complete: true``, while ``validate`` and
+        ``_approved_record`` both require ``accept``. The projection would then
+        have carried approval evidence the contract refuses.
+        """
+        active_bytes = (self.catalogue_dir / "plans.json").read_bytes()
+        record = {
+            "revision_id": "rev-reconciled-reject-all",
+            "created_at": "2026-12-01T00:00:00+00:00",
+            "status": "reconciled",
+            "base_version": self.active["catalogue_version"],
+            "proposed_version": self.active["catalogue_version"],
+            "applied_version": self.active["catalogue_version"],
+            "active_catalogue_sha256": hashlib.sha256(active_bytes).hexdigest(),
+            "approvals": [],
+            "decisions": {},
+            "observations": [],
+            "corrections": [],
+            "diff": {"changes": [{"key": "price_changed:opencode-go.go",
+                                  "family": "price", "plan_id": "opencode-go.go",
+                                  "action": "changed", "materiality": "material",
+                                  "summary": "Rate changed", "evidence": {}}],
+                     "blocking": ["price_changed:opencode-go.go"],
+                     "counts": {}},
+            "history": [{"action": "reconciled", "at": "2026-12-01T00:00:00+00:00",
+                         "by": "merger"}],
+        }
+        R._write_revision(self.record_path(record), record)
+
+        rejected = R.approve(self.catalogue_dir, record["revision_id"],
+                             {"price_changed:opencode-go.go": "reject"},
+                             by="reviewer", catalogue=self.active)
+        self.assertFalse(rejected["validation"]["ok"],
+                         "the contract refuses a rejected reconciled change")
+        self.assertFalse(rejected["approvals"][-1]["complete"],
+                         "a rejected reconciled change is outstanding, not settled")
+        payload = self.projection(record)
+        self.assertFalse(payload["validation"]["ok"],
+                         "the projection must publish the failing verdict")
+        self.assertEqual(payload["decisions"], {"price_changed:opencode-go.go": "reject"})
 
     def test_projection_carries_the_record_identity_the_observer_can_stat(self):
         revision = self.stage("demo-change")
@@ -827,6 +935,38 @@ class RevisionStatusProjection(ApprovedAncestryCase):
         self.assertTrue(result["failures"])
         self.assertFalse(self.status_path(revision).exists(),
                          "a record that cannot be read publishes no authority")
+
+    def test_backfill_isolates_a_non_object_record(self):
+        """``null`` parses; it must not abort the batch on the first ``.get``."""
+        revision = self.stage("demo-change")
+        poison = self.catalogue_dir / "revisions" / "rev-a-not-an-object.json"
+        poison.write_text("null")
+        try:
+            result = R.backfill_revision_status(self.catalogue_dir)
+            self.assertEqual(result["failed"], 1)
+            self.assertTrue(any("rev-a-not-an-object.json" in f for f in result["failures"]))
+            self.assertFalse((self.catalogue_dir / "revision-status"
+                              / "rev-a-not-an-object.json").exists())
+            self.assertEqual(result["written"], 1,
+                             "the healthy record is still processed")
+            self.assertTrue(self.status_path(revision).exists())
+        finally:
+            poison.unlink(missing_ok=True)
+            (self.catalogue_dir / "revision-status"
+             / "rev-a-not-an-object.json").unlink(missing_ok=True)
+
+    def test_revisions_directory_is_searchable_for_the_observer(self):
+        if os.name != "posix":
+            return
+        revision = self.stage("demo-change")
+        revisions = self.catalogue_dir / "revisions"
+        os.chmod(revisions, 0o700)  # created under UMask=0077
+        R.backfill_revision_status(self.catalogue_dir)
+        self.assertEqual(revisions.stat().st_mode & 0o777, R.REVISIONS_DIR_MODE,
+                         "the observer must be able to stat a record by name")
+        self.assertGreaterEqual(revisions.stat().st_mode & 0o111, 0o001)
+        self.assertEqual(self.record_path(revision).stat().st_mode & 0o777, 0o600,
+                         "record contents stay private")
 
     def test_cli_backfill_checks_without_writing(self):
         revision = self.stage("demo-change")

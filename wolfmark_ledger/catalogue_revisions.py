@@ -444,6 +444,13 @@ STATUS_MODE = 0o644
 #: inherited so a restrictive root umask cannot hide every projection.
 STATUS_DIR_MODE = 0o755
 
+#: The revision directory must be *searchable* by the observer to ``stat`` a
+#: record by name; read and write stay with the owner. Without the execute bits
+#: a root umask of 077 creates ``revisions/`` at 0700 and the identity check can
+#: never run. Record files keep their own 0600 mode — search permission on the
+#: directory reveals names, never contents.
+REVISIONS_DIR_MODE = 0o711
+
 #: Fields carried into the projection. Approval decisions, never catalogue
 #: content: the record also holds observations and the proposed price payload,
 #: and those must not become readable just to answer "is this approved?".
@@ -452,6 +459,48 @@ STATUS_APPROVAL_FIELDS = ("by", "kind", "complete", "approved_at", "at")
 
 def revision_status_dir(catalogue_dir: Path | str) -> Path:
     return Path(catalogue_dir) / STATUS_DIR
+
+
+def _status_decisions(revision: Mapping[str, Any]) -> dict[str, str]:
+    """The per-change verdicts, which are what "approved" actually means.
+
+    A key without a recorded verdict is omitted rather than invented: the
+    observer must be able to see that a blocking change is undecided, and an
+    absent key says exactly that. Values are normalised to ``accept``/``reject``
+    so a malformed record cannot smuggle a third word into published metadata.
+    """
+    decisions = revision.get("decisions")
+    if not isinstance(decisions, Mapping):
+        return {}
+    out: dict[str, str] = {}
+    for key, value in decisions.items():
+        verdict = str(value or "").lower()
+        if verdict in ("accept", "reject"):
+            out[str(key)] = verdict
+    return out
+
+
+def _status_validation(revision: Mapping[str, Any]) -> dict[str, Any]:
+    """Validation verdict and its problem count, without the problem prose.
+
+    ``ok`` is the contract's own gate. ``outstanding`` counts the problems so a
+    reader can tell "clean" from "refused for one reason" without the text,
+    which can quote catalogue content. Publishing this is what stops a
+    reject-all reconciled record presenting as approval evidence: the record's
+    own contract verdict travels with the decision it qualifies.
+    """
+    validation = revision.get("validation")
+    if not isinstance(validation, Mapping):
+        return {"ok": False, "outstanding": 1,
+                "method": "no recorded validation"}
+    problems = validation.get("problems")
+    count = len(problems) if isinstance(problems, (list, tuple)) else 0
+    ok = validation.get("ok") is True
+    out: dict[str, Any] = {"ok": ok, "outstanding": 0 if ok else max(count, 1)}
+    method = validation.get("method")
+    if isinstance(method, str) and method.strip():
+        out["method"] = method.strip()[:200]
+    return out
 
 
 def record_identity(path: Path | str) -> dict[str, Any]:
@@ -495,6 +544,11 @@ def revision_status(revision: Mapping[str, Any], *,
         "applied_version": revision.get("applied_version"),
         "created_at": revision.get("created_at"),
         "approvals": named,
+        # The contract's own verdict and the verdicts behind it. Without these
+        # a record can look approved in the projection while ``_approved_record``
+        # refuses it — the reconciled reject-all case is the concrete one.
+        "validation": _status_validation(revision),
+        "decisions": _status_decisions(revision),
     }
     if identity is not None:
         payload["record_identity"] = {
@@ -505,6 +559,18 @@ def revision_status(revision: Mapping[str, Any], *,
 
 
 def _ensure_status_dir(catalogue_dir: Path | str) -> Path:
+    """Create and make usable the projection directory and its parent.
+
+    Both directories are set explicitly: ``mkdir`` honours the caller's umask,
+    and a service started with ``UMask=0077`` would otherwise create
+    ``revisions/`` at 0700, which makes the observer's ``stat`` of a record fail
+    no matter how readable the projection is. Record files keep their own mode;
+    a searchable directory leaks names, not contents.
+    """
+    revisions = revisions_dir(catalogue_dir)
+    revisions.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        revisions.chmod(REVISIONS_DIR_MODE)
     directory = revision_status_dir(catalogue_dir)
     directory.mkdir(parents=True, exist_ok=True)
     directory.chmod(STATUS_DIR_MODE)
@@ -598,12 +664,19 @@ def _read_record_with_identity(path: Path,
     writer could replace the record between the read and the stat, which would
     bind the old decision to the new bytes. Requiring an identical stat before
     and after the read refuses that, and a later run retries the record.
+
+    A decoded value that is not an object (``null``, a list, a bare string) is
+    a ``ValueError`` so the caller counts it as one bad record and carries on:
+    letting it through would raise ``AttributeError`` on the first ``.get`` and
+    abandon the rest of the batch.
     """
     for _ in range(attempts):
         before = record_identity(path)
         payload = json.loads(path.read_text(encoding="utf-8-sig"))
         after = record_identity(path)
         if before == after:
+            if not isinstance(payload, dict):
+                raise ValueError(f"record is a {type(payload).__name__}, not an object")
             return payload, after
     raise OSError("record changed while it was being read")
 
@@ -1205,9 +1278,13 @@ def approve(catalogue_dir: Path | str, revision_id: str, decisions: Mapping[str,
         if digest != revision.get("active_catalogue_sha256"):
             raise ValueError("active catalogue checksum changed since provenance reconciliation")
         changes = (revision.get("diff") or {}).get("changes") or []
+        # Reconciled data must be *accepted*, not merely decided: ``validate``
+        # and ``_approved_record`` both refuse a rejected reconciled change, so
+        # counting a ``reject`` as settled would publish ``complete: true`` for
+        # a record the approval contract refuses.
         outstanding = [str(change.get("key") or "") for change in changes
                        if revision["decisions"].get(str(change.get("key") or ""))
-                       not in ("accept", "reject")]
+                       != "accept"]
         problems = validate(revision, active, catalogue_dir=catalogue_dir)
         revision["approvals"] = [*(revision.get("approvals") or []),
                                  {"by": by, "at": now_iso(), "note": note,
@@ -1382,15 +1459,45 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
             return result
         archive = _ensure_archive(history_dir(catalogue_dir),
                                   str(raw.get("catalogue_version") or "unknown"), raw_bytes)
-        _write_json(target, candidate)
+        # Persist the activated record *before* the catalogue moves. The record
+        # publication touches two directories and can fail (a status directory
+        # the process does not own, a full disk, an interrupted chmod). Doing it
+        # afterwards leaves the new catalogue live while the revision still read
+        # ``approved`` — prices published with no completed approval record, and
+        # no retry possible because the base version has already moved.
+        #
+        # This order inverts that: a failure leaves the catalogue untouched and
+        # the record rolled back, so the operator retries normally. The digest
+        # comes from the candidate bytes in memory — exactly the bytes the next
+        # write publishes — and is verified against the file afterwards.
+        record_path = revisions_dir(catalogue_dir) / f"{revision_id}.json"
+        activated = {**revision, "status": "activated",
+                     "applied_version": candidate.get("catalogue_version"),
+                     "active_catalogue_sha256": hashlib.sha256(
+                         json.dumps(candidate, indent=2, sort_keys=True).encode("utf-8") + b"\n"
+                     ).hexdigest(),
+                     "activated_at": now_iso(), "activated_by": by,
+                     "history": [*(revision.get("history") or []),
+                                 {"action": "activated", "at": now_iso(), "by": by,
+                                  "version": candidate.get("catalogue_version")}]}
+        _ensure_status_dir(catalogue_dir)
+        _write_revision(record_path, activated)
+        try:
+            _write_json(target, candidate)
+        except BaseException:
+            # Put the approval record back so the catalogue and the ledger stay
+            # in the state the operator can retry from. If this restore fails
+            # too, the original error still surfaces and the record claims a
+            # version the active file does not hold, which the approval contract
+            # refuses rather than treats as evidence.
+            _write_revision(record_path, revision)
+            raise
         active_catalogue_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
-    revision = {**revision, "status": "activated", "applied_version": candidate.get("catalogue_version"),
-                "active_catalogue_sha256": active_catalogue_sha256,
-                "activated_at": now_iso(), "activated_by": by,
-                "history": [*(revision.get("history") or []),
-                            {"action": "activated", "at": now_iso(), "by": by,
-                             "version": candidate.get("catalogue_version")}]}
-    _write_revision(revisions_dir(catalogue_dir) / f"{revision_id}.json", revision)
+    if active_catalogue_sha256 != activated["active_catalogue_sha256"]:
+        # The published catalogue differs from the bytes the record describes.
+        # Refuse rather than leave a record whose digest names something else.
+        raise ValueError("activated catalogue bytes differ from the recorded digest")
+    revision = activated
     result.update({"activated": True, "archive": str(archive)})
     return result
 
