@@ -7,8 +7,9 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional
 
-from .news import (CATEGORIES, CONFIDENCES, FEED_MAX_ITEMS, NATIVE_FEED_PROVIDERS,
-                   matches_preference, rate_direction, validate_feed)
+from .news import (CATEGORIES, CONFIDENCES, FEED_MAX_BYTES, FEED_MAX_ITEMS,
+                   NATIVE_FEED_PROVIDERS, matches_preference, rate_direction,
+                   validate_feed)
 from . import news_briefing
 from .pricing import _parse_catalogue
 
@@ -25,10 +26,23 @@ MAX_OTHER_PROVIDERS = 16
 #: Bound on persisted history records so the sidecar stays small.
 MAX_HISTORY_RECORDS = 6000
 
-#: Soft ceiling for the published document. The client refuses a feed over
-#: 256 KiB, so the editorial layer is trimmed — never the event archive — when
-#: the two together would approach that cap.
+#: Field-thinning budget, measured on *compact* JSON. Dropping derivable
+#: per-item fields is the cheapest way to save bytes, so it runs first.
 FEED_SOFT_BYTES = 200 * 1024
+
+#: The client refuses a feed over :data:`wolfmark_ledger.news.FEED_MAX_BYTES`
+#: (256 KiB). That cap protects the plugin's parser and is deliberately not
+#: raised here; the publisher has to fit inside it instead.
+FEED_CLIENT_LIMIT = FEED_MAX_BYTES
+
+#: Headroom kept under the client cap. The published file is indented
+#: (``indent=2``), which costs roughly 38% more than compact JSON, and the
+#: publisher must not depend on the client's exact serialiser, so the budget is
+#: measured on the rendered document with slack to spare.
+FEED_RENDER_MARGIN = 16 * 1024
+
+#: Byte budget for the rendered (indented, key-sorted) document.
+FEED_RENDER_BYTES = FEED_CLIENT_LIMIT - FEED_RENDER_MARGIN
 
 HISTORY_VERSION = 1
 
@@ -630,19 +644,48 @@ def _document_bytes(items: list[dict[str, Any]]) -> int:
     return len(json.dumps({"version": 1, "items": items}, separators=(",", ":")))
 
 
-def _bounded_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _rendered_bytes(doc: Mapping[str, Any]) -> int:
+    """Bytes the publisher actually writes: indented and key-sorted.
+
+    ``_document_bytes`` deliberately measures the compact form because that is
+    the right basis for deciding whether field-thinning is worth its cost. Size
+    *limits*, however, apply to the file on disk, and judging those on compact
+    JSON understates the document by roughly a third.
+    """
+    return len(json.dumps(doc, indent=2, sort_keys=True).encode("utf-8"))
+
+
+def _rendered_items_bytes(items: list[dict[str, Any]]) -> int:
+    return len(json.dumps({"version": 1, "items": items},
+                          indent=2, sort_keys=True).encode("utf-8"))
+
+
+def _bounded_items(items: list[dict[str, Any]],
+                   budget: Optional[int] = None) -> list[dict[str, Any]]:
     """Drop derivable per-item metadata when the archive alone is too big.
 
     ``change`` is recomputable from ``previous``/``current`` and is the first
     thing a size squeeze costs; the enrichment fields follow. Events are never
     dropped here — a feed that silently loses catalogue changes is worse than
     one whose client can recompute a percentage.
+
+    Two budgets apply: the compact form is the cheap proxy, and the rendered
+    form is what the client actually receives. Checking only the compact form
+    authorises documents a third larger than the one measured, so both are
+    consulted before deciding the archive is small enough.
     """
-    if _document_bytes(items) <= FEED_SOFT_BYTES:
+    if budget is None:
+        budget = FEED_RENDER_BYTES
+
+    def fits(candidate: list[dict[str, Any]]) -> bool:
+        return (_document_bytes(candidate) <= FEED_SOFT_BYTES
+                and _rendered_items_bytes(candidate) <= budget)
+
+    if fits(items):
         return items
     thinner = [{key: value for key, value in item.items() if key != "change"}
                for item in items]
-    if _document_bytes(thinner) <= FEED_SOFT_BYTES:
+    if fits(thinner):
         return thinner
     return [{key: value for key, value in item.items()
              if key not in ("change", "other_providers", "first_seen_at")}
@@ -733,37 +776,99 @@ def build_feed(current: Any, previous: Any, curated_doc: Any, *,
             specific = [item for item in pool if not _is_generic_listing(item)]
             return specific + generic
 
-        kept_models = (_ordered(liked) + _ordered(rest))[:room]
-        kept_models.sort(key=_sort_key, reverse=True)
+        # Priority order is the cap's own order: native providers first, and
+        # within each side every event naming a model before generic
+        # bookkeeping. It is also the drop order under byte pressure, so a
+        # budget squeeze costs the same class of events the item cap would —
+        # the least actionable go first, never a native update to preserve a
+        # long-tail listing.
+        ranked_models = _ordered(liked) + _ordered(rest)
+        kept_models = ranked_models[:room]
     else:
         kept_models = model_items[:room]
     dropped = len(model_items) - len(kept_models)
-    items = _bounded_items(sorted(kept_models + curated_items, key=_sort_key, reverse=True))
-    doc: dict[str, Any] = {"version": 1, "generated_at": observed_at, "items": items}
-    if dropped:
-        doc["truncated"] = {"model_items_dropped": dropped}
-    doc["briefing"] = _fitted_briefing(doc, items, observed_at,
-                                       history_removals(history),
-                                       removal_tracking=history is not None)
-    if doc["briefing"] is None:
-        del doc["briefing"]
+    doc = _budgeted_document(kept_models, curated_items, observed_at, dropped, history)
     return doc, problems
+
+
+def _budgeted_document(kept_models: list[dict[str, Any]],
+                       curated_items: list[dict[str, Any]],
+                       observed_at: str, dropped: int, history: Any,
+                       budget: Optional[int] = None) -> dict[str, Any]:
+    """Assemble the published document inside the rendered byte budget.
+
+    Curated entries are approved subscription announcements: an operator has
+    explicitly decided they belong in the feed, so they are never dropped to
+    make room. Model events are surrendered from the end of the priority list,
+    so the same events lose to both the item cap and the byte budget.
+
+    Dropping is the fallback, not the first resort: the item cap and field
+    thinning have already run, and a document that fits is returned untouched.
+    """
+    if budget is None:
+        budget = FEED_RENDER_BYTES
+
+    def assemble(limit: int) -> tuple[dict[str, Any], int]:
+        models = kept_models[:limit]
+        items = _bounded_items(sorted(models + curated_items, key=_sort_key, reverse=True),
+                               budget)
+        doc: dict[str, Any] = {"version": 1, "generated_at": observed_at, "items": items}
+        total = dropped + (len(kept_models) - limit)
+        if total:
+            doc["truncated"] = {"model_items_dropped": total}
+        briefing = _fitted_briefing(doc, items, observed_at,
+                                    history_removals(history),
+                                    removal_tracking=history is not None,
+                                    budget=budget)
+        if briefing is not None:
+            doc["briefing"] = briefing
+        return doc, _rendered_bytes(doc)
+
+    doc, size = assemble(len(kept_models))
+    if size <= budget:
+        return doc
+
+    # The document size is not monotonic in the number of items: field
+    # thinning is conditional, and the briefing's own trimming responds to how
+    # much space the archive left it. A binary search on a non-monotonic
+    # predicate can therefore skip past a smaller set that fits and drop
+    # everything while room still existed. Walk down from the full set instead
+    # and stop at the first size that fits: that is exact without assuming
+    # anything about the shape of the curve, and it costs one assembly per
+    # item actually surrendered.
+    for limit in range(len(kept_models) - 1, -1, -1):
+        candidate, candidate_size = assemble(limit)
+        if candidate_size <= budget:
+            return candidate
+    # Approved announcements alone exceed the budget. Publish them rather than
+    # withhold a decision the owner has already made; the publisher's own hard
+    # check still fails closed, so the feed is never published over the cap.
+    fallback, _ = assemble(0)
+    return fallback
 
 
 def _fitted_briefing(doc: Mapping[str, Any], items: list[dict[str, Any]],
                      observed_at: str, removals: list[dict[str, Any]],
                      *, removal_tracking: bool = False,
+                     budget: Optional[int] = None,
                      ) -> Optional[dict[str, Any]]:
     """Briefing trimmed to the document's byte budget, or ``None``.
 
     The archive is never shrunk to make room for editorial text: the briefing
-    is rebuilt with fewer rows per section and finally dropped.
+    is rebuilt with fewer rows per section and finally dropped. Two budgets
+    apply, exactly as for the archive — the compact form the old code measured,
+    and the rendered form the client receives.
     """
+    if budget is None:
+        budget = FEED_RENDER_BYTES
     space = max(0, FEED_SOFT_BYTES - len(json.dumps(doc, separators=(",", ":"))))
     for limit in (news_briefing.SECTION_LIMIT, 4, 2):
         briefing = news_briefing.build_briefing(
             items, generated_at=observed_at, removals=removals,
             removal_tracking=removal_tracking, section_limit=limit)
-        if len(json.dumps(briefing, separators=(",", ":"))) <= space:
+        sized = dict(doc)
+        sized["briefing"] = briefing
+        if (len(json.dumps(briefing, separators=(",", ":"))) <= space
+                and _rendered_bytes(sized) <= budget):
             return briefing
     return None
