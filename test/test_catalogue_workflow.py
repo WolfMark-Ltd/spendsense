@@ -650,14 +650,15 @@ class RevisionStatusProjection(ApprovedAncestryCase):
         revision = self.stage("demo-change")
         status = self.status_path(revision)
         self.assertTrue(status.exists(), "every revision publishes its status")
-        self.assertEqual(status.stat().st_mode & 0o777, 0o644,
-                         "the observer must be able to read the decision")
-        status_dir = self.catalogue_dir / "revision-status"
-        self.assertEqual(status_dir.stat().st_mode & 0o777, 0o755,
-                         "a restrictive umask must not hide the projection directory")
-        record = self.record_path(revision)
-        self.assertEqual(record.stat().st_mode & 0o777, 0o600,
-                         "the record keeps its prices private")
+        if os.name == "posix":
+            self.assertEqual(status.stat().st_mode & 0o777, 0o644,
+                             "the observer must be able to read the decision")
+            status_dir = self.catalogue_dir / "revision-status"
+            self.assertEqual(status_dir.stat().st_mode & 0o777, 0o755,
+                             "a restrictive umask must not hide the projection directory")
+            record = self.record_path(revision)
+            self.assertEqual(record.stat().st_mode & 0o777, 0o600,
+                             "the record keeps its prices private")
 
     def test_projection_carries_the_decision_and_no_catalogue_content(self):
         revision = self.stage("demo-change")
@@ -676,6 +677,9 @@ class RevisionStatusProjection(ApprovedAncestryCase):
         payload = self.projection(revision)
         record = self.record_path(revision)
         self.assertEqual(payload["record_identity"], R.record_identity(record))
+
+        if os.name != "posix" or not hasattr(os, "geteuid"):
+            return  # Windows ACLs do not model 000 the way the observer's stat check does
 
         # The observer never needs read permission for this check. Drop the
         # record's mode to 000 and stat still answers; reading it would fail.
@@ -793,7 +797,8 @@ class RevisionStatusProjection(ApprovedAncestryCase):
         payload = self.projection(revision)
         self.assertEqual(payload["record_identity"],
                          R.record_identity(self.record_path(revision)))
-        self.assertEqual(status.stat().st_mode & 0o777, 0o644)
+        if os.name == "posix":
+            self.assertEqual(status.stat().st_mode & 0o777, 0o644)
 
         again = R.backfill_revision_status(self.catalogue_dir)
         self.assertEqual(again["written"], 0)
