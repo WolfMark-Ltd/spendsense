@@ -14,7 +14,7 @@ import logging
 import sqlite3
 import time
 import uuid
-from contextvars import ContextVar
+from pathlib import Path
 from typing import Any
 
 try:
@@ -25,16 +25,10 @@ except ImportError:  # isolated capability probe loads collector as top-level
 log = logging.getLogger(__name__)
 
 _HOOKS = ("post_api_request", "post_auxiliary_call", "api_request_error")
-_AUXILIARY_HOOK_REGISTERED = False
-_PENDING_MOA_AGGREGATOR: ContextVar[dict[str, Any] | None] = ContextVar(
-    "spend_sense_pending_moa_aggregator", default=None
-)
 
 
 def install(ctx: Any) -> None:
     """Register the hooks. Missing support or a storage error never blocks Hermes."""
-    global _AUXILIARY_HOOK_REGISTERED
-    _AUXILIARY_HOOK_REGISTERED = False
     register = getattr(ctx, "register_hook", None)
     if not callable(register):
         log.debug("spend-sense: ctx.register_hook unavailable; collector disabled")
@@ -56,9 +50,6 @@ def install(ctx: Any) -> None:
             register(name, _HANDLERS[name])
         except Exception:
             log.warning("spend-sense: could not register %s; continuing", name)
-        else:
-            if name == "post_auxiliary_call":
-                _AUXILIARY_HOOK_REGISTERED = True
     register_idle_task = getattr(ctx, "register_idle_task", None)
     if callable(register_idle_task):
         try:
@@ -312,21 +303,91 @@ def _advisor_records(parent: dict[str, Any], kwargs: dict[str, Any]) -> list[dic
     return rows
 
 
-def _record_advisors(parent: dict[str, Any], kwargs: dict[str, Any], hook: str) -> None:
-    for row in _advisor_records(parent, kwargs):
+_MOA_USAGE_FIELDS = (
+    "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+    "reasoning_tokens", "prompt_tokens", "total_tokens",
+)
+
+
+def _read_turn_auxiliary_rows(
+    parent: dict[str, Any], aux_task: str, *, moa_summaries: bool = False,
+) -> list[dict[str, Any]] | None:
+    scope = tuple(_text(parent.get(key), 128) for key in ("session_id", "task_id", "turn_id"))
+    if not all(scope):
+        return None
+    target = Path(store.event_db_path())
+    try:
+        if target.is_symlink():
+            return None
+        target.stat()
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+
+    try:
+        conn = sqlite3.connect(target.absolute().as_uri() + "?mode=ro", uri=True, timeout=0)
+        conn.row_factory = sqlite3.Row
         try:
-            store.record(row)
-        except Exception:
-            log.debug("spend-sense: %s advisor record failed", hook)
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA busy_timeout=0")
+            fields = (
+                "event_id, ts, started_at, ended_at, session_id, task_id, turn_id, platform, "
+                "model, provider, response_model, api_mode, outcome, aux_task, streaming, "
+                "api_call_count, call_class, error_type, status_code, recorded_at, "
+                "input_tokens, output_tokens, "
+                "cache_read_tokens, cache_write_tokens, reasoning_tokens, prompt_tokens, "
+                "total_tokens, cache_read_reported, cache_write_reported"
+            )
+            if moa_summaries:
+                rows = conn.execute(
+                    f"SELECT {fields} FROM calls "
+                    "WHERE session_id=? AND task_id=? AND turn_id=? AND aux_task='' "
+                    "AND event_id GLOB '*:moa:[0-9]*' ORDER BY ts, event_id",
+                    scope,
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"SELECT {fields} FROM calls "
+                    "WHERE session_id=? AND task_id=? AND turn_id=? AND aux_task=? "
+                    "ORDER BY ts, event_id",
+                    (*scope, aux_task),
+                ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error, ValueError):
+        return None
 
 
-def _merge_moa_aggregator_usage(
-    aggregator: dict[str, Any], kwargs: dict[str, Any],
+def _within_parent_interval(row: dict[str, Any], parent: dict[str, Any]) -> bool:
+    try:
+        start = float(parent["started_at"])
+        end = float(parent["ended_at"])
+        row_start = float(row.get("started_at") if row.get("started_at") is not None else row["ts"])
+        row_end = float(row.get("ended_at") if row.get("ended_at") is not None else row["ts"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return row_start >= start - 0.05 and row_end <= end + 0.05
+
+
+def _same_route(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    return (left.get("model"), left.get("provider")) == (right.get("model"), right.get("provider"))
+
+
+def _same_usage(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    return all(_int(left.get(key)) == _int(right.get(key)) for key in _MOA_USAGE_FIELDS)
+
+
+def _merge_auxiliary_usage(
+    physical: dict[str, Any], summary: dict[str, Any],
 ) -> dict[str, Any]:
-    merged = dict(aggregator)
-    usage = _usage_tokens(kwargs.get("usage"))
-    merged.update(usage)
-    merged.update(_usage_provenance(kwargs.get("usage")))
+    merged = dict(physical)
+    for key in _MOA_USAGE_FIELDS:
+        merged[key] = _int(summary.get(key))
+    for key in ("cache_read_reported", "cache_write_reported"):
+        if summary.get(key) is not None:
+            merged[key] = summary.get(key)
     merged["outcome"] = "ok"
     merged["error_type"] = ""
     merged["status_code"] = None
@@ -334,23 +395,101 @@ def _merge_moa_aggregator_usage(
     return merged
 
 
+def _record_moa_advisors(parent: dict[str, Any], kwargs: dict[str, Any], hook: str) -> None:
+    summaries = _advisor_records(parent, kwargs)
+    if not summaries:
+        return
+    physical_rows = _read_turn_auxiliary_rows(parent, "moa_reference")
+    prior_summaries = _read_turn_auxiliary_rows(parent, "", moa_summaries=True)
+    if physical_rows is None:
+        for summary in summaries:
+            try:
+                store.record(summary)
+            except Exception:
+                log.debug("spend-sense: %s advisor record failed", hook)
+        return
+    if prior_summaries is None:
+        log.debug("spend-sense: MoA summary reconciliation unavailable")
+        prior_summaries = []
+
+    current = [row for row in physical_rows if _within_parent_interval(row, parent)]
+    used: set[str] = set()
+    try:
+        parent_start = float(parent["started_at"])
+    except (KeyError, TypeError, ValueError):
+        parent_start = float("inf")
+
+    for summary in summaries:
+        candidates = [
+            row for row in current
+            if row.get("event_id") not in used and _same_route(row, summary)
+        ]
+        exact = next((row for row in candidates
+                      if row.get("outcome") == "ok" and _same_usage(row, summary)), None)
+        if exact is not None:
+            used.add(str(exact.get("event_id") or ""))
+            continue
+
+        missing = [row for row in candidates
+                   if row.get("outcome") == "missing_usage" and _int(row.get("total_tokens")) == 0]
+        if missing:
+            physical = missing[0]
+            try:
+                store.record(_merge_auxiliary_usage(physical, summary))
+            except Exception:
+                log.debug("spend-sense: %s MoA usage reconciliation failed", hook)
+            used.add(str(physical.get("event_id") or ""))
+            continue
+
+        successful = [row for row in candidates if row.get("outcome") == "ok"]
+        if successful:
+            used.add(str(successful[0].get("event_id") or ""))
+            continue
+
+        stale_physical = any(
+            row.get("outcome") == "ok" and _same_route(row, summary) and _same_usage(row, summary)
+            and float(row.get("ts") or 0) < parent_start
+            for row in physical_rows
+        )
+        stale_summary = any(
+            row.get("outcome") == "ok" and _same_route(row, summary) and _same_usage(row, summary)
+            and float(row.get("ts") or 0) < parent_start
+            for row in prior_summaries
+        )
+        if stale_physical or stale_summary:
+            continue
+        try:
+            store.record(summary)
+        except Exception:
+            log.debug("spend-sense: %s advisor record failed", hook)
+
+
 def _post_api_request(**kwargs: Any) -> None:
     try:
-        provider = _text(kwargs.get("provider"), 80).strip().lower()
-        pending_aggregator = _PENDING_MOA_AGGREGATOR.get()
-        _PENDING_MOA_AGGREGATOR.set(None)
-        if provider == "moa" and _AUXILIARY_HOOK_REGISTERED and pending_aggregator:
-            if (not pending_aggregator.get("total_tokens")
-                    and _usage_tokens(kwargs.get("usage"))["total_tokens"] > 0):
-                pending_aggregator = _merge_moa_aggregator_usage(pending_aggregator, kwargs)
-            store.record(pending_aggregator)
-            return
-
         record = _base_record("main", kwargs)
         record["outcome"] = "ok" if record["total_tokens"] > 0 else "missing_usage"
-        store.record(record)
-        if not _AUXILIARY_HOOK_REGISTERED:
-            _record_advisors(record, kwargs, "post_api_request")
+        current_aggregators = []
+        if record["provider"].strip().lower() == "moa":
+            aggregator_rows = _read_turn_auxiliary_rows(record, "moa_aggregator")
+            if aggregator_rows is not None:
+                current_aggregators = [
+                    row for row in aggregator_rows
+                    if _within_parent_interval(row, record)
+                    and row.get("outcome") in {"ok", "missing_usage"}
+                ]
+        if current_aggregators:
+            if len(current_aggregators) == 1:
+                aggregator = current_aggregators[0]
+                if (aggregator.get("outcome") == "missing_usage"
+                        and _int(aggregator.get("total_tokens")) == 0
+                        and record["total_tokens"] > 0):
+                    try:
+                        store.record(_merge_auxiliary_usage(aggregator, record))
+                    except Exception:
+                        log.debug("spend-sense: MoA aggregator usage reconciliation failed")
+        else:
+            store.record(record)
+        _record_moa_advisors(record, kwargs, "post_api_request")
     except Exception:
         log.debug("spend-sense: post_api_request record failed")
 
@@ -365,18 +504,12 @@ def _post_auxiliary_call(**kwargs: Any) -> None:
         else:
             record["outcome"] = "missing_usage"
         store.record(record)
-        if (_AUXILIARY_HOOK_REGISTERED
-                and _text(kwargs.get("aux_task"), 64) == "moa_aggregator"):
-            _PENDING_MOA_AGGREGATOR.set(record)
-        if not _AUXILIARY_HOOK_REGISTERED:
-            _record_advisors(record, kwargs, "post_auxiliary_call")
     except Exception:
         log.debug("spend-sense: post_auxiliary_call record failed")
 
 
 def _api_request_error(**kwargs: Any) -> None:
     try:
-        _PENDING_MOA_AGGREGATOR.set(None)
         record = _base_record("main", kwargs)
         record["outcome"] = "error"
         # Preserve any usage the provider reported for the failed attempt; the

@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -442,17 +443,27 @@ class BaselineTests(EventLedgerCase):
 class MoaAdvisorTests(EventLedgerCase):
     """F129: per-slot MoA advisor spend is attributed, never dropped."""
 
-    def tearDown(self):
-        collector._PENDING_MOA_AGGREGATOR.set(None)
-        super().tearDown()
-
-    def _run_callbacks(self, calls, auxiliary_registered=True):
-        collector._PENDING_MOA_AGGREGATOR.set(None)
-        with patch.object(collector, "_AUXILIARY_HOOK_REGISTERED", auxiliary_registered), \
-             patch.object(store, "event_db_path", return_value=self.event_db), \
+    def _run_callbacks(self, calls):
+        with patch.object(store, "event_db_path", return_value=self.event_db), \
              patch.object(store, "default_db_path", return_value=self.state_db):
             for callback, payload in calls:
                 callback(**payload)
+
+    def _run_callbacks_concurrently(self, calls):
+        record_lock = threading.Lock()
+        original_record = store.record
+
+        def serialized_record(record, *args, **kwargs):
+            with record_lock:
+                return original_record(record, *args, **kwargs)
+
+        with patch.object(store, "event_db_path", return_value=self.event_db), \
+             patch.object(store, "default_db_path", return_value=self.state_db), \
+             patch.object(store, "record", side_effect=serialized_record):
+            with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+                futures = [pool.submit(callback, **payload) for callback, payload in calls]
+                for future in futures:
+                    future.result()
 
     def _auxiliary(self, request_id, task, model, provider, usage, **extra):
         return {
@@ -684,7 +695,147 @@ class MoaAdvisorTests(EventLedgerCase):
             "usage": {"input_tokens": 800, "output_tokens": 120},
             "moa_references": self._refs(),
         }
-        self._run_callbacks([(collector._post_api_request, main)], auxiliary_registered=False)
+        self._run_callbacks([(collector._post_api_request, main)])
+        rows = self._rows()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum(row[3] for row in rows), 2720)
+
+    def test_summary_fallback_is_per_slot_when_a_physical_callback_is_missing(self):
+        advisor_a, advisor_b = self._refs()
+        main = {
+            "api_request_id": "partial-moa", "session_id": "s1",
+            "task_id": "t1", "turn_id": "turn1", "platform": "desktop",
+            "model": "agg-model", "provider": "openrouter", "api_call_count": 1,
+            "started_at": NOW - 4, "ended_at": NOW - 1,
+            "usage": {"input_tokens": 800, "output_tokens": 120},
+            "moa_references": self._refs(),
+        }
+        physical = self._auxiliary(
+            "advisor-a-physical", "moa_reference", advisor_a["model"],
+            advisor_a["provider"], None, streaming=True,
+        )
+        self._run_callbacks([
+            (collector._post_auxiliary_call, physical),
+            (collector._post_api_request, main),
+        ])
+
+        rows = self._rows()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum(row[3] for row in rows), 2720)
+        self.assertEqual({row[0] for row in rows}, {
+            "aux:advisor-a-physical", "main:partial-moa", "main:partial-moa:moa:1",
+        })
+        physical_row = next(row for row in rows if row[0] == "aux:advisor-a-physical")
+        self.assertEqual((physical_row[3], physical_row[4], physical_row[5]), (1200, "ok", 1))
+
+    def test_missing_auxiliary_delivery_does_not_suppress_summary_attribution(self):
+        main = {
+            "api_request_id": "moa-no-aux-delivery", "session_id": "s1",
+            "task_id": "t1", "turn_id": "turn1", "platform": "desktop",
+            "model": "moa-preset", "provider": "moa", "api_call_count": 1,
+            "started_at": NOW - 4, "ended_at": NOW - 1,
+            "usage": {"input_tokens": 800, "output_tokens": 120},
+            "moa_references": self._refs(),
+        }
+        self._run_callbacks([(collector._post_api_request, main)])
+
+        rows = self._rows()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum(row[3] for row in rows), 2720)
+        self.assertIn(("main:moa-no-aux-delivery", "moa-preset", "moa", 920, "ok", 0), rows)
+        self.assertEqual({row[0] for row in rows}, {
+            "main:moa-no-aux-delivery",
+            "main:moa-no-aux-delivery:moa:0",
+            "main:moa-no-aux-delivery:moa:1",
+        })
+
+    def test_missing_turn_scope_keeps_parent_summary_attribution(self):
+        main = {
+            "api_request_id": "moa-no-turn-scope", "platform": "desktop",
+            "model": "agg-model", "provider": "openrouter",
+            "started_at": NOW - 4, "ended_at": NOW - 1,
+            "usage": {"input_tokens": 800, "output_tokens": 120},
+            "moa_references": self._refs(),
+        }
+        self._run_callbacks([(collector._post_api_request, main)])
+
+        rows = self._rows()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum(row[3] for row in rows), 2720)
+
+    def test_failed_aggregator_attempt_does_not_consume_parent_usage(self):
+        failed = self._auxiliary(
+            "aggregator-failed", "moa_aggregator", "agg-model", "openrouter", None,
+            error={"type": "RateLimitError"}, error_type="RateLimitError",
+        )
+        main = {
+            "api_request_id": "moa-fallback-success", "session_id": "s1",
+            "task_id": "t1", "turn_id": "turn1", "platform": "desktop",
+            "model": "moa-preset", "provider": "moa", "api_call_count": 1,
+            "started_at": NOW - 4, "ended_at": NOW - 1,
+            "usage": {"input_tokens": 300, "output_tokens": 50},
+        }
+        self._run_callbacks([
+            (collector._post_auxiliary_call, failed),
+            (collector._post_api_request, main),
+        ])
+
+        rows = self._rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sum(row[3] for row in rows), 350)
+        self.assertIn(("main:moa-fallback-success", "moa-preset", "moa", 350, "ok", 0), rows)
+        self.assertIn(("aux:aggregator-failed", "agg-model", "openrouter", 0, "error", 0), rows)
+
+    def test_interleaved_auxiliary_callbacks_correlate_by_session_task_and_turn(self):
+        scopes = [
+            ("s1", "t1", "turn1", "aggregator-session"),
+            ("s2", "t1", "turn1", "aggregator-task"),
+            ("s1", "t2", "turn1", "aggregator-turn"),
+        ]
+        auxiliary = []
+        parents = []
+        expected = {}
+        for index, (session, task, turn, request_id) in enumerate(scopes, start=1):
+            usage = {"input_tokens": index * 100, "output_tokens": index * 10}
+            auxiliary.append((collector._post_auxiliary_call, self._auxiliary(
+                request_id, "moa_aggregator", f"aggregator-model-{index}",
+                f"aggregator-provider-{index}", None, session_id=session,
+                task_id=task, turn_id=turn, streaming=True,
+            )))
+            parents.append((collector._post_api_request, {
+                "api_request_id": f"main-{index}", "session_id": session,
+                "task_id": task, "turn_id": turn, "platform": "desktop",
+                "model": "moa-preset", "provider": "moa", "api_call_count": 1,
+                "started_at": NOW - 4, "ended_at": NOW - 1,
+                "usage": usage,
+            }))
+            expected[f"aux:{request_id}"] = index * 110
+
+        self._run_callbacks_concurrently(auxiliary)
+        self._run_callbacks_concurrently(list(reversed(parents)))
+
+        rows = self._rows()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual({row[0]: row[3] for row in rows}, expected)
+        self.assertEqual({(row[1], row[2]) for row in rows}, {
+            (f"aggregator-model-{index}", f"aggregator-provider-{index}")
+            for index in range(1, 4)
+        })
+
+    def test_repeated_parent_delivery_keeps_summary_rows_idempotent(self):
+        main = {
+            "api_request_id": "moa-repeat", "session_id": "s1",
+            "task_id": "t1", "turn_id": "turn1", "platform": "desktop",
+            "model": "agg-model", "provider": "openrouter", "api_call_count": 1,
+            "started_at": NOW - 4, "ended_at": NOW - 1,
+            "usage": {"input_tokens": 800, "output_tokens": 120},
+            "moa_references": self._refs(),
+        }
+        self._run_callbacks([
+            (collector._post_api_request, main),
+            (collector._post_api_request, main),
+        ])
+
         rows = self._rows()
         self.assertEqual(len(rows), 3)
         self.assertEqual(sum(row[3] for row in rows), 2720)
