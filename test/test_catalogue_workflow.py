@@ -438,6 +438,226 @@ class Activation(ApprovedAncestryCase):
                          "and no journal is left behind")
         self.assertEqual(R.load_revision(self.catalogue_dir, revision["revision_id"])["status"],
                          "approved", "the revision is still approvable")
+    def test_recovery_keeps_a_newer_approval_than_the_journal_snapshot(self):
+        """A decision taken after the interruption outranks the journal.
+
+        If activation stopped before the activated record was written, the
+        revision is still ``approved`` and a reviewer may legitimately change a
+        decision. Restoring the journal's snapshot would silently discard it and
+        then build the catalogue from the decision the journal happened to
+        remember.
+        """
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        record_path = self.record_path(revision)
+        target = self.catalogue_dir / "plans.json"
+        base_bytes = target.read_bytes()
+        dry = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer", dry_run=True)
+        candidate_bytes = R.serialised_bytes(dry["candidate"])
+        activated = {**revision, "status": "activated", "applied_version": dry["to_version"],
+                     "active_catalogue_sha256": hashlib.sha256(candidate_bytes).hexdigest()}
+        # The interruption happened *before* the activated record was written, so
+        # the record on disk is still the approved one the journal snapshots.
+        R._journal_write(R._journal_path(self.catalogue_dir), {
+            "revision_id": revision["revision_id"],
+            "active_catalogue_sha256": activated["active_catalogue_sha256"],
+            "previous": dict(revision), "activated": activated,
+        })
+        self.assertEqual(target.read_bytes(), base_bytes)
+        self.assertEqual(R.load_revision(self.catalogue_dir, revision["revision_id"])["status"],
+                         "approved")
+
+        # The reviewer changes their mind after the interruption.
+        changed = R.approve(self.catalogue_dir, revision["revision_id"],
+                            {"price_changed:opencode-go.go": "reject",
+                             "price_changed:opencode-go.go-plus": "accept"},
+                            by="reviewer", catalogue=self.active)
+        self.assertEqual(changed["status"], "approved")
+
+        result = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        self.assertTrue(result["activated"])
+        record = R.load_revision(self.catalogue_dir, revision["revision_id"])
+        self.assertEqual(record["decisions"]["price_changed:opencode-go.go"], "reject",
+                         "the reviewer's newer decision survives recovery")
+        # And the catalogue was built from it: the rejected plan kept its value
+        # while the still-accepted one moved.
+        active = {p["id"]: p for p in json.loads(target.read_text())["plans"]}
+        before = {p["id"]: p for p in json.loads(base_bytes)["plans"]}
+        rejected = "opencode-go.go"
+        accepted = "opencode-go.go-plus"
+        self.assertEqual(active[rejected].get("price"), before[rejected].get("price"),
+                         "the rejected change must not have been applied")
+        self.assertNotEqual(active[accepted].get("price"), before[accepted].get("price"),
+                            "the accepted change must have been applied")
+
+    def test_dry_run_is_read_only_with_a_pending_journal(self):
+        """A preview must not resolve an interrupted activation."""
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        record_path = self.record_path(revision)
+        target = self.catalogue_dir / "plans.json"
+        base_bytes = target.read_bytes()
+        dry = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer", dry_run=True)
+        candidate_bytes = R.serialised_bytes(dry["candidate"])
+        activated = {**revision, "status": "activated", "applied_version": dry["to_version"],
+                     "active_catalogue_sha256": hashlib.sha256(candidate_bytes).hexdigest()}
+        R._journal_write(R._journal_path(self.catalogue_dir), {
+            "revision_id": revision["revision_id"],
+            "active_catalogue_sha256": activated["active_catalogue_sha256"],
+            "previous": dict(revision), "activated": activated,
+        })
+        record_before = record_path.read_bytes()
+
+        with self.assertRaises(ValueError) as ctx:
+            R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer", dry_run=True)
+        self.assertIn("before a preview", str(ctx.exception))
+        self.assertEqual(target.read_bytes(), base_bytes, "the catalogue is untouched")
+        self.assertEqual(record_path.read_bytes(), record_before, "and so is the record")
+        self.assertTrue(R._journal_path(self.catalogue_dir).exists(),
+                        "the journal still marks the unresolved activation")
+        self.assertEqual(R.load_revision(self.catalogue_dir, revision["revision_id"])["status"],
+                         "approved", "the preview restored nothing")
+
+    def test_completing_another_revisions_activation_is_not_reported_as_this_one(self):
+        """Activating B while A's journal commits must not print success for B."""
+        first = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                             "price_changed:opencode-go.go-plus": "accept"})
+        target = self.catalogue_dir / "plans.json"
+        dry = R.activate(self.catalogue_dir, first["revision_id"], by="reviewer", dry_run=True)
+        candidate_bytes = R.serialised_bytes(dry["candidate"])
+        activated = {**first, "status": "activated", "applied_version": dry["to_version"],
+                     "active_catalogue_sha256": hashlib.sha256(candidate_bytes).hexdigest()}
+        R._journal_write(R._journal_path(self.catalogue_dir), {
+            "revision_id": first["revision_id"],
+            "active_catalogue_sha256": activated["active_catalogue_sha256"],
+            "previous": dict(first), "activated": activated,
+        })
+        R._write_revision(self.record_path(first), activated)
+        R._write_bytes_atomic(target, candidate_bytes)      # the pair the journal describes
+        second = self.stage("demo-change", note="later")
+
+        with self.assertRaises(ValueError) as ctx:
+            R.activate(self.catalogue_dir, second["revision_id"], by="reviewer")
+        message = str(ctx.exception)
+        self.assertIn(first["revision_id"], message, "the completed revision is named")
+        self.assertIn("was not activated", message)
+        self.assertEqual(R.load_revision(self.catalogue_dir, second["revision_id"])["status"],
+                         "staged", "the caller's revision is untouched")
+
+    def test_lock_order_is_catalogue_then_revision(self):
+        """Both orders are used, so they must agree or the two deadlock.
+
+        Activation needs the catalogue lock and, through recovery and the record
+        publication, a revision lock. Rollback takes the catalogue lock first.
+        A retry of A holding A's revision lock while waiting for the catalogue,
+        against an activation of B holding the catalogue and reaching for A,
+        is the deadlock this ordering prevents.
+        """
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        order = []
+        real_locked = R._locked
+        real_revision = R._revision_write_lock
+
+        def note_locked(path):
+            order.append("catalogue")
+            return real_locked(path)
+
+        def note_revision(path):
+            order.append("revision")
+            return real_revision(path)
+
+        with mock.patch.object(R, "_locked", side_effect=note_locked), \
+                mock.patch.object(R, "_revision_write_lock", side_effect=note_revision):
+            R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+
+        self.assertGreaterEqual(len(order), 2)
+        self.assertEqual(order[:2], ["catalogue", "revision"],
+                         "the catalogue lock is taken before any revision lock")
+
+    def test_rollback_resolves_a_pending_activation_first(self):
+        """Archiving a half-published candidate would strand its approval."""
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        target = self.catalogue_dir / "plans.json"
+        done = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        base_version = done["from_version"]
+        archived = self.catalogue_dir / "history" / f"plans-{base_version}.json"
+        self.assertTrue(archived.exists(), "the activation archived the base catalogue")
+        # Leave the marker a directory-sync failure would have left behind: the
+        # catalogue and its record already agree, only the journal survived.
+        served = target.read_bytes()
+        R._journal_write(R._journal_path(self.catalogue_dir), {
+            "revision_id": revision["revision_id"], "from_version": base_version,
+            "to_version": done["to_version"], "changes": done["changes"],
+            "active_catalogue_sha256": hashlib.sha256(served).hexdigest(),
+            "previous": dict(revision),
+            "activated": R.load_revision(self.catalogue_dir, revision["revision_id"]),
+        })
+
+        with self.assertRaises(ValueError) as ctx:
+            R.rollback(self.catalogue_dir, base_version, by="reviewer")
+        self.assertIn("interrupted activation was completed", str(ctx.exception))
+        self.assertEqual(target.read_bytes(), served,
+                         "the refusal changed no catalogue bytes")
+        # The pair is now resolved, so a second rollback is safe.
+        self.assertFalse(R._journal_path(self.catalogue_dir).exists())
+        result = R.rollback(self.catalogue_dir, base_version, by="reviewer")
+        self.assertTrue(result["rolled_back"])
+        self.assertEqual(target.read_bytes(), archived.read_bytes())
+
+    def test_clearing_the_journal_syncs_its_directory(self):
+        """The marker removal must be as durable as the publications it follows.
+
+        Otherwise a crash resurrects a journal for a pair that already agrees,
+        and the next attempt reports a "recovered" activation that never
+        happened.
+        """
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        calls = []
+        real = R.sync_parent_directory
+
+        def note(directory):
+            calls.append(Path(directory))
+            return real(directory)
+
+        with mock.patch.object(R, "sync_parent_directory", side_effect=note):
+            R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        self.assertIn(self.catalogue_dir / "revisions", calls,
+                      "removing the journal is followed by a directory sync")
+
+    def test_a_resurrected_journal_replays_without_changing_anything(self):
+        """Clearing is synced, but a replay must be harmless if it happens.
+
+        A crash that resurrects a cleared marker is survivable only because the
+        replay is idempotent: the pair already agrees, so completing it changes
+        no bytes and reports the same revision.
+        """
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        done = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        target = self.catalogue_dir / "plans.json"
+        served = target.read_bytes()
+        record_before = self.record_path(revision).read_bytes()
+        journal = R._journal_path(self.catalogue_dir)
+        self.assertFalse(journal.exists())
+        # Recreate the marker exactly as a failed directory sync could.
+        R._journal_write(journal, {
+            "revision_id": revision["revision_id"], "from_version": done["from_version"],
+            "to_version": done["to_version"], "changes": done["changes"],
+            "active_catalogue_sha256": hashlib.sha256(served).hexdigest(),
+            "previous": dict(revision),
+            "activated": R.load_revision(self.catalogue_dir, revision["revision_id"]),
+        })
+
+        replay = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        self.assertTrue(replay["activated"])
+        self.assertEqual(replay["revision_id"], revision["revision_id"])
+        self.assertIn("recovered", replay)
+        self.assertEqual(target.read_bytes(), served, "no bytes changed")
+        self.assertEqual(self.record_path(revision).read_bytes(), record_before)
+        self.assertFalse(journal.exists())
     def test_rollback_refuses_a_record_it_cannot_make_visible(self):
         """Rollback has the same ordering requirement as activation.
 

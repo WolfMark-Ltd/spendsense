@@ -1541,7 +1541,19 @@ def _journal_write(path: Path, payload: Mapping[str, Any]) -> None:
 
 
 def _journal_clear(path: Path) -> None:
+    """Remove the in-flight marker and make the removal as durable as we can.
+
+    A crash that resurrects a cleared journal is not corruption — the next
+    attempt resolves the same, already-consistent pair idempotently — but it
+    does report a spurious "recovered", so the removal is synced. Failure to
+    sync is not treated as an activation failure: both publications are already
+    complete and the replay is harmless.
+    """
     path.unlink(missing_ok=True)
+    try:
+        sync_parent_directory(path.parent)
+    except OSError:
+        pass
 
 
 def _read_journal(path: Path) -> Optional[dict[str, Any]]:
@@ -1625,8 +1637,14 @@ def _catalogue_holds(target: Path, expected: bytes) -> Optional[bool]:
         return None
 
 
+def _approval_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """The fields that decide whether a record may publish a catalogue."""
+    return {key: payload.get(key) for key in ("status", "decisions", "approvals")}
+
+
 def _recover_interrupted_activation(catalogue_dir: Path | str, journal: Path,
-                                    target: Path) -> Optional[dict[str, Any]]:
+                                    target: Path, *,
+                                    dry_run: bool = False) -> Optional[dict[str, Any]]:
     """Resolve a pair left half-published by a killed activation process.
 
     The journal records the revision id, the catalogues either side and the
@@ -1642,11 +1660,19 @@ def _recover_interrupted_activation(catalogue_dir: Path | str, journal: Path,
       refuse: guessing would either roll a live activation back or bless one
       that never happened.
 
+    A dry run never mutates: if a journal exists the preview is refused, because
+    resolving it is exactly the write a preview must not perform.
+
     Returns the finished activation result, or None to continue.
     """
     entry = _read_journal(journal)
     if entry is None:
         return None
+    if dry_run:
+        raise ValueError(
+            "a previous activation was interrupted and must be resolved before a "
+            f"preview; run activate without --dry-run. The journal at {journal} "
+            "records it and nothing has been changed")
     record_path = revisions_dir(catalogue_dir) / f"{entry.get('revision_id') or ''}.json"
     activated = entry.get("activated")
     previous = entry.get("previous")
@@ -1683,7 +1709,17 @@ def _recover_interrupted_activation(catalogue_dir: Path | str, journal: Path,
                 "changes": entry.get("changes", 0),
                 "dry_run": False, "activated": True,
                 "recovered": "completed an interrupted activation"}
-    _write_revision(record_path, previous)
+    # Nothing was published. Restore the approval — but only over the activation's
+    # own half-write. A reviewer may have decided the revision after the
+    # interruption, and their record is newer than this journal: restoring the
+    # snapshot would silently discard a decision and then build the catalogue
+    # from the decision the journal remembered.
+    try:
+        current, _ = _read_record_with_identity(record_path)
+    except OSError:
+        current = None
+    if current is None or _approval_snapshot(current) == _approval_snapshot(activated):
+        _write_revision(record_path, previous)
     _journal_clear(journal)
     return None
 
@@ -1795,17 +1831,23 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
     revision = load_revision(catalogue_dir, revision_id)
     target = Path(catalogue_dir) / "plans.json"
     journal = _journal_path(catalogue_dir)
-    # The whole read-modify-write cycle runs under the store lock, so two
-    # overlapping activations cannot both read one version and overwrite
-    # each other's candidate. The revision lock is taken *outermost* and held
-    # across both publications: releasing it between the record and the
-    # catalogue would let a concurrent ``approve`` load the activated record
-    # and write it back as ``approved``, leaving a live catalogue whose record
-    # the approval contract refuses.
-    with _revision_write_lock(revisions_dir(catalogue_dir) / f"{revision_id}.json"):
-        with _locked(target):
-            recovered = _recover_interrupted_activation(catalogue_dir, journal, target)
+    # Lock order is catalogue first, then the revision: every path that needs
+    # both must agree, or a retry of A (holding A's revision lock, waiting for
+    # the catalogue) and an activation of B (holding the catalogue, reaching for
+    # A during recovery) deadlock. The revision lock is still held from the
+    # authoritative read through both publications, so a concurrent ``approve``
+    # cannot load the activated record and write it back as ``approved``.
+    with _locked(target):
+        with _revision_write_lock(revisions_dir(catalogue_dir) / f"{revision_id}.json"):
+            recovered = _recover_interrupted_activation(catalogue_dir, journal, target,
+                                                        dry_run=dry_run)
             if recovered is not None:
+                if recovered.get("revision_id") != revision_id:
+                    raise ValueError(
+                        "a previous activation of "
+                        f"{recovered.get('revision_id')} was interrupted and has now been "
+                        f"completed; {revision_id} was not activated. Re-run the "
+                        f"activation of {revision_id}")
                 return recovered
             raw_bytes, raw = _read_raw(target)
             # Re-read after recovery: it may have restored a rolled-back record.
@@ -2099,6 +2141,16 @@ def rollback(catalogue_dir: Path | str, version: str, *, by: str, dry_run: bool 
     # Same protection as activation: the current-catalogue read, the archive
     # guard and the restore run as one locked cycle.
     with _locked(target):
+        # A pending activation may already have replaced plans.json. Archiving
+        # those bytes and restoring an older version would leave an activated
+        # record whose catalogue is no longer reachable by rollback, so the pair
+        # is resolved first and the operator re-runs with the outcome known.
+        pending = _recover_interrupted_activation(catalogue_dir, _journal_path(catalogue_dir),
+                                                  target)
+        if pending is not None:
+            raise ValueError(
+                "an interrupted activation was completed before this rollback; "
+                "re-run the rollback against the resolved catalogue")
         current_bytes, current_raw = _read_raw(target)
         current = mem.load_plan_catalogue(current_raw)
         record = {
