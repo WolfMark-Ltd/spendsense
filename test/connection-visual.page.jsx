@@ -53,8 +53,14 @@ const identity = T.membershipIdentityNow()
 function injectCaseState() {
   const PINNED = Date.now()
   if (state === 'live') return
-  if (state === 'loading' || state === 'refreshing') {
+  if (state === 'loading') {
     T.$connectionBusyBy.set({ [identity]: 1 })
+    return
+  }
+  if (state === 'refreshing') {
+    // F168: Refreshing is a user-requested refresh, never background busy.
+    T.$connectionBusyBy.set({ [identity]: 1 })
+    T.$connectionManualBy.set({ [identity]: 1 })
     return
   }
   if (state === 'offline') {

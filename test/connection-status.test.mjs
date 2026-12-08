@@ -91,6 +91,7 @@ const resetHost = () => {
   T.$connectionBusyBy.set({})
   T.$connectionFailuresBy.set({})
   T.$connectionLastSuccessBy.set({})
+  T.$connectionManualBy.set({})
 }
 
 const mount = async element => {
@@ -112,7 +113,7 @@ const settledTranslate = (key, ...args) => {
 // --- 1. the state table ------------------------------------------------------
 test('the six connection states derive from transport, bridge counters and health', () => {
   const base = { gateway: 'open', busy: 0, failures: 0, hasData: true,
-    healthError: false, lastSuccess: null }
+    healthError: false, lastSuccess: null, manual: 0 }
   assert.equal(T.connectionStatusOf(base).key, 'live')
   // The host's ConnectionState vocabulary: 'open' is the connected state.
   // Comparing only against 'connected' left a healthy gateway stuck on
@@ -127,8 +128,18 @@ test('the six connection states derive from transport, bridge counters and healt
   assert.equal(T.connectionStatusOf({ ...base, gateway: 'connected' }).key, 'live')
   // Initial retrieval: data requests in flight, no settled data yet.
   assert.equal(T.connectionStatusOf({ ...base, busy: 2, hasData: false }).key, 'loading')
-  // Background refresh: previously verified data stays visible.
-  assert.equal(T.connectionStatusOf({ ...base, busy: 2 }).key, 'refreshing')
+  // F168: a background refresh over settled data stays Live — only an
+  // explicit user-requested refresh reads Refreshing.
+  assert.equal(T.connectionStatusOf({ ...base, busy: 2 }).key, 'live',
+    'background requests over settled data never leave Live')
+  assert.equal(T.connectionStatusOf({ ...base, busy: 2, manual: 1 }).key, 'refreshing',
+    'a user-requested refresh reads Refreshing until it settles')
+  assert.equal(T.connectionStatusOf({ ...base, busy: 2, hasData: false, manual: 1 }).key,
+    'refreshing', 'a manual retry with no settled data reads Refreshing, not Loading')
+  assert.equal(T.connectionStatusOf({ ...base, busy: 2, lastSuccess: 1 }).detail, 'lastUpdate',
+    'background busy over settled data keeps the idle Live tooltip')
+  assert.equal(T.connectionStatusOf({ ...base, busy: 2, hasData: false, lastSuccess: 1 }).detail,
+    null, 'Loading with no settled data claims no last update')
   // Transport attempting recovery.
   assert.equal(T.connectionStatusOf({ ...base, gateway: 'connecting' }).key, 'reconnecting')
   assert.equal(T.connectionStatusOf({ ...base, gateway: 'reconnecting' }).key, 'reconnecting')
@@ -168,21 +179,24 @@ test('the pill renders in the shared header row on the far side from the logo', 
     const block = row.querySelector('.wm-conn-status-block')
     const chip = block?.querySelector('.wm-connection-status')
     assert.ok(brand && chip, 'the logo and the status pill share the header row')
-    // The indicator block is the row's last element: margin-left:auto places
-    // it on the opposite side from the logo at every page and width.
-    assert.equal(row.lastElementChild, block, 'the indicator is the row\'s final element')
-    // The brand and destinations are one wrapping group; the indicator is a
-    // sibling of that group, so a narrow pane can only wrap the tabs inside
-    // their own group and can never push the indicator onto a second row.
-    const group = row.querySelector('.wm-product-tabs-main')
-    assert.ok(group, 'the tab group renders inside the header row')
+    // F168: the brand and the indicator share one top group, so the pill
+    // always sits beside the logo on the header's first row; the nine
+    // destinations keep their own wrapping group and flow below at narrow
+    // widths instead of pushing the indicator down.
+    const top = row.querySelector('.wm-product-tabs-top')
+    assert.ok(top, 'the brand/indicator top group renders inside the header row')
     assert.equal(row.getAttribute('role'), 'tablist', 'the header row owns the tablist role')
-    assert.equal(group.getAttribute('role'), null, 'the wrapping group is presentational')
-    assert.equal(group.nextElementSibling, block, 'the indicator follows the tab group')
-    assert.ok(group.contains(brand), 'the logo belongs to the wrapping tab group')
-    assert.equal(group.querySelectorAll('[role="tab"]').length, 9,
-      'all nine destinations wrap inside the tab group')
-    assert.equal(block.contains(group), false, 'the indicator is never inside the wrapping group')
+    assert.equal(top.getAttribute('role'), null, 'the top group is presentational')
+    assert.equal(top.firstElementChild, brand, 'the logo opens the top group')
+    assert.equal(brand.nextElementSibling, block, 'the indicator sits beside the logo')
+    assert.equal(top.querySelectorAll('[role="tab"]').length, 0,
+      'no destination hides inside the top group')
+    const main = row.querySelector('.wm-product-tabs-main')
+    assert.ok(main, 'the destinations keep their wrapping group')
+    assert.equal(main.querySelectorAll('[role="tab"]').length, 9,
+      'all nine destinations wrap inside their own group')
+    assert.equal(top.nextElementSibling, main,
+      'the destinations follow the brand/indicator group')
     assert.equal(chip.getAttribute('data-connection'), 'live',
       'a connected, settled gateway reads Live')
     assert.ok(chip.querySelector('.wm-conn-status-icon[data-state="live"]'),
@@ -221,12 +235,18 @@ test('state transitions drive the pill without extra backend requests', async ()
     const chip = () => container.querySelector('.wm-connection-status')
     assert.ok(chip(), 'the pill renders in the initial state')
     const before = healthRequests
-    // Busy with settled data → refreshing; busy without → loading.
+    // F168: background busy with settled data stays Live; the same busy
+    // with a manual refresh in flight reads Refreshing.
     T.$connectionBusyBy.set({ [T.membershipIdentityNow()]: 1 })
     await React.act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    assert.equal(chip().getAttribute('data-connection'), 'live',
+      'background in-flight requests over settled data stay Live')
+    T.$connectionManualBy.set({ [T.membershipIdentityNow()]: 1 })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 0)) })
     assert.equal(chip().getAttribute('data-connection'), 'refreshing',
-      'in-flight requests over settled data read Refreshing')
+      'a user-requested refresh over settled data reads Refreshing')
     T.$connectionBusyBy.set({})
+    T.$connectionManualBy.set({})
     T.$connectionFailuresBy.set({ [T.membershipIdentityNow()]: 2 })
     await React.act(async () => { await new Promise(r => setTimeout(r, 0)) })
     assert.equal(chip().getAttribute('data-connection'), 'error',
@@ -256,8 +276,9 @@ test('busy requests and failures are scoped to their own identity', async () => 
   try {
     const chip = () => container.querySelector('.wm-connection-status')
     assert.equal(chip().getAttribute('data-connection'), 'live')
-    // A request in flight for identity A...
+    // A manual refresh in flight for identity A...
     T.$connectionBusyBy.set({ [identityA]: 1 })
+    T.$connectionManualBy.set({ [identityA]: 1 })
     await React.act(async () => { await new Promise(r => setTimeout(r, 0)) })
     assert.equal(chip().getAttribute('data-connection'), 'refreshing')
     // ...and the identity switches away: A's pending request no longer holds
@@ -294,6 +315,89 @@ test('a transport deadline releases busy state and the next response recovers it
   await T.backendRequest('/analytics', {}, async () => ({ ok: true }))
   assert.equal(T.$connectionBusyBy.get()[identity], undefined)
   assert.equal(T.$connectionFailuresBy.get()[identity], 0)
+})
+
+test('runManualRefresh marks the pill only while the requested refresh settles', async () => {
+  resetHost()
+  const identity = T.membershipIdentityNow()
+  assert.equal(T.manualRefreshFor(identity), 0)
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const pending = T.runManualRefresh(() => gate)
+  assert.equal(T.manualRefreshFor(identity), 1,
+    'the manual count rises synchronously on the user request')
+  assert.equal(T.connectionStatusOf({ gateway: 'open', busy: 1, failures: 0,
+    hasData: true, healthError: false, lastSuccess: null,
+    manual: T.manualRefreshFor(identity) }).key, 'refreshing')
+  release('done')
+  assert.equal(await pending, 'done', 'the helper resolves with the refresh result')
+  assert.equal(T.manualRefreshFor(identity), 0,
+    'the manual count releases when the refresh settles')
+  assert.deepEqual(T.$connectionManualBy.get(), {},
+    'a drained identity leaves no residue in the atom')
+  // A rejected refresh still releases: the pill can never stick Refreshing.
+  await assert.rejects(T.runManualRefresh(async () => { throw new Error('boom') }), /boom/)
+  assert.equal(T.manualRefreshFor(identity), 0)
+  // Overlapping manual refreshes nest: the pill holds until the last one.
+  let releaseA
+  const gateA = new Promise(resolve => { releaseA = resolve })
+  const pendingA = T.runManualRefresh(() => gateA)
+  const pendingB = T.runManualRefresh(async () => 'b')
+  assert.equal(await pendingB, 'b')
+  assert.equal(T.manualRefreshFor(identity), 1,
+    'one settled refresh does not release a still-running sibling')
+  releaseA()
+  await pendingA
+  assert.equal(T.manualRefreshFor(identity), 0)
+})
+
+test('manual and background refreshes overlap without flicker or lost errors', async () => {
+  resetHost()
+  const identity = T.membershipIdentityNow()
+  const originalRest = T.getRest()
+  T.setRest(async () => ({ ok: true, version: '0.6.42', contract: 4, ready: true }))
+  const { container, unmount } = await mount(React.createElement(T.ConnectionStatus))
+  try {
+    const chip = () => container.querySelector('.wm-connection-status')
+    const settle = async () => {
+      await React.act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    }
+    // Background polling starts over settled data: the pill never moves.
+    T.$connectionBusyBy.set({ [identity]: 1 })
+    await settle()
+    assert.equal(chip().getAttribute('data-connection'), 'live')
+    // The user requests a refresh mid-poll: Refreshing until it settles,
+    // even though the background request is still in flight.
+    let releaseManual
+    const gate = new Promise(resolve => { releaseManual = resolve })
+    const pending = T.runManualRefresh(() => gate)
+    await settle()
+    assert.equal(chip().getAttribute('data-connection'), 'refreshing')
+    // The background request finishes first: the manual one still holds.
+    T.$connectionBusyBy.set({ [identity]: 1 })
+    await settle()
+    assert.equal(chip().getAttribute('data-connection'), 'refreshing')
+    releaseManual()
+    await pending
+    T.$connectionBusyBy.set({})
+    await settle()
+    assert.equal(chip().getAttribute('data-connection'), 'live',
+      'the pill returns to Live once every request has settled')
+    // A failed manual refresh surfaces the connection error, not Live.
+    T.$connectionBusyBy.set({ [identity]: 1 })
+    T.$connectionManualBy.set({ [identity]: 1 })
+    await settle()
+    assert.equal(chip().getAttribute('data-connection'), 'refreshing')
+    T.$connectionBusyBy.set({})
+    T.$connectionManualBy.set({})
+    T.$connectionFailuresBy.set({ [identity]: 1 })
+    await settle()
+    assert.equal(chip().getAttribute('data-connection'), 'error',
+      'a failed manual refresh ends in Connection error')
+  } finally {
+    T.restoreRest(originalRest)
+    unmount()
+  }
 })
 
 test('the shell and the indicator share one health request from a cold cache', async () => {
