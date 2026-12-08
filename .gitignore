@@ -13,6 +13,9 @@ review/
 *.key
 *.zip
 /catalogue/plans.json.lock
+/catalogue/revisions/*.lock
+# In-flight activation marker: transient operational state, never committed.
+/catalogue/revisions/activation-journal.json
 
 # Shared symlink into the production checkout's installed deps — never commit.
 test/harness/node_modules
