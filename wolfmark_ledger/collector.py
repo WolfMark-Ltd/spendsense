@@ -311,6 +311,7 @@ _MOA_USAGE_FIELDS = (
 
 def _read_turn_auxiliary_rows(
     parent: dict[str, Any], aux_task: str, *, moa_summaries: bool = False,
+    aggregator_summaries: bool = False,
 ) -> list[dict[str, Any]] | None:
     scope = tuple(_text(parent.get(key), 128) for key in ("session_id", "task_id", "turn_id"))
     if not all(scope):
@@ -346,6 +347,14 @@ def _read_turn_auxiliary_rows(
                     "AND event_id GLOB '*:moa:[0-9]*' ORDER BY ts, event_id",
                     scope,
                 ).fetchall()
+            elif aggregator_summaries:
+                rows = conn.execute(
+                    f"SELECT {fields} FROM calls "
+                    "WHERE session_id=? AND task_id=? AND turn_id=? AND aux_task='' "
+                    "AND LOWER(provider)='moa' AND event_id NOT GLOB '*:moa:[0-9]*' "
+                    "ORDER BY ts, event_id",
+                    scope,
+                ).fetchall()
             else:
                 rows = conn.execute(
                     f"SELECT {fields} FROM calls "
@@ -371,6 +380,15 @@ def _within_parent_interval(row: dict[str, Any], parent: dict[str, Any]) -> bool
     return row_start >= start - 0.05 and row_end <= end + 0.05
 
 
+def _before_parent_interval(row: dict[str, Any], parent: dict[str, Any]) -> bool:
+    try:
+        start = float(parent["started_at"])
+        row_end = float(row.get("ended_at") if row.get("ended_at") is not None else row["ts"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return row_end < start - 0.05
+
+
 def _same_route(left: dict[str, Any], right: dict[str, Any]) -> bool:
     return (left.get("model"), left.get("provider")) == (right.get("model"), right.get("provider"))
 
@@ -379,43 +397,33 @@ def _same_usage(left: dict[str, Any], right: dict[str, Any]) -> bool:
     return all(_int(left.get(key)) == _int(right.get(key)) for key in _MOA_USAGE_FIELDS)
 
 
-def _merge_auxiliary_usage(
-    physical: dict[str, Any], summary: dict[str, Any],
-) -> dict[str, Any]:
-    merged = dict(physical)
-    for key in _MOA_USAGE_FIELDS:
-        merged[key] = _int(summary.get(key))
-    for key in ("cache_read_reported", "cache_write_reported"):
-        if summary.get(key) is not None:
-            merged[key] = summary.get(key)
-    merged["outcome"] = "ok"
-    merged["error_type"] = ""
-    merged["status_code"] = None
-    merged["recorded_at"] = time.time()
-    return merged
+def _reconcile_auxiliary_match(
+    physical: dict[str, Any], summary: dict[str, Any], aux_task: str, hook: str,
+) -> bool:
+    for attempt in range(10):
+        try:
+            return store.reconcile_auxiliary_match(
+                str(physical.get("event_id") or ""), summary, aux_task,
+            )
+        except (sqlite3.Error, OSError, store.WriteContended, ValueError, KeyError):
+            log.debug("spend-sense: %s auxiliary reconciliation failed", hook)
+        if attempt < 9:
+            time.sleep(0.001)
+    return False
 
 
-def _reconcile_missing_auxiliary_usage(
-    physical: dict[str, Any], summary: dict[str, Any], parent: dict[str, Any],
-    aux_task: str, hook: str,
-) -> None:
-    try:
-        store.record(_merge_auxiliary_usage(physical, summary))
-    except Exception:
-        log.debug("spend-sense: %s auxiliary usage reconciliation failed", hook)
-
-    rows = _read_turn_auxiliary_rows(parent, aux_task)
-    persisted = next((
-        row for row in (rows or [])
-        if row.get("event_id") == physical.get("event_id")
-    ), None)
-    if (persisted is not None and persisted.get("outcome") == "ok"
-            and _same_usage(persisted, summary)):
-        return
-    try:
-        store.record(summary)
-    except Exception:
-        log.debug("spend-sense: %s summary fallback failed", hook)
+def _record_accounting_fallback(record: dict[str, Any], hook: str) -> None:
+    for attempt in range(10):
+        try:
+            store.record(record)
+            return
+        except store.WriteContended:
+            if attempt < 9:
+                time.sleep(0.001)
+        except (sqlite3.Error, OSError, ValueError, KeyError):
+            log.debug("spend-sense: %s accounting fallback failed", hook)
+            return
+    log.debug("spend-sense: %s accounting fallback remained contended", hook)
 
 
 def _record_moa_advisors(parent: dict[str, Any], kwargs: dict[str, Any], hook: str) -> None:
@@ -423,62 +431,176 @@ def _record_moa_advisors(parent: dict[str, Any], kwargs: dict[str, Any], hook: s
     if not summaries:
         return
     physical_rows = _read_turn_auxiliary_rows(parent, "moa_reference")
-    prior_summaries = _read_turn_auxiliary_rows(parent, "", moa_summaries=True)
     if physical_rows is None:
         for summary in summaries:
-            try:
-                store.record(summary)
-            except Exception:
-                log.debug("spend-sense: %s advisor record failed", hook)
+            _record_accounting_fallback(summary, hook)
         return
-    if prior_summaries is None:
-        log.debug("spend-sense: MoA summary reconciliation unavailable")
-        prior_summaries = []
 
     current = [row for row in physical_rows if _within_parent_interval(row, parent)]
+    current_ids = {str(row.get("event_id") or "") for row in current}
+    before = [
+        row for row in physical_rows
+        if str(row.get("event_id") or "") not in current_ids
+        and _before_parent_interval(row, parent)
+    ]
+    eligible = [*current, *before]
     used: set[str] = set()
-    try:
-        parent_start = float(parent["started_at"])
-    except (KeyError, TypeError, ValueError):
-        parent_start = float("inf")
+    unmatched: list[dict[str, Any]] = []
 
     for summary in summaries:
         candidates = [
-            row for row in current
+            row for row in eligible
             if row.get("event_id") not in used and _same_route(row, summary)
         ]
-        exact = next((row for row in candidates
-                      if row.get("outcome") == "ok" and _same_usage(row, summary)), None)
-        if exact is not None:
-            used.add(str(exact.get("event_id") or ""))
+        exact = [row for row in candidates
+                 if row.get("outcome") == "ok" and _same_usage(row, summary)]
+        matched = False
+        for physical in exact:
+            if _reconcile_auxiliary_match(physical, summary, "moa_reference", hook):
+                used.add(str(physical.get("event_id") or ""))
+                matched = True
+                break
+        if matched:
             continue
 
-        missing = [row for row in candidates
-                   if row.get("outcome") == "missing_usage" and _int(row.get("total_tokens")) == 0]
-        if missing:
-            physical = missing[0]
-            _reconcile_missing_auxiliary_usage(
-                physical, summary, parent, "moa_reference", hook,
+        unmatched.append(summary)
+
+    # Hermes reports the configured route in moa_references but the physical
+    # hook reports the route that served a fallback. Only correlate a route
+    # mismatch when both sides have one unique in-scope match and no same-route
+    # candidate; ambiguous attempts keep their summary rows.
+    pending = list(unmatched)
+    while pending:
+        available = [row for row in eligible
+                     if row.get("event_id") not in used and row.get("outcome") == "ok"]
+        candidates_by_summary: dict[str, list[dict[str, Any]]] = {}
+        summaries_by_physical: dict[str, list[dict[str, Any]]] = {}
+        for summary in pending:
+            summary_id = str(summary.get("event_id") or "")
+            same_route_evidence = any(
+                row.get("outcome") == "ok" and _same_route(row, summary)
+                and _same_usage(row, summary) for row in eligible
             )
-            used.add(str(physical.get("event_id") or ""))
-            continue
+            candidates = [
+                row for row in available
+                if not same_route_evidence and not _same_route(row, summary)
+                and _same_usage(row, summary)
+            ]
+            candidates_by_summary[summary_id] = candidates
+            for physical in candidates:
+                physical_id = str(physical.get("event_id") or "")
+                summaries_by_physical.setdefault(physical_id, []).append(summary)
 
-        stale_physical = any(
-            row.get("outcome") == "ok" and _same_route(row, summary) and _same_usage(row, summary)
-            and float(row.get("ts") or 0) < parent_start
-            for row in physical_rows
-        )
-        stale_summary = any(
-            row.get("outcome") == "ok" and _same_route(row, summary) and _same_usage(row, summary)
-            and float(row.get("ts") or 0) < parent_start
-            for row in prior_summaries
-        )
-        if stale_physical or stale_summary:
+        unique_pairs = [
+            (summary, candidates[0])
+            for summary in pending
+            if len(candidates := candidates_by_summary[str(summary.get("event_id") or "")]) == 1
+            and len(summaries_by_physical[str(candidates[0].get("event_id") or "")]) == 1
+        ]
+        if not unique_pairs:
+            break
+
+        reconciled_ids: set[str] = set()
+        for summary, physical in unique_pairs:
+            if _reconcile_auxiliary_match(physical, summary, "moa_reference", hook):
+                used.add(str(physical.get("event_id") or ""))
+                reconciled_ids.add(str(summary.get("event_id") or ""))
+        if not reconciled_ids:
+            break
+        pending = [
+            summary for summary in pending
+            if str(summary.get("event_id") or "") not in reconciled_ids
+        ]
+
+    for summary in pending:
+        _record_accounting_fallback(summary, hook)
+
+
+def _physical_fits_summary(physical: dict[str, Any], summary: dict[str, Any], task: str) -> bool:
+    if task == "moa_reference":
+        return (_within_parent_interval(physical, summary)
+                or _before_parent_interval(physical, summary))
+    return _within_parent_interval(physical, summary)
+
+
+def _reconcile_pending_auxiliary(physical: dict[str, Any], hook: str) -> None:
+    task = str(physical.get("aux_task") or "")
+    if (task not in {"moa_reference", "moa_aggregator"}
+            or physical.get("outcome") != "ok" or _int(physical.get("total_tokens")) <= 0):
+        return
+
+    summaries = _read_turn_auxiliary_rows(
+        physical,
+        task,
+        moa_summaries=task == "moa_reference",
+        aggregator_summaries=task == "moa_aggregator",
+    )
+    if summaries is None:
+        return
+    candidates = []
+    for summary in summaries:
+        if not _physical_fits_summary(physical, summary, task):
             continue
-        try:
-            store.record(summary)
-        except Exception:
-            log.debug("spend-sense: %s advisor record failed", hook)
+        if (summary.get("outcome") == "ok" and _int(summary.get("total_tokens")) > 0
+                and _same_usage(physical, summary)):
+            candidates.append(summary)
+        elif (task == "moa_aggregator" and summary.get("outcome") == "missing_usage"
+                and not any(_int(summary.get(key)) for key in _MOA_USAGE_FIELDS)):
+            candidates.append({
+                **summary,
+                **{key: _int(physical.get(key)) for key in _MOA_USAGE_FIELDS},
+                "outcome": "ok",
+            })
+    if not candidates:
+        return
+
+    if task == "moa_aggregator":
+        for summary in candidates:
+            if _reconcile_auxiliary_match(physical, summary, task, hook):
+                return
+        return
+
+    for summary in candidates:
+        if _same_route(physical, summary) and _reconcile_auxiliary_match(
+                physical, summary, task, hook):
+            return
+
+    physical_rows = _read_turn_auxiliary_rows(physical, task)
+    if physical_rows is None:
+        return
+    available_physical = [
+        row for row in physical_rows
+        if row.get("outcome") == "ok" and _int(row.get("total_tokens")) > 0
+    ]
+    route_mismatches = []
+    for summary in candidates:
+        if _same_route(physical, summary):
+            continue
+        same_route_evidence = any(
+            _same_route(row, summary) and _same_usage(row, summary)
+            and _physical_fits_summary(row, summary, task)
+            for row in available_physical
+        )
+        if same_route_evidence:
+            continue
+        possible_physical = [
+            row for row in available_physical
+            if not _same_route(row, summary) and _same_usage(row, summary)
+            and _physical_fits_summary(row, summary, task)
+        ]
+        possible_summaries = [
+            other for other in candidates
+            if not _same_route(physical, other) and _same_usage(physical, other)
+        ]
+        if (len(possible_physical) == 1
+                and str(possible_physical[0].get("event_id") or "")
+                == str(physical.get("event_id") or "")
+                and len(possible_summaries) == 1
+                and str(possible_summaries[0].get("event_id") or "")
+                == str(summary.get("event_id") or "")):
+            route_mismatches.append(summary)
+    if len(route_mismatches) == 1:
+        _reconcile_auxiliary_match(physical, route_mismatches[0], task, hook)
 
 
 def _post_api_request(**kwargs: Any) -> None:
@@ -500,18 +622,14 @@ def _post_api_request(**kwargs: Any) -> None:
                 if row.get("outcome") == "ok" and record["total_tokens"] > 0
                 and _same_usage(row, record)
             ]
-            missing = [
-                row for row in current_aggregators
-                if row.get("outcome") == "missing_usage"
-                and _int(row.get("total_tokens")) == 0
-            ]
-            if not exact:
-                if record["total_tokens"] > 0 and len(missing) == 1:
-                    _reconcile_missing_auxiliary_usage(
-                        missing[0], record, record, "moa_aggregator", "post_api_request",
-                    )
-                elif record["total_tokens"] > 0:
-                    store.record(record)
+            matched = False
+            for physical in exact:
+                if _reconcile_auxiliary_match(
+                        physical, record, "moa_aggregator", "post_api_request"):
+                    matched = True
+                    break
+            if not matched and record["total_tokens"] > 0:
+                _record_accounting_fallback(record, "post_api_request")
         else:
             store.record(record)
         _record_moa_advisors(record, kwargs, "post_api_request")
@@ -528,7 +646,8 @@ def _post_auxiliary_call(**kwargs: Any) -> None:
             record["outcome"] = "ok"
         else:
             record["outcome"] = "missing_usage"
-        store.record(record)
+        _record_accounting_fallback(record, "post_auxiliary_call")
+        _reconcile_pending_auxiliary(record, "post_auxiliary_call")
     except Exception:
         log.debug("spend-sense: post_auxiliary_call record failed")
 
