@@ -686,6 +686,74 @@ class MoaAdvisorTests(EventLedgerCase):
         self.assertEqual(report["events"]["missing_usage"], 0)
         self.assertEqual(report["totals"]["tokens"], 1050)
 
+    def test_moa_parent_usage_survives_missing_aggregator_delivery(self):
+        main = {
+            "api_request_id": "moa-aggregator-not-delivered", "session_id": "s1",
+            "task_id": "t1", "turn_id": "turn1", "platform": "desktop",
+            "model": "moa-preset", "provider": "moa", "api_call_count": 1,
+            "started_at": NOW - 4, "ended_at": NOW - 1,
+            "usage": {"input_tokens": 300, "output_tokens": 50},
+        }
+        self._run_callbacks([(collector._post_api_request, main)])
+
+        self.assertEqual(self._rows(), [
+            ("main:moa-aggregator-not-delivered", "moa-preset", "moa", 350, "ok", 0),
+        ])
+
+    def test_overlapping_moa_calls_keep_unmatched_parent_usage(self):
+        delivered_usage = {"input_tokens": 100, "output_tokens": 20}
+        missing_usage = {"input_tokens": 200, "output_tokens": 30}
+        auxiliary = self._auxiliary(
+            "one-of-two-aggregators", "moa_aggregator", "agg-model", "openrouter",
+            delivered_usage,
+        )
+        delivered_parent = {
+            "api_request_id": "parent-with-callback", "session_id": "s1",
+            "task_id": "t1", "turn_id": "turn1", "platform": "desktop",
+            "model": "moa-preset", "provider": "moa", "api_call_count": 1,
+            "started_at": NOW - 4, "ended_at": NOW - 1, "usage": delivered_usage,
+        }
+        missing_parent = {
+            **delivered_parent,
+            "api_request_id": "parent-without-callback",
+            "usage": missing_usage,
+        }
+        self._run_callbacks([(collector._post_auxiliary_call, auxiliary)])
+        self._run_callbacks_concurrently([
+            (collector._post_api_request, delivered_parent),
+            (collector._post_api_request, missing_parent),
+        ])
+
+        self.assertEqual(self._rows(), [
+            ("aux:one-of-two-aggregators", "agg-model", "openrouter", 120, "ok", 0),
+            ("main:parent-without-callback", "moa-preset", "moa", 230, "ok", 0),
+        ])
+        self.assertEqual(self.report(1)["totals"]["tokens"], 350)
+
+    def test_repeated_aggregator_and_parent_delivery_is_idempotent(self):
+        auxiliary = self._auxiliary(
+            "aggregator-repeat", "moa_aggregator", "agg-model", "openrouter",
+            None, streaming=True,
+        )
+        main = {
+            "api_request_id": "parent-repeat", "session_id": "s1",
+            "task_id": "t1", "turn_id": "turn1", "platform": "desktop",
+            "model": "moa-preset", "provider": "moa", "api_call_count": 1,
+            "started_at": NOW - 4, "ended_at": NOW - 1,
+            "usage": {"input_tokens": 900, "output_tokens": 150},
+        }
+        self._run_callbacks([
+            (collector._post_auxiliary_call, auxiliary),
+            (collector._post_auxiliary_call, auxiliary),
+            (collector._post_api_request, main),
+            (collector._post_api_request, main),
+        ])
+
+        self.assertEqual(self._rows(), [
+            ("aux:aggregator-repeat", "agg-model", "openrouter", 1050, "ok", 1),
+        ])
+        self.assertEqual(self.report(1)["totals"]["tokens"], 1050)
+
     def test_hosts_without_auxiliary_hooks_keep_summary_fallback(self):
         main = {
             "api_request_id": "legacy-moa", "session_id": "s1",

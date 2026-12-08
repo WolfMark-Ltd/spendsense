@@ -478,15 +478,24 @@ def _post_api_request(**kwargs: Any) -> None:
                     and row.get("outcome") in {"ok", "missing_usage"}
                 ]
         if current_aggregators:
-            if len(current_aggregators) == 1:
-                aggregator = current_aggregators[0]
-                if (aggregator.get("outcome") == "missing_usage"
-                        and _int(aggregator.get("total_tokens")) == 0
-                        and record["total_tokens"] > 0):
+            exact = [
+                row for row in current_aggregators
+                if row.get("outcome") == "ok" and record["total_tokens"] > 0
+                and _same_usage(row, record)
+            ]
+            missing = [
+                row for row in current_aggregators
+                if row.get("outcome") == "missing_usage"
+                and _int(row.get("total_tokens")) == 0
+            ]
+            if not exact:
+                if record["total_tokens"] > 0 and len(missing) == 1:
                     try:
-                        store.record(_merge_auxiliary_usage(aggregator, record))
+                        store.record(_merge_auxiliary_usage(missing[0], record))
                     except Exception:
                         log.debug("spend-sense: MoA aggregator usage reconciliation failed")
+                elif record["total_tokens"] > 0:
+                    store.record(record)
         else:
             store.record(record)
         _record_moa_advisors(record, kwargs, "post_api_request")
