@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,12 +25,18 @@ from typing import Any, Iterable, Iterator, Mapping, Optional
 
 from . import catalogue_sources as sources_mod
 from . import membership as mem
-from .atomic_file import atomic_writer
+from .atomic_file import AtomicWriteUncertain, atomic_writer
 from .filelock import LockUnavailable
 from .filelock import locked as _locked
 
 REVISIONS_DIR = "revisions"
 HISTORY_DIR = "history"
+
+#: Per-thread re-entrancy depth for :func:`_revision_write_lock`. ``filelock``
+#: cannot be acquired twice on one file, but activation deliberately holds the
+#: lock across a publication helper that takes it again. Keyed by thread and
+#: path: a *different* thread must still contend for the real lock.
+_REVISION_LOCK_DEPTH: dict[tuple[int, str], int] = {}
 
 #: Materiality by change kind. Anything except cosmetic blocks activation until
 #: the owner decides.
@@ -644,14 +651,29 @@ def _revision_write_lock(path: Path) -> Iterator[None]:
     The projection carries the record's identity, so the two writes must not
     interleave with another writer's: an overlapping write could replace the
     record between our replace and our stat, and this invocation would then
-    publish its own approval payload under the other writer's identity. The
-    lock makes the pair atomic with respect to other revision writers, and
-    ``filelock.locked`` puts the lock beside the target as
-    ``rev-*.json.lock``, which is already the store's convention.
+    publish its own approval payload under the other writer's identity.
+
+    ``filelock`` is not re-entrant, and activation legitimately holds this lock
+    across a call that would take it again. The outermost acquisition does the
+    real locking; a nested one in the same thread is a no-op, which keeps the
+    whole read-modify-write cycle serialised without deadlocking on itself.
     """
+    key = (threading.get_ident(), str(path))
+    depth = _REVISION_LOCK_DEPTH.get(key, 0)
+    if depth:
+        _REVISION_LOCK_DEPTH[key] = depth + 1
+        try:
+            yield
+        finally:
+            _REVISION_LOCK_DEPTH[key] -= 1
+        return
     try:
         with _locked(path):
-            yield
+            _REVISION_LOCK_DEPTH[key] = 1
+            try:
+                yield
+            finally:
+                _REVISION_LOCK_DEPTH.pop(key, None)
     except LockUnavailable as exc:
         raise RuntimeError(f"catalogue revision lock unavailable: {exc}") from exc
 
@@ -735,7 +757,20 @@ def backfill_revision_status(catalogue_dir: Path | str, *,
     status_dir = revision_status_dir(catalogue_dir)
     result: dict[str, Any] = {"records": len(records), "written": 0,
                               "would_write": 0, "unchanged": 0, "failed": 0,
-                              "failures": []}
+                              "legacy_records_repaired": 0, "failures": []}
+    # Record mode is repaired before anything is reported "unchanged": a record
+    # the observer could read, in a directory it can search, is not a working
+    # projection even when the JSON matches. Widening the directory is done
+    # here too, and only after the records themselves are private.
+    exposed = _legacy_record_modes(catalogue_dir)
+    if check:
+        result["legacy_records_repaired"] = len(exposed)
+    else:
+        try:
+            result["legacy_records_repaired"] = _repair_legacy_record_modes(catalogue_dir)
+        except OSError as exc:
+            result["failed"] += 1
+            result["failures"].append(f"record mode repair: {exc}")
     for path in records:
         target = status_dir / path.name
         try:
@@ -767,6 +802,13 @@ def backfill_revision_status(catalogue_dir: Path | str, *,
             result["failures"].append(f"{path.name}: {exc}")
             continue
         result["written"] += 1
+    if not check:
+        # Widening the directory is the last step, after every record is private.
+        try:
+            _ensure_status_dir(catalogue_dir)
+        except OSError as exc:
+            result["failed"] += 1
+            result["failures"].append(f"observer access: {exc}")
     return result
 
 
@@ -1274,6 +1316,14 @@ def approve(catalogue_dir: Path | str, revision_id: str, decisions: Mapping[str,
     revision = load_revision(catalogue_dir, revision_id)
     if not str(by or "").strip():
         raise ValueError("an approval needs a named approver")
+    # An activated revision is history: its decisions are part of the record the
+    # approval contract checks for publication. Re-approving it would rewrite
+    # the record as ``approved`` and turn a live catalogue into one whose
+    # evidence is refused. Rollback is the way to revisit it.
+    if str(revision.get("status")) in ("activated", "rollback"):
+        raise ValueError(
+            f"revision is {revision.get('status')}, not approvable; its decisions are "
+            "part of the published record")
     clean = {str(k): str(v).lower() for k, v in decisions.items() if str(v).lower() in ("accept", "reject")}
     unknown = sorted(set(clean) - {c["key"] for c in (revision.get("diff") or {}).get("changes") or []})
     if unknown:
@@ -1442,58 +1492,243 @@ def activation_problems(revision: Mapping[str, Any], catalogue: Mapping[str, Any
     return problems
 
 
-def _catalogue_holds(target: Path, expected: bytes) -> bool:
-    """True when the catalogue on disk holds exactly ``expected``.
+#: The record carries observations and the proposed price payload, so it stays
+#: owner-only. Directory search permission never substitutes for this.
+RECORD_MODE = 0o600
 
-    Recovery must ask this rather than infer from the exception: a raised
-    publication call may still have committed its replacement.
+#: In-flight activation marker, kept beside the revision records. It exists so
+#: that a process killed between the record publication and the catalogue
+#: replacement leaves enough evidence to resolve the interrupted pair on the
+#: next attempt, instead of a record that says "activated" beside a catalogue
+#: that says otherwise. Owner-only: it names a not-yet-public version.
+ACTIVATION_JOURNAL = "activation-journal.json"
+
+
+def _journal_path(catalogue_dir: Path | str) -> Path:
+    return revisions_dir(catalogue_dir) / ACTIVATION_JOURNAL
+
+
+def _journal_write(path: Path, payload: Mapping[str, Any]) -> None:
+    _write_plain_json(path, payload)
+
+
+def _journal_clear(path: Path) -> None:
+    path.unlink(missing_ok=True)
+
+
+def _read_journal(path: Path) -> Optional[dict[str, Any]]:
+    """The in-flight activation, or None when there is no journal.
+
+    A *corrupt* journal is still a marker and returns ``{}``: the caller must
+    resolve it rather than start a fresh activation over the top of it. A
+    missing one is simply the normal case.
+    """
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return {}
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _legacy_record_modes(catalogue_dir: Path | str) -> list[Path]:
+    """Revision records any unprivileged reader could currently open.
+
+    Records are meant to be 0600. A legacy file can still be 0644 from before
+    that rule, and granting directory search permission only hides it while the
+    directory stays 0700. Found by mode rather than by a maintained list, so a
+    record created by any writer is covered.
+    """
+    if os.name != "posix":
+        return []
+    exposed = []
+    try:
+        candidates = sorted(revisions_dir(catalogue_dir).glob("rev-*.json"))
+    except OSError:
+        return []
+    for path in candidates:
+        try:
+            if path.stat().st_mode & 0o077:
+                exposed.append(path)
+        except OSError:
+            continue
+    return exposed
+
+
+def _repair_legacy_record_modes(catalogue_dir: Path | str) -> int:
+    """Narrow every non-private revision record to 0600; return how many changed."""
+    repaired = 0
+    for path in _legacy_record_modes(catalogue_dir):
+        path.chmod(RECORD_MODE)
+        repaired += 1
+    return repaired
+
+
+def _ensure_observer_access(catalogue_dir: Path | str) -> None:
+    """Make the record/projection pair observable, records still private.
+
+    Search permission on ``revisions/`` is what lets the observer ``stat`` a
+    record, but it also lets any local account open a record whose own mode is
+    too wide. Widening the directory is therefore only safe once every record is
+    private, so the repair runs first and the directory mode second — never the
+    other way round.
+    """
+    _repair_legacy_record_modes(catalogue_dir)
+    _ensure_status_dir(catalogue_dir)
+
+
+def _catalogue_holds(target: Path, expected: bytes) -> Optional[bool]:
+    """True/False when the catalogue can be read, None when it cannot.
+
+    Recovery must ask the disk rather than infer from the exception: a raised
+    publication call may still have committed its replacement. ``None`` is
+    distinct from ``False`` on purpose — an unreadable catalogue proves nothing,
+    and treating it as a confirmed mismatch would roll a live activation back.
     """
     try:
         return target.read_bytes() == expected
     except OSError:
-        return False
+        return None
 
 
-def _write_activation_pair(record_path: Path, previous: Mapping[str, Any],
+def _recover_interrupted_activation(catalogue_dir: Path | str, journal: Path,
+                                    target: Path) -> Optional[dict[str, Any]]:
+    """Resolve a pair left half-published by a killed activation process.
+
+    The journal records the revision id, the catalogues either side and the
+    candidate digest, so the state is decided against the file rather than
+    against stored bytes:
+
+    * catalogue holds the candidate — the activation *did* commit, and the
+      normal guards below would refuse it (base version already moved). Finish
+      the approval record from the journal and return the completed result.
+    * catalogue still holds the base — nothing was published. Restore the
+      approval record and return None so this activation proceeds normally.
+    * catalogue unreadable — nothing can be decided. Keep the journal and
+      refuse: guessing would either roll a live activation back or bless one
+      that never happened.
+
+    Returns the finished activation result, or None to continue.
+    """
+    entry = _read_journal(journal)
+    if entry is None:
+        return None
+    record_path = revisions_dir(catalogue_dir) / f"{entry.get('revision_id') or ''}.json"
+    activated = entry.get("activated")
+    previous = entry.get("previous")
+    if not isinstance(activated, dict) or not isinstance(previous, dict):
+        raise ValueError(
+            "an interrupted activation left an unreadable journal; inspect "
+            f"{journal} before activating again")
+    expected = str(entry.get("active_catalogue_sha256") or activated.get("active_catalogue_sha256") or "")
+    try:
+        committed = bool(expected) and hashlib.sha256(target.read_bytes()).hexdigest() == expected
+    except OSError:
+        raise ValueError(
+            "an interrupted activation cannot be resolved: the active catalogue "
+            f"is unreadable. The journal at {journal} still records it") from None
+    if committed:
+        _write_revision(record_path, activated)
+        _journal_clear(journal)
+        return {"revision_id": str(activated.get("revision_id") or ""),
+                "from_version": entry.get("from_version"),
+                "to_version": activated.get("applied_version"),
+                "changes": entry.get("changes", 0),
+                "dry_run": False, "activated": True,
+                "recovered": "completed an interrupted activation"}
+    _write_revision(record_path, previous)
+    _journal_clear(journal)
+    return None
+
+
+def _write_activation_pair(catalogue_dir: Path | str, journal: Path,
+                           record_path: Path, previous: Mapping[str, Any],
                            activated: Mapping[str, Any], target: Path,
                            candidate_bytes: bytes) -> None:
-    """Publish one activation: the record first, then the catalogue.
+    """Publish one activation: journal, record, catalogue — or recover it.
 
-    Both publications can fail *after* committing their replacement, so
-    recovery probes the disk instead of trusting the exception:
+    Neither publication is atomic with the other, and either can fail *after*
+    committing. The journal is written first and removed last, so the process
+    can be killed at any point between the two publications and the next
+    attempt can still resolve the pair; the exception paths below cover the
+    failures that do return.
 
-    * ``_write_revision`` replaces the record, then publishes its projection.
-      A failure in that second half leaves an ``activated`` record beside the
-      old catalogue, and a blind retry is refused ("revision is activated, not
-      approved") — the activation becomes permanently stuck.
-    * ``atomic_writer`` replaces ``plans.json`` and then fsyncs the directory,
-      raising ``AtomicWriteUncertain`` when that sync fails. The replacement is
-      already on disk at that point.
-
-    If the catalogue holds the candidate bytes the activation is committed, so
-    the record publication is completed and the call returns normally: the
-    bytes the approval contract checks are on disk, and the uncertainty was
-    about directory durability rather than about what happened. Otherwise the
-    catalogue never moved, so any committed record is rolled back and the
-    failure is re-raised for a clean retry.
+    Durability is part of success. ``atomic_writer`` raises
+    ``AtomicWriteUncertain`` when ``plans.json`` was replaced but the directory
+    entry could not be synced, so a crash could still lose the rename. Reporting
+    success there would publish an activation that may not survive, so the
+    record is rolled back and the uncertainty is raised: the operator re-runs
+    once the sync succeeds, which is honest and retryable. The catalogue write
+    that succeeded on a retry-by-``collect`` is idempotent (same bytes).
     """
+    _journal_write(journal, {
+        "revision_id": str(activated.get("revision_id") or ""),
+        "base_version": previous.get("base_version"),
+        "from_version": previous.get("base_version"),
+        "to_version": activated.get("applied_version"),
+        "changes": len(((activated.get("diff") or {}).get("changes")) or []),
+        "applied_version": activated.get("applied_version"),
+        "active_catalogue_sha256": activated.get("active_catalogue_sha256"),
+        "previous": dict(previous),
+        "activated": dict(activated),
+        "started_at": now_iso(),
+    })
+    record_committed = False
     try:
         _write_revision(record_path, activated)
+        record_committed = True
         _write_bytes_atomic(target, candidate_bytes)
-        return
-    except BaseException:
-        if _catalogue_holds(target, candidate_bytes):
-            # Committed. Finish the record half so the pair agrees. If this
-            # fails the error stands and the contract refuses the partial
-            # record rather than treating it as evidence.
-            _write_revision(record_path, activated)
-            return
-        # Not committed: a record left at ``activated`` would refuse the retry,
-        # so put the approval back before surfacing the original failure.
+        _journal_clear(journal)
+    except BaseException as error:
+        state = _catalogue_holds(target, candidate_bytes)
+        if isinstance(error, AtomicWriteUncertain):
+            # The replacement reached the filesystem but the directory entry was
+            # not synced, so a crash can still undo it. That is not a confirmed
+            # commit: roll the record back so it matches the state that survives
+            # a crash, and KEEP the journal. The next attempt (or a resume after
+            # an unclean shutdown) resolves the pair from it: if the catalogue
+            # still holds the candidate the activation is completed, and if it
+            # reverted to the base the activation proceeds normally.
+            try:
+                _write_revision(record_path, previous)
+            except BaseException as restore_error:
+                raise OSError(
+                    "activation could not confirm durability and the approval "
+                    f"restore also failed ({type(restore_error).__name__}: "
+                    f"{restore_error}); the journal at {journal} still records it"
+                ) from restore_error
+            raise
+        if state is None:
+            # Unreadable: the commit state is genuinely unknown. Leave the
+            # journal so the next attempt (or the operator) can resolve it, and
+            # do NOT touch a record that may correctly describe a live move.
+            raise
+        if state:
+            # Committed. The record was already published by this same call, so
+            # do not rewrite it: rewriting unlinks a valid projection before a
+            # replacement is known to be writable. Only finish a record half
+            # that never completed.
+            if not record_committed:
+                _write_revision(record_path, activated)
+            _journal_clear(journal)
+            raise
+        # The catalogue did not move. Restore the approval so the retry is
+        # possible. A restore that itself fails is reported as a secondary
+        # cause on the original error — never silently discarded — and the
+        # journal stays for the next attempt.
         try:
             _write_revision(record_path, previous)
-        except BaseException:
-            pass  # the original error is the actionable one; the contract refuses the record
+            _journal_clear(journal)
+        except BaseException as restore_error:
+            raise OSError(
+                f"activation failed and the approval restore also failed "
+                f"({type(restore_error).__name__}: {restore_error}); the journal at "
+                f"{journal} still records this activation") from restore_error
         raise
 
 
@@ -1510,64 +1745,62 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
     """
     revision = load_revision(catalogue_dir, revision_id)
     target = Path(catalogue_dir) / "plans.json"
+    journal = _journal_path(catalogue_dir)
     # The whole read-modify-write cycle runs under the store lock, so two
     # overlapping activations cannot both read one version and overwrite
-    # each other's candidate.
-    with _locked(target):
-        raw_bytes, raw = _read_raw(target)
-        active = mem.load_plan_catalogue(raw)
-        problems = activation_problems(revision, active, catalogue_dir, raw_bytes=raw_bytes)
-        if problems:
-            raise ValueError("revision cannot be activated: " + "; ".join(problems[:6]))
-        candidate = build_candidate(raw, revision.get("observations") or [], revision.get("diff") or {},
-                                    revision.get("decisions") or {},
-                                    version=str(revision.get("proposed_version")))
-        mem.load_plan_catalogue(candidate)  # last gate: the loader accepts it
-        result = {"revision_id": revision_id, "from_version": raw.get("catalogue_version"),
-                  "to_version": candidate.get("catalogue_version"),
-                  "changes": len((revision.get("diff") or {}).get("changes") or []),
-                  "dry_run": bool(dry_run), "activated": False}
-        if dry_run:
-            result["candidate"] = candidate
-            return result
-        archive = _ensure_archive(history_dir(catalogue_dir),
-                                  str(raw.get("catalogue_version") or "unknown"), raw_bytes)
-        # Persist the activated record *before* the catalogue moves. The record
-        # publication touches two directories and can fail (a status directory
-        # the process does not own, a full disk, an interrupted chmod). Doing it
-        # afterwards leaves the new catalogue live while the revision still read
-        # ``approved`` — prices published with no completed approval record, and
-        # no retry possible because the base version has already moved.
-        #
-        # This order inverts that: a failure leaves the catalogue untouched and
-        # the record rolled back, so the operator retries normally. The digest
-        # comes from the candidate bytes in memory — exactly the bytes the next
-        # write publishes — and is verified against the file afterwards.
-        record_path = revisions_dir(catalogue_dir) / f"{revision_id}.json"
-        # Serialise once, to the exact bytes that will be on disk. Predicting the
-        # digest from a separate ``json.dumps`` is wrong on Windows, where text
-        # mode translates every newline, and a digest that describes bytes other
-        # than the published file is worse than no digest at all.
-        candidate_bytes = serialised_bytes(candidate)
-        activated = {**revision, "status": "activated",
-                     "applied_version": candidate.get("catalogue_version"),
-                     "active_catalogue_sha256": hashlib.sha256(candidate_bytes).hexdigest(),
-                     "activated_at": now_iso(), "activated_by": by,
-                     "history": [*(revision.get("history") or []),
-                                 {"action": "activated", "at": now_iso(), "by": by,
-                                  "version": candidate.get("catalogue_version")}]}
-        _ensure_status_dir(catalogue_dir)
-        # The recovery boundary covers both publications, and both can fail
-        # *partially*: ``_write_revision`` may replace the record and then die
-        # writing or chmodding its projection, and ``atomic_writer`` may replace
-        # the catalogue and then fail its parent-directory fsync. Neither is a
-        # no-op, so recovery must look at what is actually on disk rather than
-        # assume the call did nothing.
-        _write_activation_pair(record_path, revision, activated, target, candidate_bytes)
-        # Verified inside the store lock, against the file the catalogue loader
-        # will read, so an external writer cannot slip different bytes in
-        # unnoticed while the pair is being confirmed.
-        active_catalogue_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
+    # each other's candidate. The revision lock is taken *outermost* and held
+    # across both publications: releasing it between the record and the
+    # catalogue would let a concurrent ``approve`` load the activated record
+    # and write it back as ``approved``, leaving a live catalogue whose record
+    # the approval contract refuses.
+    with _revision_write_lock(revisions_dir(catalogue_dir) / f"{revision_id}.json"):
+        with _locked(target):
+            recovered = _recover_interrupted_activation(catalogue_dir, journal, target)
+            if recovered is not None:
+                return recovered
+            raw_bytes, raw = _read_raw(target)
+            # Re-read after recovery: it may have restored a rolled-back record.
+            revision = load_revision(catalogue_dir, revision_id)
+            active = mem.load_plan_catalogue(raw)
+            problems = activation_problems(revision, active, catalogue_dir, raw_bytes=raw_bytes)
+            if problems:
+                raise ValueError("revision cannot be activated: " + "; ".join(problems[:6]))
+            candidate = build_candidate(raw, revision.get("observations") or [], revision.get("diff") or {},
+                                        revision.get("decisions") or {},
+                                        version=str(revision.get("proposed_version")))
+            mem.load_plan_catalogue(candidate)  # last gate: the loader accepts it
+            result = {"revision_id": revision_id, "from_version": raw.get("catalogue_version"),
+                      "to_version": candidate.get("catalogue_version"),
+                      "changes": len((revision.get("diff") or {}).get("changes") or []),
+                      "dry_run": bool(dry_run), "activated": False}
+            if dry_run:
+                result["candidate"] = candidate
+                return result
+            # Prepared before anything is replaced: a directory the process does
+            # not own must fail here, while the catalogue is still untouched,
+            # rather than after the archive and the swap.
+            _ensure_observer_access(catalogue_dir)
+            archive = _ensure_archive(history_dir(catalogue_dir),
+                                      str(raw.get("catalogue_version") or "unknown"), raw_bytes)
+            record_path = revisions_dir(catalogue_dir) / f"{revision_id}.json"
+            # Serialise once, to the exact bytes that will be on disk. Predicting
+            # the digest from a separate ``json.dumps`` is wrong on Windows,
+            # where text mode translates every newline, and a digest describing
+            # bytes other than the published file is worse than no digest.
+            candidate_bytes = serialised_bytes(candidate)
+            activated = {**revision, "status": "activated",
+                         "applied_version": candidate.get("catalogue_version"),
+                         "active_catalogue_sha256": hashlib.sha256(candidate_bytes).hexdigest(),
+                         "activated_at": now_iso(), "activated_by": by,
+                         "history": [*(revision.get("history") or []),
+                                     {"action": "activated", "at": now_iso(), "by": by,
+                                      "version": candidate.get("catalogue_version")}]}
+            _write_activation_pair(catalogue_dir, journal, record_path, revision,
+                                    activated, target, candidate_bytes)
+            # Verified inside the store lock, against the file the catalogue
+            # loader will read, so an external writer cannot slip different
+            # bytes in unnoticed while the pair is being confirmed.
+            active_catalogue_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
     if active_catalogue_sha256 != activated["active_catalogue_sha256"]:
         # The published catalogue differs from the bytes the record describes.
         # Refuse rather than leave a record whose digest names something else.
@@ -1833,6 +2066,11 @@ def rollback(catalogue_dir: Path | str, version: str, *, by: str, dry_run: bool 
                   "dry_run": bool(dry_run), "rolled_back": False, "revision_id": record["revision_id"]}
         if dry_run:
             return result
+        # Prepared before anything is replaced, under the same lock: a status
+        # directory this process cannot create or chmod must fail while the
+        # catalogue is still untouched, not after the archive and the swap,
+        # where it would leave a rolled-back catalogue with no record.
+        _ensure_observer_access(catalogue_dir)
         _ensure_archive(history_dir(catalogue_dir),
                         str(current.get("catalogue_version") or "unknown"), current_bytes)
         _write_bytes_atomic(target, restored_bytes)

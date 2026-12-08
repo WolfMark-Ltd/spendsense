@@ -223,6 +223,9 @@ class Activation(ApprovedAncestryCase):
         return R.approve(self.catalogue_dir, revision["revision_id"], decisions, by="reviewer",
                          catalogue=self.active)
 
+    def record_path(self, revision):
+        return self.catalogue_dir / "revisions" / f"{revision['revision_id']}.json"
+
     def test_activation_applies_accepted_changes_and_keeps_rejected_ones(self):
         revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
                                                  "price_changed:opencode-go.go-plus": "reject"})
@@ -301,13 +304,15 @@ class Activation(ApprovedAncestryCase):
         self.assertTrue(retry["activated"], "the retry must not be refused by our own half-write")
         self.assertEqual(json.loads(record_path.read_text())["status"], "activated")
 
-    def test_atomic_write_uncertain_after_replacement_is_recovered(self):
+    def test_atomic_write_uncertain_after_replacement_rolls_back(self):
         """``atomic_writer`` can raise *after* the catalogue replacement.
 
         It replaces the file and then fsyncs the directory, raising
-        ``AtomicWriteUncertain`` when that sync fails. Treating the exception as
-        "nothing happened" would roll the record back while the candidate is
-        already live — the worst of both orders.
+        ``AtomicWriteUncertain`` when that sync fails. A failed directory sync
+        does **not** confirm the replacement is durable — a crash before the
+        entry reaches disk can still lose it — so activation must not report
+        success. It rolls the record back and re-raises, and the retry then
+        completes: a live catalogue is never left without its approval record.
         """
         revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
                                                  "price_changed:opencode-go.go-plus": "accept"})
@@ -317,24 +322,32 @@ class Activation(ApprovedAncestryCase):
 
         def replace_then_raise(path, data):
             if Path(path) == target:
-                real_write(path, data)  # the bytes really are committed
+                real_write(path, data)  # the bytes really are on disk
                 raise AtomicWriteUncertain("simulated directory sync failure")
             return real_write(path, data)
 
         with mock.patch.object(R, "_write_bytes_atomic", side_effect=replace_then_raise):
-            result = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+            with self.assertRaises(AtomicWriteUncertain):
+                R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
 
-        self.assertTrue(result["activated"],
-                        "committed bytes mean the activation succeeded")
-        self.assertNotEqual(target.read_bytes(), before)
+        self.assertNotEqual(target.read_bytes(), before,
+                            "the fixture must really have replaced the catalogue")
         record = R.load_revision(self.catalogue_dir, revision["revision_id"])
-        self.assertEqual(record["status"], "activated",
-                         "the record must finish, not roll back, when the bytes are live")
-        self.assertEqual(record["applied_version"],
-                         R._load_active(self.catalogue_dir)["catalogue_version"])
-        # And the published digest really is the published bytes.
+        self.assertEqual(record["status"], "approved",
+                         "an activation whose durability is unconfirmed is not published")
+
+        # The retry resolves the pair from the journal: the catalogue already
+        # holds the candidate, so the activation is completed rather than
+        # re-run (its base version has moved).
+        result = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        self.assertTrue(result["activated"])
+        record = R.load_revision(self.catalogue_dir, revision["revision_id"])
+        self.assertEqual(record["status"], "activated")
         self.assertEqual(record["active_catalogue_sha256"],
                          hashlib.sha256(target.read_bytes()).hexdigest())
+        self.assertFalse((self.catalogue_dir / "revisions"
+                          / R.ACTIVATION_JOURNAL).exists(),
+                         "the journal is cleared once the pair agrees")
 
     def test_atomic_write_uncertain_without_replacement_rolls_back(self):
         revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
@@ -406,6 +419,135 @@ class Activation(ApprovedAncestryCase):
         # The retry path works, which is the property the ordering exists for.
         result = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
         self.assertTrue(result["activated"])
+
+    def test_activation_refuses_a_record_it_cannot_make_visible(self):
+        """Preparation must fail *before* the archive or the catalogue swap.
+
+        A status directory this process cannot create or chmod leaves the new
+        catalogue live with no record of who approved it if the failure comes
+        after the swap. Asserted on ordering, not just on the raise: the old
+        code also called this helper, only too late.
+        """
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        before = (self.catalogue_dir / "plans.json").read_bytes()
+        order = []
+
+        def refuse(catalogue_dir):
+            order.append("status-dir")
+            raise PermissionError("simulated: revision-status is not ours")
+
+        real_archive = R._ensure_archive
+        real_write = R._write_bytes_atomic
+
+        def archive(history, version, raw):
+            order.append("archive")
+            return real_archive(history, version, raw)
+
+        def write(path, data):
+            order.append("catalogue")
+            return real_write(path, data)
+
+        with mock.patch.object(R, "_ensure_status_dir", side_effect=refuse), \
+                mock.patch.object(R, "_ensure_archive", side_effect=archive), \
+                mock.patch.object(R, "_write_bytes_atomic", side_effect=write):
+            with self.assertRaises(PermissionError):
+                R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        self.assertEqual(order, ["status-dir"],
+                         "preparation must fail before anything is replaced")
+        self.assertEqual((self.catalogue_dir / "plans.json").read_bytes(), before,
+                         "the catalogue is untouched when preparation fails")
+        self.assertEqual(R.load_revision(self.catalogue_dir, revision["revision_id"])["status"],
+                         "approved", "and the revision is still approvable")
+
+    def test_approve_cannot_demote_an_activated_revision(self):
+        """A live catalogue's approval evidence must not be rewritten.
+
+        ``approve`` used to load any record and write it back with this call's
+        status, so a concurrent approval during activation could turn a
+        published record into ``approved`` — and the approval contract then
+        refuses the served catalogue.
+        """
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        with self.assertRaises(ValueError) as ctx:
+            R.approve(self.catalogue_dir, revision["revision_id"],
+                      {"price_changed:opencode-go.go": "accept"}, by="reviewer")
+        self.assertIn("not approvable", str(ctx.exception))
+        self.assertEqual(R.load_revision(self.catalogue_dir, revision["revision_id"])["status"],
+                         "activated", "the published record is untouched")
+        # Staged revisions are still approvable, which is the normal path.
+        fresh = self.stage("demo-change")
+        approved = R.approve(self.catalogue_dir, fresh["revision_id"],
+                             {"price_changed:opencode-go.go": "accept",
+                              "price_changed:opencode-go.go-plus": "accept"},
+                             by="reviewer", catalogue=self.active)
+        self.assertEqual(approved["status"], "approved")
+
+    def test_interrupted_activation_is_completed_by_the_next_attempt(self):
+        """A process killed between the two publications must be recoverable.
+
+        Simulated by publishing the record and the candidate catalogue without
+        clearing the journal, exactly as a process killed after the swap would
+        leave them. The next attempt must *complete* the pair rather than be
+        refused by the base-version guard it can no longer satisfy.
+        """
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        record_path = self.record_path(revision)
+        target = self.catalogue_dir / "plans.json"
+        dry = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer", dry_run=True)
+        candidate_bytes = R.serialised_bytes(dry["candidate"])
+        activated = {**revision, "status": "activated",
+                     "applied_version": dry["to_version"],
+                     "active_catalogue_sha256": hashlib.sha256(candidate_bytes).hexdigest(),
+                     "activated_at": "2026-12-08T00:00:00+00:00", "activated_by": "reviewer",
+                     "history": [*(revision.get("history") or []),
+                                 {"action": "activated", "at": "2026-12-08T00:00:00+00:00",
+                                  "by": "reviewer", "version": dry["to_version"]}]}
+        R._journal_write(R._journal_path(self.catalogue_dir), {
+            "revision_id": revision["revision_id"], "from_version": dry["from_version"],
+            "to_version": dry["to_version"], "changes": dry["changes"],
+            "active_catalogue_sha256": activated["active_catalogue_sha256"],
+            "previous": dict(revision), "activated": activated,
+        })
+        R._write_revision(record_path, activated)   # the record half committed
+        R._write_bytes_atomic(target, candidate_bytes)  # and so did the catalogue
+
+        result = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        self.assertTrue(result["activated"], "the next attempt completes the pair")
+        self.assertIn("recovered", result)
+        self.assertEqual(result["to_version"], dry["to_version"])
+        self.assertEqual(R.load_revision(self.catalogue_dir, revision["revision_id"])["status"],
+                         "activated")
+        self.assertEqual(target.read_bytes(), candidate_bytes)
+        self.assertFalse(R._journal_path(self.catalogue_dir).exists())
+
+    def test_interrupted_activation_before_the_swap_is_rolled_back(self):
+        """Killed after the record, before the catalogue: nothing was published."""
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        record_path = self.record_path(revision)
+        before = (self.catalogue_dir / "plans.json").read_bytes()
+        dry = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer", dry_run=True)
+        candidate_bytes = R.serialised_bytes(dry["candidate"])
+        activated = {**revision, "status": "activated", "applied_version": dry["to_version"],
+                     "active_catalogue_sha256": hashlib.sha256(candidate_bytes).hexdigest()}
+        R._journal_write(R._journal_path(self.catalogue_dir), {
+            "revision_id": revision["revision_id"], "active_catalogue_sha256":
+                activated["active_catalogue_sha256"],
+            "previous": dict(revision), "activated": activated,
+        })
+        R._write_revision(record_path, activated)
+
+        result = R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        self.assertTrue(result["activated"], "the restored approval allows a clean retry")
+        self.assertNotIn("recovered", result)
+        self.assertEqual(R.load_revision(self.catalogue_dir, revision["revision_id"])["status"],
+                         "activated")
+        self.assertNotEqual(before, (self.catalogue_dir / "plans.json").read_bytes())
+        self.assertFalse(R._journal_path(self.catalogue_dir).exists())
 
     def test_rollback_restores_the_archive(self):
         """Verify rollback restores the archive."""
@@ -1151,6 +1293,30 @@ class RevisionStatusProjection(ApprovedAncestryCase):
         self.assertEqual(self.projection(revision)["record_identity"],
                          R.record_identity(path),
                          "the projection still describes the record it published")
+
+    def test_backfill_repairs_a_legacy_record_before_granting_traversal(self):
+        """Widening ``revisions/`` must not expose a record whose mode is too wide.
+
+        The live tree still carries a 0664 record from before the 0600 rule, so
+        this is not hypothetical: granting search permission first would let any
+        local account read the price payload inside it.
+        """
+        if os.name != "posix":
+            return
+        revision = self.stage("demo-change")
+        record = self.record_path(revision)
+        os.chmod(record, 0o664)
+        revisions = self.catalogue_dir / "revisions"
+        os.chmod(revisions, 0o700)
+
+        checked = R.backfill_revision_status(self.catalogue_dir, check=True)
+        self.assertGreater(checked["would_write"], 0)
+
+        R.backfill_revision_status(self.catalogue_dir)
+        self.assertEqual(record.stat().st_mode & 0o777, R.RECORD_MODE,
+                         "the record is narrowed before the directory is widened")
+        self.assertEqual(revisions.stat().st_mode & 0o777, R.REVISIONS_DIR_MODE)
+        self.assertEqual(R._legacy_record_modes(self.catalogue_dir), [])
 
     def test_backfill_repairs_an_unreadable_projection_with_matching_content(self):
         if os.name != "posix":
