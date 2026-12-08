@@ -996,5 +996,192 @@ class HistoryAndEditorialTests(unittest.TestCase):
                               "no room at all means no briefing, never a smaller archive")
 
 
+class RenderedBudgetTests(unittest.TestCase):
+    """The published file is indented; the size limit must be judged on it.
+
+    Compact JSON understates this document by about a third, so a budget
+    measured on the compact form can authorise a file the client then refuses.
+    """
+
+    OBSERVED = "2026-12-07T00:00:00+00:00"
+
+    def _announcements(self, count=16):
+        return [
+            {"provider": "acme", "category": "subscription",
+             "summary": f"Approved subscription change {n}: the standard tier moves "
+                        f"to a new monthly rate with a documented effective date.",
+             "source_url": f"https://example.com/pricing/{n}",
+             "effective_at": "2026-12-01"}
+            for n in range(count)
+        ]
+
+    def _large_pair(self, count=120):
+        previous = models([("acme", "seed", {"input": 1.0, "output": 1.0})])
+        current = models(
+            [("acme", "seed", {"input": 1.0, "output": 1.0})]
+            + [("acme", f"model-{n:03d}", {"input": 1.0 + n, "output": 2.0 + n})
+               for n in range(count)])
+        return current, previous
+
+    def test_render_budget_sits_under_the_client_cap(self):
+        feed = feed_module()
+        self.assertEqual(feed.FEED_CLIENT_LIMIT, 256 * 1024)
+        self.assertLess(feed.FEED_RENDER_BYTES, feed.FEED_CLIENT_LIMIT)
+        self.assertEqual(feed.FEED_RENDER_BYTES + feed.FEED_RENDER_MARGIN,
+                         feed.FEED_CLIENT_LIMIT)
+
+    def test_render_bytes_matches_the_published_serialisation(self):
+        feed = feed_module()
+        doc = {"version": 1, "generated_at": self.OBSERVED, "items": []}
+        self.assertEqual(feed._rendered_bytes(doc),
+                         len(json.dumps(doc, indent=2, sort_keys=True).encode("utf-8")))
+        self.assertGreater(feed._rendered_bytes(doc),
+                           len(json.dumps(doc, separators=(",", ":"))),
+                           "indentation is the difference the old budget ignored")
+
+    def test_oversized_feed_keeps_every_announcement_and_drops_oldest_models(self):
+        from unittest import mock
+
+        feed = feed_module()
+        current, previous = self._large_pair()
+        budget = 48 * 1024
+        with mock.patch.object(feed, "FEED_RENDER_BYTES", budget):
+            doc, problems = feed.build_feed(current, previous,
+                                            {"announcements": self._announcements()},
+                                            observed_at=self.OBSERVED)
+        self.assertEqual(problems, [])
+        self.assertLessEqual(len(json.dumps(doc, indent=2, sort_keys=True).encode()), budget,
+                             "the assembled document fits the budget it was given")
+
+        announcements = [item for item in doc["items"]
+                         if item.get("category") == "subscription"]
+        self.assertEqual(len(announcements), 16,
+                         "an approved announcement is never traded for a model event")
+
+        model_items = [item for item in doc["items"] if item["id"].startswith("md-")]
+        self.assertTrue(model_items, "the newest events still survive")
+        self.assertIn("model-119", [item.get("model") for item in model_items],
+                      "the newest model event is kept")
+        self.assertNotIn("model-000", [item.get("model") for item in model_items],
+                         "the oldest model event is what gets dropped")
+        self.assertGreater(doc["truncated"]["model_items_dropped"], 0)
+
+        validated, validation_problems = feed.validate_feed(doc)
+        self.assertIsNotNone(validated, validation_problems)
+        self.assertEqual(validation_problems, [])
+
+    def test_surviving_models_are_the_newest_run(self):
+        from unittest import mock
+
+        feed = feed_module()
+        current, previous = self._large_pair()
+        with mock.patch.object(feed, "FEED_RENDER_BYTES", 24 * 1024):
+            doc, _ = feed.build_feed(current, previous, {"announcements": []},
+                                     observed_at=self.OBSERVED)
+        kept = [item.get("model") for item in doc["items"] if item["id"].startswith("md-")]
+        expected = [f"model-{n:03d}" for n in sorted(range(120), reverse=True)][:len(kept)]
+        self.assertEqual(kept, expected, "the drop is a suffix of the newest-first order")
+
+    def test_byte_pressure_below_the_item_cap_keeps_the_older_native_event(self):
+        from unittest import mock
+
+        feed = feed_module()
+        # One native event, observed a week before the flood that follows. The
+        # item cap (200) does not bind: 161 events is below it, so only the
+        # rendered byte budget decides what survives.
+        native_previous = models([("nous", "hermes-4", {"input": 3.0, "output": 15.0})])
+        native_current = models([("nous", "hermes-4", {"input": 2.0, "output": 10.0})])
+        first, problems = feed.build_feed(
+            native_current, native_previous, {"announcements": []},
+            observed_at="2026-11-30T00:00:00+00:00")
+        self.assertEqual(problems, [])
+        self.assertTrue(any(item.get("provider") == "nous" for item in first["items"]))
+
+        names = [f"community-{n:03d}-" + "x" * 140 for n in range(160)]
+        previous = models([("nous", "hermes-4", {"input": 2.0, "output": 10.0})]
+                          + [("community", name, {"input": 1.0, "output": 1.0})
+                             for name in names])
+        current = models([("nous", "hermes-4", {"input": 2.0, "output": 10.0})]
+                         + [("community", name, {"input": 2.0, "output": 2.0})
+                            for name in names])
+        with mock.patch.object(feed, "FEED_RENDER_BYTES", 48 * 1024):
+            doc, problems = feed.build_feed(
+                current, previous, {"announcements": []},
+                observed_at=self.OBSERVED, prior_feed=first, retain_days=90)
+        self.assertEqual(problems, [])
+        self.assertLessEqual(feed._rendered_bytes(doc), 48 * 1024)
+        self.assertGreater(doc["truncated"]["model_items_dropped"], 0,
+                           "the flood alone cannot fit the budget")
+        providers = [item.get("provider") for item in doc["items"]]
+        self.assertIn("nous", providers,
+                      "byte pressure must not trade the older native update for newer long-tail news")
+        self.assertNotIn(names[0], [item.get("model") for item in doc["items"]],
+                         "the least actionable end of the ranking is what gets surrendered")
+
+    def test_thinning_fit_includes_generated_at_and_truncated(self):
+        feed = feed_module()
+        item = {
+            "id": "md-thin", "category": "price_reduction", "provider": "acme",
+            "model": "alpha", "summary": "Rates drop across the board.",
+            "previous": {"input": 3.0, "output": 15.0,
+                         "cache_read": None, "cache_write": None},
+            "current": {"input": 2.0, "output": 10.0,
+                        "cache_read": None, "cache_write": None},
+            "change": {"input": -33.3, "output": -33.3},
+            "observed_at": self.OBSERVED, "effective_at": "",
+            "source_url": "https://models.dev", "confidence": "observed",
+            "provenance": "models.dev", "conditions": "",
+        }
+        thinned = {key: value for key, value in item.items() if key != "change"}
+        envelope = {"version": 1, "generated_at": self.OBSERVED,
+                    "truncated": {"model_items_dropped": 1}}
+        full_size = feed._rendered_bytes({**envelope, "items": [item]})
+        thinned_size = feed._rendered_bytes({**envelope, "items": [thinned]})
+        wrapper_size = feed._rendered_bytes({"version": 1, "items": [item]})
+        self.assertLess(thinned_size, full_size)
+        self.assertLess(wrapper_size, full_size,
+                        "the item wrapper alone is smaller than the published document")
+
+        bounded = feed._bounded_items([item], thinned_size,
+                                      generated_at=self.OBSERVED, dropped=1)
+        self.assertEqual(bounded, [thinned],
+                         "thinning must be tried against the published envelope, "
+                         "not the bare item wrapper")
+
+    def test_feed_within_budget_is_untouched(self):
+        feed = feed_module()
+        current, previous = self._large_pair(count=4)
+        doc, problems = feed.build_feed(current, previous,
+                                        {"announcements": self._announcements(2)},
+                                        observed_at=self.OBSERVED)
+        self.assertEqual(problems, [])
+        self.assertNotIn("truncated", doc,
+                         "nothing is dropped for size when the feed already fits")
+        models_kept = [item for item in doc["items"] if item["id"].startswith("md-")]
+        announcements = [item for item in doc["items"]
+                         if item.get("category") == "subscription"]
+        self.assertEqual(len(models_kept), 4, "every model event survives an untrimmed feed")
+        self.assertEqual(len(announcements), 2,
+                         "every approved announcement survives an untrimmed feed")
+        self.assertLessEqual(feed._rendered_bytes(doc), feed.FEED_RENDER_BYTES,
+                             "an untouched feed is still inside the budget")
+
+    def test_announcements_alone_over_budget_are_published_and_left_to_fail_closed(self):
+        from unittest import mock
+
+        feed = feed_module()
+        current, previous = self._large_pair(count=2)
+        with mock.patch.object(feed, "FEED_RENDER_BYTES", 1):
+            doc, problems = feed.build_feed(current, previous,
+                                            {"announcements": self._announcements(3)},
+                                            observed_at=self.OBSERVED)
+        self.assertEqual(problems, [])
+        announcements = [item for item in doc["items"]
+                         if item.get("category") == "subscription"]
+        self.assertEqual(len(announcements), 3,
+                         "an impossible budget still does not discard owner-approved news")
+        self.assertGreater(feed._rendered_bytes(doc), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
