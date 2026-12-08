@@ -1386,7 +1386,19 @@ def approve(catalogue_dir: Path | str, revision_id: str, decisions: Mapping[str,
         active = catalogue if catalogue is not None else _load_active(catalogue_dir)
         problems = validate(revision, active, catalogue_dir=catalogue_dir)
         revision["validation"] = {"ok": not problems, "problems": problems}
-    _write_revision(revisions_dir(catalogue_dir) / f"{revision_id}.json", revision)
+    record_path = revisions_dir(catalogue_dir) / f"{revision_id}.json"
+    with _revision_write_lock(record_path):
+        # Re-read under the write lock. Activation publishes the same record
+        # under this lock, so without the re-read an approval that loaded
+        # ``approved`` could write its stale copy *after* activation finished —
+        # replacing a published record with an approvable one, and leaving the
+        # live catalogue with evidence the contract refuses.
+        latest = load_revision(catalogue_dir, revision_id)
+        if str(latest.get("status")) in ("activated", "rollback"):
+            raise ValueError(
+                f"revision is {latest.get('status')}, not approvable; its decisions are "
+                "part of the published record")
+        _write_revision(record_path, revision)
     return revision
 
 
@@ -1710,6 +1722,19 @@ def _write_activation_pair(catalogue_dir: Path | str, journal: Path,
         "activated": dict(activated),
         "started_at": now_iso(),
     })
+    # Refuse to publish a record that changed between validation and here: a
+    # concurrent ``approve`` could have replaced the decisions this activation
+    # validated, and its write and ours take the same revision lock.
+    with _revision_write_lock(record_path):
+        try:
+            on_disk, _ = _read_record_with_identity(record_path)
+        except OSError:
+            on_disk = {}
+        fields = ("status", "decisions", "approvals")
+        if {k: on_disk.get(k) for k in fields} != {k: previous.get(k) for k in fields}:
+            _journal_clear(journal)
+            raise ValueError(
+                "the revision changed while it was being activated; re-read it and retry")
     record_committed = False
     try:
         _write_revision(record_path, activated)

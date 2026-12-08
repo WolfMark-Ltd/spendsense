@@ -380,6 +380,64 @@ class Activation(ApprovedAncestryCase):
                           / R.ACTIVATION_JOURNAL).exists(),
                          "the journal is cleared once the pair agrees")
 
+    def test_approve_cannot_overwrite_a_record_activated_meanwhile(self):
+        """The status is re-read under the write lock, not just at entry.
+
+        Sequence: ``approve`` loads an ``approved`` record, activation finishes
+        and publishes ``activated``, then ``approve`` writes. Without the
+        re-read its stale copy lands on top of the published record and the live
+        catalogue loses the evidence the approval contract checks.
+        """
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        stale = R.load_revision(self.catalogue_dir, revision["revision_id"])
+        self.assertEqual(stale["status"], "approved")
+        R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        real = R.load_revision
+        seen = []
+
+        def racy(catalogue_dir, revision_id):
+            seen.append(1)
+            if len(seen) == 1:
+                return dict(stale)          # what approve saw before activation
+            return real(catalogue_dir, revision_id)
+
+        with mock.patch.object(R, "load_revision", side_effect=racy):
+            with self.assertRaises(ValueError) as ctx:
+                R.approve(self.catalogue_dir, revision["revision_id"],
+                          {"price_changed:opencode-go.go": "accept"}, by="reviewer")
+        self.assertIn("not approvable", str(ctx.exception))
+        self.assertEqual(real(self.catalogue_dir, revision["revision_id"])["status"],
+                         "activated", "the published record is untouched")
+
+    def test_activation_refuses_a_record_that_changed_while_it_validated(self):
+        """The mirror image: activation must not publish over a newer decision.
+
+        It validates the record, then publishes it later. If an approval landed
+        in between, the activated record would carry decisions this activation
+        never checked.
+        """
+        revision = self._approve("demo-change", {"price_changed:opencode-go.go": "accept",
+                                                 "price_changed:opencode-go.go-plus": "accept"})
+        before = (self.catalogue_dir / "plans.json").read_bytes()
+        real_read = R._read_record_with_identity
+
+        def changed(path):
+            payload, identity = real_read(path)
+            if Path(path).name == f"{revision['revision_id']}.json":
+                payload = {**payload, "decisions": {"price_changed:opencode-go.go": "reject"}}
+            return payload, identity
+
+        with mock.patch.object(R, "_read_record_with_identity", side_effect=changed):
+            with self.assertRaises(ValueError) as ctx:
+                R.activate(self.catalogue_dir, revision["revision_id"], by="reviewer")
+        self.assertIn("changed while it was being activated", str(ctx.exception))
+        self.assertEqual((self.catalogue_dir / "plans.json").read_bytes(), before,
+                         "nothing was published")
+        self.assertFalse((self.catalogue_dir / "revisions" / R.ACTIVATION_JOURNAL).exists(),
+                         "and no journal is left behind")
+        self.assertEqual(R.load_revision(self.catalogue_dir, revision["revision_id"])["status"],
+                         "approved", "the revision is still approvable")
     def test_rollback_refuses_a_record_it_cannot_make_visible(self):
         """Rollback has the same ordering requirement as activation.
 
