@@ -38,6 +38,21 @@ class CollectorLifecycleTests(unittest.TestCase):
         prune.assert_called_once_with(max_seconds=1.0)
         self.assertEqual(context.register_hook.call_count, len(collector._HOOKS))
 
+    def test_failed_auxiliary_hook_registration_does_not_block_other_hooks(self) -> None:
+        registered = []
+
+        def register(name, _handler):
+            registered.append(name)
+            if name == "post_auxiliary_call":
+                raise RuntimeError("unsupported")
+
+        context = SimpleNamespace(register_hook=register)
+        with patch.object(collector.store, "bootstrap"), \
+             patch.object(collector.store, "prune_existing", return_value=0):
+            collector.install(context)
+
+        self.assertEqual(registered, list(collector._HOOKS))
+
     def test_idle_maintenance_failure_does_not_expose_local_diagnostics(self) -> None:
         with patch.object(
             collector.store,

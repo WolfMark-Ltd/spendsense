@@ -69,6 +69,9 @@ CREATE TABLE IF NOT EXISTS calls (
 );
 CREATE INDEX IF NOT EXISTS calls_ts ON calls(ts);
 CREATE INDEX IF NOT EXISTS calls_session ON calls(session_id, ts);
+CREATE INDEX IF NOT EXISTS calls_moa_scope
+    ON calls(session_id, task_id, turn_id, aux_task, ts, event_id)
+    WHERE aux_task IN ('moa_reference', 'moa_aggregator');
 
 CREATE TABLE IF NOT EXISTS baseline (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
@@ -76,6 +79,13 @@ CREATE TABLE IF NOT EXISTS baseline (
     total_tokens  INTEGER NOT NULL,
     main_tokens   INTEGER NOT NULL,
     aux_tokens    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auxiliary_call_matches (
+    summary_event_id  TEXT PRIMARY KEY NOT NULL,
+    physical_event_id TEXT NOT NULL UNIQUE,
+    aux_task          TEXT NOT NULL CHECK (aux_task IN ('moa_reference', 'moa_aggregator')),
+    matched_at        REAL NOT NULL
 );
 """
 
@@ -219,14 +229,28 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
                      "WHEN OLD.ts = recording_since THEN (SELECT MIN(ts) FROM calls) "
                      "ELSE NEW.ts END WHERE id=1 AND "
                      "(OLD.ts = recording_since OR recording_since IS NULL OR NEW.ts < recording_since); END")
+        conn.execute("DROP TRIGGER IF EXISTS calls_retention_reconciliation")
         conn.execute("""
-            CREATE TRIGGER IF NOT EXISTS calls_retention_reconciliation
+            CREATE TRIGGER calls_retention_reconciliation
             AFTER DELETE ON calls
             WHEN (SELECT history_complete FROM retention_reconciliation WHERE id=1) = 1
              AND (NOT EXISTS (SELECT 1 FROM baseline WHERE id=1)
                   OR EXISTS (SELECT 1 FROM baseline WHERE id=1 AND OLD.recorded_at >= captured_at - 2.0))
+             AND NOT EXISTS (
+                 SELECT 1 FROM auxiliary_call_matches WHERE summary_event_id=OLD.event_id
+             )
             BEGIN
                 UPDATE retention_reconciliation SET history_complete=0 WHERE id=1;
+            END
+        """)
+        conn.execute("""
+            CREATE TRIGGER IF NOT EXISTS calls_auxiliary_match_cleanup
+            AFTER DELETE ON calls
+            WHEN EXISTS (
+                SELECT 1 FROM auxiliary_call_matches WHERE physical_event_id=OLD.event_id
+            )
+            BEGIN
+                DELETE FROM auxiliary_call_matches WHERE physical_event_id=OLD.event_id;
             END
         """)
 
@@ -659,6 +683,59 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
         conn = connect_writer(path)
         if conn.execute("SELECT 1 FROM baseline WHERE id=1").fetchone() is None:
             capture_baseline(conn, state_db_path)
+        if not record.get("aux_task"):
+            matched = conn.execute(
+                """
+                SELECT m.physical_event_id, p.cache_read_reported, p.cache_write_reported,
+                       p.input_tokens, p.output_tokens, p.cache_read_tokens,
+                       p.cache_write_tokens, p.reasoning_tokens, p.prompt_tokens, p.total_tokens
+                  FROM auxiliary_call_matches AS m
+                  JOIN calls AS p ON p.event_id=m.physical_event_id
+                 WHERE m.summary_event_id=? AND p.session_id=? AND p.task_id=? AND p.turn_id=?
+                   AND m.aux_task=p.aux_task AND p.outcome='ok'
+                """,
+                (
+                    str(record.get("event_id") or ""), str(record.get("session_id") or ""),
+                    str(record.get("task_id") or ""), str(record.get("turn_id") or ""),
+                ),
+            ).fetchone()
+            if matched is not None:
+                if (record.get("outcome") != "ok"
+                        or int(record.get("total_tokens") or 0) <= 0):
+                    conn.commit()
+                    _secure_paths(Path(path) if path else event_db_path())
+                    return False
+                match_usage = tuple(
+                    max(0, int(record.get(field) or 0)) for field in _MATCH_USAGE_FIELDS
+                )
+                saved_usage = tuple(int(matched[field] or 0) for field in _MATCH_USAGE_FIELDS)
+                if saved_usage != match_usage:
+                    conn.execute(
+                        "DELETE FROM auxiliary_call_matches "
+                        "WHERE summary_event_id=? AND physical_event_id=?",
+                        (str(record.get("event_id") or ""), matched["physical_event_id"]),
+                    )
+                    matched = None
+            if matched is not None:
+                merged_flags: dict[str, int | None] = {}
+                for field in ("cache_read_reported", "cache_write_reported"):
+                    known_values = {
+                        int(value) for value in (
+                            matched[field], _tri_value(record.get(field)),
+                        ) if value is not None
+                    }
+                    merged_flags[field] = next(iter(known_values)) if len(known_values) == 1 else None
+                conn.execute(
+                    "UPDATE calls SET cache_read_reported=?, cache_write_reported=? "
+                    "WHERE event_id=?",
+                    (
+                        merged_flags["cache_read_reported"], merged_flags["cache_write_reported"],
+                        matched["physical_event_id"],
+                    ),
+                )
+                conn.commit()
+                _secure_paths(Path(path) if path else event_db_path())
+                return False
         cur = conn.execute(
             """
             INSERT OR IGNORE INTO calls (
@@ -733,6 +810,31 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 ),
             )
             conn.commit()
+        elif not inserted and record.get("outcome") != "ok":
+            conn.execute(
+                """
+                UPDATE calls SET
+                    ts=?, started_at=?, ended_at=?, session_id=?, task_id=?, turn_id=?,
+                    platform=?, model=?, provider=?, response_model=?, api_mode=?, aux_task=?, streaming=?,
+                    outcome=?, api_call_count=?, error_type=?, status_code=?, recorded_at=?, call_class=?,
+                    project_path=COALESCE(project_path, ?), project_kind=COALESCE(project_kind, ?)
+                 WHERE event_id=? AND outcome!='ok' AND api_call_count<?
+                """,
+                (
+                    record["ts"], record.get("started_at"), record.get("ended_at"),
+                    record.get("session_id", ""), record.get("task_id", ""),
+                    record.get("turn_id", ""), record.get("platform", ""),
+                    record.get("model", ""), record.get("provider", ""),
+                    record.get("response_model"), record.get("api_mode", ""),
+                    record.get("aux_task", ""), int(bool(record.get("streaming"))),
+                    record.get("outcome", "error"), int(record.get("api_call_count") or 0),
+                    record.get("error_type", ""), record.get("status_code"),
+                    record.get("recorded_at", time.time()), record.get("call_class"),
+                    record.get("project_path"), record.get("project_kind"), record["event_id"],
+                    int(record.get("api_call_count") or 0),
+                ),
+            )
+            conn.commit()
 
         _INSERTS_SINCE_PRUNE += 1
         if _INSERTS_SINCE_PRUNE >= PRUNE_EVERY:
@@ -744,6 +846,154 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
             _prune_locked(conn)
         _secure_paths(Path(path) if path else event_db_path())
         return inserted
+
+
+_MATCH_USAGE_FIELDS = (
+    "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+    "reasoning_tokens", "prompt_tokens", "total_tokens",
+)
+_MATCH_TASKS = frozenset({"moa_reference", "moa_aggregator"})
+
+
+def reconcile_auxiliary_match(
+    physical_event_id: str,
+    summary: dict[str, Any],
+    aux_task: str,
+    path: Path | str | None = None,
+) -> bool:
+    """Atomically deduplicate one scoped summary against delivered usage."""
+    summary_id = str(summary.get("event_id") or "")
+    physical_id = str(physical_event_id or "")
+    scope = tuple(str(summary.get(key) or "") for key in ("session_id", "task_id", "turn_id"))
+    if (not summary_id or not physical_id or not all(scope) or aux_task not in _MATCH_TASKS
+            or summary.get("outcome") != "ok"):
+        return False
+    try:
+        usage = tuple(max(0, int(summary.get(key) or 0)) for key in _MATCH_USAGE_FIELDS)
+    except (TypeError, ValueError):
+        return False
+    if usage[-1] <= 0:
+        return False
+
+    plain_exact = " AND ".join(f"{field}=?" for field in _MATCH_USAGE_FIELDS)
+    with _exclusive():
+        conn = connect_writer(path)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            physical = conn.execute(
+                f"""
+                SELECT cache_read_reported, cache_write_reported
+                  FROM calls
+                 WHERE event_id=? AND session_id=? AND task_id=? AND turn_id=?
+                   AND aux_task=? AND outcome='ok' AND ({plain_exact})
+                """,
+                (physical_id, *scope, aux_task, *usage),
+            ).fetchone()
+            if physical is None:
+                conn.rollback()
+                return False
+
+            saved = conn.execute(
+                """
+                SELECT session_id, task_id, turn_id, model, provider, aux_task, outcome,
+                       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                       reasoning_tokens, prompt_tokens, total_tokens,
+                       cache_read_reported, cache_write_reported
+                  FROM calls WHERE event_id=?
+                """,
+                (summary_id,),
+            ).fetchone()
+            if saved is not None:
+                saved_usage = tuple(int(saved[field] or 0) for field in _MATCH_USAGE_FIELDS)
+                saved_zero = not any(saved_usage)
+                valid_saved = (
+                    (saved["session_id"], saved["task_id"], saved["turn_id"])
+                    == scope
+                    and saved["model"] == str(summary.get("model") or "")
+                    and saved["provider"] == str(summary.get("provider") or "")
+                    and saved["aux_task"] == ""
+                    and (
+                        (saved["outcome"] == "ok" and (saved_zero or saved_usage == usage))
+                        or (saved["outcome"] in {"error", "missing_usage"} and saved_zero)
+                    )
+                )
+                if not valid_saved:
+                    conn.rollback()
+                    return False
+
+            known_values: dict[str, int | None] = {}
+            for field in ("cache_read_reported", "cache_write_reported"):
+                values = {
+                    int(value) for value in (
+                        physical[field], _tri_value(summary.get(field)),
+                        saved[field] if saved is not None else None,
+                    ) if value is not None
+                }
+                known_values[field] = next(iter(values)) if len(values) == 1 else None
+
+            relation = conn.execute(
+                "SELECT physical_event_id, aux_task FROM auxiliary_call_matches "
+                "WHERE summary_event_id=?",
+                (summary_id,),
+            ).fetchone()
+            if relation is not None and (
+                    relation["physical_event_id"] != physical_id
+                    or relation["aux_task"] != aux_task):
+                conn.rollback()
+                return False
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO auxiliary_call_matches (
+                    summary_event_id, physical_event_id, aux_task, matched_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                (summary_id, physical_id, aux_task, time.time()),
+            )
+            relation = conn.execute(
+                "SELECT summary_event_id, aux_task FROM auxiliary_call_matches "
+                "WHERE physical_event_id=?",
+                (physical_id,),
+            ).fetchone()
+            if relation is None or relation["summary_event_id"] != summary_id or relation["aux_task"] != aux_task:
+                conn.rollback()
+                return False
+
+            updated = conn.execute(
+                f"""
+                UPDATE calls SET cache_read_reported=?, cache_write_reported=?
+                 WHERE event_id=? AND session_id=? AND task_id=? AND turn_id=?
+                   AND aux_task=? AND outcome='ok' AND ({plain_exact})
+                """,
+                (
+                    known_values["cache_read_reported"], known_values["cache_write_reported"],
+                    physical_id, *scope, aux_task, *usage,
+                ),
+            )
+            if updated.rowcount != 1:
+                conn.rollback()
+                return False
+
+            if saved is not None:
+                removed = conn.execute(
+                    """
+                    DELETE FROM calls
+                     WHERE event_id=? AND session_id=? AND task_id=? AND turn_id=?
+                       AND model=? AND provider=? AND aux_task=?
+                    """,
+                    (summary_id, *scope, str(summary.get("model") or ""),
+                     str(summary.get("provider") or ""), ""),
+                )
+                if removed.rowcount != 1:
+                    conn.rollback()
+                    return False
+
+            conn.commit()
+            _secure_paths(Path(path) if path else event_db_path())
+            return True
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
 
 
 def query_calls(
