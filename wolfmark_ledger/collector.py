@@ -395,6 +395,29 @@ def _merge_auxiliary_usage(
     return merged
 
 
+def _reconcile_missing_auxiliary_usage(
+    physical: dict[str, Any], summary: dict[str, Any], parent: dict[str, Any],
+    aux_task: str, hook: str,
+) -> None:
+    try:
+        store.record(_merge_auxiliary_usage(physical, summary))
+    except Exception:
+        log.debug("spend-sense: %s auxiliary usage reconciliation failed", hook)
+
+    rows = _read_turn_auxiliary_rows(parent, aux_task)
+    persisted = next((
+        row for row in (rows or [])
+        if row.get("event_id") == physical.get("event_id")
+    ), None)
+    if (persisted is not None and persisted.get("outcome") == "ok"
+            and _same_usage(persisted, summary)):
+        return
+    try:
+        store.record(summary)
+    except Exception:
+        log.debug("spend-sense: %s summary fallback failed", hook)
+
+
 def _record_moa_advisors(parent: dict[str, Any], kwargs: dict[str, Any], hook: str) -> None:
     summaries = _advisor_records(parent, kwargs)
     if not summaries:
@@ -434,10 +457,9 @@ def _record_moa_advisors(parent: dict[str, Any], kwargs: dict[str, Any], hook: s
                    if row.get("outcome") == "missing_usage" and _int(row.get("total_tokens")) == 0]
         if missing:
             physical = missing[0]
-            try:
-                store.record(_merge_auxiliary_usage(physical, summary))
-            except Exception:
-                log.debug("spend-sense: %s MoA usage reconciliation failed", hook)
+            _reconcile_missing_auxiliary_usage(
+                physical, summary, parent, "moa_reference", hook,
+            )
             used.add(str(physical.get("event_id") or ""))
             continue
 
@@ -485,10 +507,9 @@ def _post_api_request(**kwargs: Any) -> None:
             ]
             if not exact:
                 if record["total_tokens"] > 0 and len(missing) == 1:
-                    try:
-                        store.record(_merge_auxiliary_usage(missing[0], record))
-                    except Exception:
-                        log.debug("spend-sense: MoA aggregator usage reconciliation failed")
+                    _reconcile_missing_auxiliary_usage(
+                        missing[0], record, record, "moa_aggregator", "post_api_request",
+                    )
                 elif record["total_tokens"] > 0:
                     store.record(record)
         else:

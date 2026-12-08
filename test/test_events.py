@@ -730,6 +730,42 @@ class MoaAdvisorTests(EventLedgerCase):
         ])
         self.assertEqual(self.report(1)["totals"]["tokens"], 350)
 
+    def test_concurrent_parent_summaries_do_not_overwrite_a_claimed_gap(self):
+        auxiliary = self._auxiliary(
+            "shared-missing-aggregator", "moa_aggregator", "agg-model", "openrouter",
+            None, streaming=True,
+        )
+        parents = [
+            {
+                "api_request_id": f"parent-gap-{tokens}", "session_id": "s1",
+                "task_id": "t1", "turn_id": "turn1", "platform": "desktop",
+                "model": "moa-preset", "provider": "moa", "api_call_count": 1,
+                "started_at": NOW - 4, "ended_at": NOW - 1,
+                "usage": {"input_tokens": tokens - 20, "output_tokens": 20},
+            }
+            for tokens in (120, 230)
+        ]
+        self._run_callbacks([(collector._post_auxiliary_call, auxiliary)])
+        original_read = collector._read_turn_auxiliary_rows
+        read_barrier = threading.Barrier(2)
+
+        def read_same_missing_event(parent, aux_task, *, moa_summaries=False):
+            rows = original_read(parent, aux_task, moa_summaries=moa_summaries)
+            if (aux_task == "moa_aggregator" and rows is not None
+                    and any(row.get("outcome") == "missing_usage" for row in rows)):
+                read_barrier.wait(timeout=5)
+            return rows
+
+        with patch.object(collector, "_read_turn_auxiliary_rows", side_effect=read_same_missing_event):
+            self._run_callbacks_concurrently([
+                (collector._post_api_request, parent) for parent in parents
+            ])
+
+        rows = self._rows()
+        self.assertEqual(sum(row[3] for row in rows), 350)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row[3] for row in rows}, {120, 230})
+
     def test_repeated_aggregator_and_parent_delivery_is_idempotent(self):
         auxiliary = self._auxiliary(
             "aggregator-repeat", "moa_aggregator", "agg-model", "openrouter",
@@ -824,6 +860,47 @@ class MoaAdvisorTests(EventLedgerCase):
             ("main:advisor-concurrent-parent", "aggregator-model", "openrouter", 12, "ok", 0),
             ("main:advisor-concurrent-parent:moa:0", "advisor-model", "advisor-provider", 230, "ok", 0),
         ])
+
+    def test_concurrent_advisor_summaries_do_not_overwrite_a_claimed_gap(self):
+        auxiliary = self._auxiliary(
+            "shared-missing-advisor", "moa_reference", "advisor-model",
+            "advisor-provider", None, streaming=True,
+        )
+        parents = [
+            (
+                collector._record_moa_advisors,
+                {
+                    "parent": self._parent(
+                        event_id=f"advisor-parent-{tokens}",
+                        started_at=NOW - 4, ended_at=NOW - 1, ts=NOW - 1,
+                    ),
+                    "kwargs": {"moa_references": [{
+                        "model": "advisor-model", "provider": "advisor-provider",
+                        "usage": {"input_tokens": tokens - 20, "output_tokens": 20},
+                    }]},
+                    "hook": "post_api_request",
+                },
+            )
+            for tokens in (120, 230)
+        ]
+        self._run_callbacks([(collector._post_auxiliary_call, auxiliary)])
+        original_read = collector._read_turn_auxiliary_rows
+        read_barrier = threading.Barrier(2)
+
+        def read_same_missing_event(parent, aux_task, *, moa_summaries=False):
+            rows = original_read(parent, aux_task, moa_summaries=moa_summaries)
+            if (aux_task == "moa_reference" and not moa_summaries and rows is not None
+                    and any(row.get("outcome") == "missing_usage" for row in rows)):
+                read_barrier.wait(timeout=5)
+            return rows
+
+        with patch.object(collector, "_read_turn_auxiliary_rows", side_effect=read_same_missing_event):
+            self._run_callbacks_concurrently(parents)
+
+        rows = self._rows()
+        self.assertEqual(sum(row[3] for row in rows), 350)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row[3] for row in rows}, {120, 230})
 
     def test_missing_auxiliary_delivery_does_not_suppress_summary_attribution(self):
         main = {
