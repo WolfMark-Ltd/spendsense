@@ -131,11 +131,17 @@ test('layout breakpoints use container queries on the plugin root, not the viewp
   assert.match(T.ANALYTICS_CSS, /container-type:inline-size/)
   assert.match(T.PRODUCT_CSS, /@container\(max-width:620px\)/)
   assert.match(T.PRODUCT_CSS, /@container\(max-width:760px\)/)
-  // The header row itself never wraps: the brand and destinations wrap inside
-  // their own group so the connection indicator cannot be pushed to a second
-  // row on a healthy, narrow pane.
+  // F168: the header row itself never wraps at desktop widths; the
+  // brand/indicator top group dissolves into the row (display:contents) so
+  // the pill sits far right, and the destinations wrap inside their own
+  // group. At narrow widths the top group takes the first row and the
+  // destinations flow below it — the indicator is never pushed under
+  // the tabs.
   assert.match(T.PRODUCT_CSS, /\.wm-product-tabs\{[^}]*flex-wrap:nowrap[^}]*overflow:visible/)
+  assert.match(T.PRODUCT_CSS, /\.wm-product-tabs-top\{display:contents\}/)
   assert.match(T.PRODUCT_CSS, /\.wm-product-tabs-main\{[^}]*flex-wrap:wrap[^}]*min-width:0/)
+  assert.match(T.PRODUCT_CSS, /max-width:760px\)\{[^@]*\.wm-product-tabs-top\{display:flex;flex:1 1 100%/)
+  assert.match(T.PRODUCT_CSS, /max-width:760px\)\{[^@]*\.wm-product-tabs-main\{flex:1 1 100%\}/)
 })
 
 test('LedgerTabs: nine tabs in order, roving tabindex, click and arrow navigation', async () => {

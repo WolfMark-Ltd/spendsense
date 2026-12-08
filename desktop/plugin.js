@@ -1952,8 +1952,9 @@ function hasBackendCompatibilityFailure(identity, route, method) {
 
 /** The six-state connection status, derived from existing signals only:
  *  the gateway transport atom, the backend bridge's own busy/failure
- *  counters, and the health query the shell already runs (React Query
- *  dedupes the shared key — the indicator adds no backend polling).
+ *  counters, the manual-refresh count the refresh buttons maintain, and the
+ *  health query the shell already runs (React Query dedupes the shared
+ *  key — the indicator adds no backend polling).
  *
  *  The host's gateway atom is ConnectionState:
  *  'idle' | 'connecting' | 'open' | 'closed' | 'error'. 'open' is the
@@ -1967,23 +1968,32 @@ function hasBackendCompatibilityFailure(identity, route, method) {
  *  - connection error: a failed transport dial, transport failures with
  *                  nothing in flight, or a failed backend health read with
  *                  no settled data
- *  - refreshing:   data requests in flight over previously verified data
- *  - loading:      data requests in flight with no settled data yet
- *  - live:         connected and settled
+ *  - refreshing:   an explicit user-requested refresh in flight
+ *  - loading:      background data requests in flight with no settled data yet
+ *  - live:         connected and settled, including during healthy background
+ *                  refreshes
  *  Background health checks do not move the pill: they are neither data
- *  requests nor failures the user initiated, so a routine refetch can never
+ *  requests nor failures the user initiated. F168 extends the same rule to
+ *  every background data refetch: only a manual refresh (tracked separately
+ *  in $connectionManualBy) reads Refreshing, so routine polling can never
  *  flicker the indicator between Live and Refreshing. An isolated
  *  financial-data or provider-data error is returned by its query, not
  *  thrown by the bridge, so it never reads as a global connection failure. */
 function connectionStatusOf({ gateway, busy, failures, hasData, healthError,
-                              lastSuccess }) {
+                              lastSuccess, manual = 0 }) {
   const transport = String(gateway || '').toLowerCase().split('#')[0]
   if (!transport || ['idle', 'closed', 'disconnected', 'offline'].includes(transport)) {
     return { key: 'offline', detail: lastSuccess ? 'lastUpdate' : null }
   }
   if (transport === 'error') return { key: 'error', detail: null }
   if (transport !== 'open' && transport !== 'connected') return { key: 'reconnecting', detail: null }
-  if (busy > 0) return { key: hasData ? 'refreshing' : 'loading', detail: null }
+  if (busy > 0) {
+    if (manual > 0) return { key: 'refreshing', detail: null }
+    // Background busy over settled data reads exactly as idle Live —
+    // including the tooltip — so routine polling moves nothing at all.
+    return { key: hasData ? 'live' : 'loading',
+      detail: hasData && lastSuccess ? 'lastUpdate' : null }
+  }
   if (failures > 0) return { key: 'error', detail: null }
   if (healthError && !hasData) return { key: 'error', detail: null }
   return { key: 'live', detail: lastSuccess ? 'lastUpdate' : null }
@@ -2021,12 +2031,13 @@ function ConnectionStatus() {
   const busy = useValue($connectionBusyBy)[identity] || 0
   const failures = (useValue($connectionFailuresBy)[identity]) || 0
   const lastSuccess = (useValue($connectionLastSuccessBy)[identity]) || null
+  const manual = useValue($connectionManualBy)[identity] || 0
   // Same key the shell already queries: one request, shared cache.
   const health = useQuery(backendHealthQuery(identity)) || {}
   const hasData = !!health.data && membershipIdentityCurrent(identity)
   const status = connectionStatusOf({
     gateway, busy, failures, hasData,
-    healthError: !!health.error, lastSuccess,
+    healthError: !!health.error, lastSuccess, manual,
   })
   const label = t(`connStatus_${status.key}`)
   const clock = lastSuccess ? new Date(lastSuccess) : null
@@ -2075,8 +2086,31 @@ function ConnectionStatus() {
 const $connectionBusyBy = atom({})
 const $connectionLastSuccessBy = atom({})
 const $connectionFailuresBy = atom({})
+/** F168: user-requested refreshes in flight, per identity. Timer-driven and
+ *  mount-driven refetches never touch this atom, so the indicator can tell a
+ *  manual refresh (Refreshing) from healthy background activity (Live). */
+const $connectionManualBy = atom({})
 
 const connectionBusyFor = identity => ($connectionBusyBy.get()[identity] || 0)
+const manualRefreshFor = identity => ($connectionManualBy.get()[identity] || 0)
+
+/** F168: mark an explicit user-requested refresh while `fn` settles. Every
+ *  refresh/retry button funnels through here; background refetches, saves,
+ *  connection switches and reconnect recovery never do. The count always
+ *  releases — including on rejection — so the pill can never stick. */
+async function runManualRefresh(fn, identity = membershipIdentityNow()) {
+  $connectionManualBy.set({ ...$connectionManualBy.get(),
+    [identity]: manualRefreshFor(identity) + 1 })
+  try {
+    return await fn()
+  } finally {
+    const current = { ...$connectionManualBy.get() }
+    const left = Math.max(0, (current[identity] || 0) - 1)
+    if (left) current[identity] = left
+    else delete current[identity]
+    $connectionManualBy.set(current)
+  }
+}
 
 async function backendRequest(path, options = {}, transport = rest) {
   if (typeof transport !== 'function') throw new Error('No plugin backend bridge.')
@@ -4979,7 +5013,7 @@ function AnalyticsDashboard({data,state,dispatch,query={},scope='',profile='',pr
   const totals=data?.totals
   const economics=data?.economics || totals?.economics || {}
   const readBenefit = readBenefitState(economics, totals?.calls)
-  const refresh=()=>query.refetch?.()
+  const refresh=()=>runManualRefresh(()=>query.refetch?.())
   const billingMix=totals?.billing_mix ? Object.entries(totals.billing_mix).map(([kind,value])=>`${kind}: ${typeof value==='number'?fmtTokens(value):String(value)}`).join(' · ') : ''
   const windowScope=data?.window?t('usageWindowDash',String(data.window.since_local || data.window.since || '').slice(0,10),String(data.window.until_local || data.window.until || '').slice(0,10),data.window.timezone || 'UTC'):null
   const subtitle=[t('usageSubtitle',profile || t('usageCurrentProfile')),windowScope].filter(Boolean).join(' · ')
@@ -6022,10 +6056,12 @@ function LedgerTabs() {
   }
   return jsxs('div', { className: 'wm-product-tabs', role: 'tablist',
     'aria-label': t('tabListLabel'), onKeyDown, children: [
-    // The brand and the destinations are one group that may wrap inside
-    // itself at narrow widths; the indicator is a sibling, so the header can
-    // never push it onto a second row.
-    jsxs('div', { className: 'wm-product-tabs-main', children: [
+    // F168: the brand and the connection indicator share one top group, so
+    // the pill always sits beside the logo on the header's first row. The
+    // tab destinations keep their own wrapping group (one generic level, as
+    // before); at narrow widths they flow onto rows below the top group
+    // instead of pushing the indicator down.
+    jsxs('div', { className: 'wm-product-tabs-top', children: [
       jsxs('span', { className: 'wm-product-brand', children: [
         jsx('span', { className: 'wm-product-brand-mark', 'aria-hidden': true,
           children: jsx(BrandMark, { size: 20, id: 'tabs' }) }, 'mark'),
@@ -6034,17 +6070,20 @@ function LedgerTabs() {
           jsx('small', { children: 'by WolfMark' }, 'by')
         ] }, 'copy')
       ] }, 'brand'),
-      ...LEDGER_TABS.map(([id]) =>
+      // Shared connection indicator: far right of the header row, opposite
+      // the logo and on the row's first line, identical on every page (React
+      // Query dedupes the health key the shell also reads — no extra
+      // backend request).
+      jsx(ConnectionStatus, {}, 'connection-status')
+    ].filter(Boolean) }, 'top'),
+    jsxs('div', { className: 'wm-product-tabs-main', children:
+      LEDGER_TABS.map(([id]) =>
         jsx(ProductButton, { role: 'tab', variant: 'ghost', 'aria-label': t(TAB_LABEL_KEYS[id]),
           'aria-selected': tab === id, 'aria-pressed': tab === id, tabIndex: tab === id ? 0 : -1,
           className: cn('wm-product-tab', tab === id && 'wm-product-tab-active'), 'data-active': tab === id,
           onClick: () => { ledgerTabKeyboardNav = false; goLedgerTab(id) },
           children: jsx('span', { className: 'wm-product-tab-label', children: t(TAB_LABEL_KEYS[id]) }) }, id))
-    ].filter(Boolean) }, 'main'),
-    // Shared connection indicator: far right of the header row, opposite the
-    // logo and on the row's first line, identical on every page (React Query
-    // dedupes the health key the shell also reads — no extra backend request).
-    jsx(ConnectionStatus, {}, 'connection-status')
+    }, 'main')
   ] })
 }
 
@@ -6244,7 +6283,7 @@ function BudgetPanel({ manage = false, forecasts = false }) {
         onClick: () => $budgetDraft.set(newBudgetDraft(identity, current.rev)), children: t('budgetAdd') }) : null
     ] }),
     query.error ? jsxs('p', { className: 'wm-warn-note', children: [t(current ? 'budgetStale' : 'budgetFailed'), ' ',
-      jsx(ProductButton, { type: 'button', className: 'wm-button', onClick: () => query.refetch?.(), children: t('budgetRetry') })] }) : null,
+      jsx(ProductButton, { type: 'button', className: 'wm-button', onClick: () => runManualRefresh(() => query.refetch?.()), children: t('budgetRetry') })] }) : null,
     !current && !query.error ? jsx('p', { children: t('budgetLoading') }) : null,
     current && !list.length ? jsxs('p', { children: [t('budgetEmpty'), ' ', !manage ? jsx('button', {
       type: 'button', className: 'wm-source-link', onClick: () => goLedgerTab('settings'), children: t('budgetManage') }) : null] }) : null,
@@ -6386,7 +6425,7 @@ function AdvancedBillingRules() {
         $billingDraft.set({ id: '', kind: 'prepaid', provider: '', model: '', monthly_fee_usd: '',
           allowance_usd: '', allowance_model: '', cycle_day: 1, overage_paid: false,
           origin: identity }), children: t('advRulesAdd') }),
-      jsx(ProductButton, { type: 'button', className: 'wm-button', onClick: () => profilesQuery.refetch?.(),
+      jsx(ProductButton, { type: 'button', className: 'wm-button', onClick: () => runManualRefresh(() => profilesQuery.refetch?.()),
         disabled: profilesQuery.isFetching, children: profilesQuery.isFetching ? t('advRulesRefreshing') : t('advRulesRefresh') })
     ] }),
     profilesQuery.isPending ? jsx('p', { className: 'wm-subtle', children: t('advRulesLoading') }) : null,
@@ -6439,7 +6478,7 @@ function AdvancedBillingRules() {
 }
 
 const CONNECTION_STATUS_CSS = [
-  '.wm-conn-status-block{margin-left:auto;display:inline-flex;flex-direction:column;align-items:flex-end;justify-content:flex-start;gap:3px;align-self:flex-start;padding-top:7px;flex-shrink:0;min-width:150px}',
+  '.wm-conn-status-block{margin-left:auto;display:inline-flex;flex-direction:column;align-items:flex-end;justify-content:flex-start;gap:3px;align-self:flex-start;padding-top:7px;flex-shrink:0;min-width:150px;order:1}',
   '.wm-connection-status{gap:6px;padding:3px 10px;min-height:24px;font-size:11.5px;border-radius:99px;background:transparent}',
   '.wm-conn-status-sub{font-size:10.5px;line-height:1.25;color:var(--wm-text-muted);letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}',
   '.wm-connection-status .wm-conn-status-icon{flex-shrink:0}',
@@ -6461,6 +6500,7 @@ const PRODUCT_CSS = [
   '.wm-product .wm-product-heading h1{margin:0;font-size:var(--wm-font-display,24px);line-height:1.2;font-weight:620;letter-spacing:-.35px}',
   '.wm-product .wm-product-heading p{margin:5px 0 0;color:var(--ui-text-tertiary);font-size:var(--wm-font-body,13px);line-height:1.45}',
   '.wm-product .wm-product-tabs{display:flex;align-items:stretch;flex-wrap:nowrap;gap:2px;min-height:54px;padding:0 18px;border-bottom:1px solid var(--wm-border);position:sticky;top:0;z-index:30;background-color:Canvas;background-image:linear-gradient(var(--wm-surface),var(--wm-surface));background-clip:padding-box;box-shadow:0 2px 0 var(--wm-border);overflow:visible}',
+  '.wm-product .wm-product-tabs-top{display:contents}',
   '.wm-product .wm-product-tabs-main{display:flex;align-items:stretch;flex-wrap:wrap;gap:2px;min-width:0;flex:1 1 auto}',
   '.wm-product .wm-product-brand{display:flex;align-items:center;gap:9px;flex-shrink:0;align-self:stretch;margin:0 10px 0 0;padding:0 15px 0 2px;border-right:1px solid var(--wm-border)}',
   '.wm-product .wm-product-brand-mark{display:inline-flex;align-items:center;flex-shrink:0}',
@@ -6624,7 +6664,7 @@ const PRODUCT_CSS = [
   '.wm-product .wm-product-section p{max-width:78ch}',
   '.wm-product :focus-visible{outline:2px solid var(--wm-action);outline-offset:2px}',
   '.wm-product .wm-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
-  '@container(max-width:760px){.wm-product .wm-product-tabs{flex-wrap:wrap;padding:6px 10px;gap:2px}.wm-product .wm-product-tabs-main{flex:1 1 100%}.wm-product .wm-conn-status-block{margin-left:auto;min-width:0;padding-top:2px}.wm-product .wm-product-tab{padding:0 7px;font-size:12px;min-height:32px}.wm-product .wm-product-brand{flex:0 0 100%;min-height:37px;align-self:auto;margin:0;padding:0 0 6px;border-right:0;border-bottom:1px solid var(--wm-border)}}',
+  '@container(max-width:760px){.wm-product .wm-product-tabs{flex-wrap:wrap;padding:6px 10px;gap:2px}.wm-product .wm-product-tabs-top{display:flex;flex:1 1 100%;align-items:flex-start;gap:2px;min-width:0;padding:0 0 6px;border-bottom:1px solid var(--wm-border)}.wm-product .wm-product-tabs-main{flex:1 1 100%}.wm-product .wm-conn-status-block{margin-left:auto;min-width:0;flex-shrink:1;padding-top:2px}.wm-product .wm-product-tab{padding:0 7px;font-size:12px;min-height:32px}.wm-product .wm-product-brand{flex:0 0 auto;min-height:37px;align-self:auto;margin:0;padding:0 2px;border-right:0}}',
   '@media(prefers-reduced-motion:reduce){.wm-product .wm-product-tab,.wm-product .wm-button,.wm-product .wm-account-chip,.wm-product .wm-about-action,.wm-product .wm-about-kofi{transition:none!important}.wm-product .wm-button:active:not(:disabled){transform:none}}',
   '@container(max-width:760px){.wm-product .wm-overview-panels{grid-template-columns:1fr}}',
   '@container(max-width:620px){.wm-product .wm-shell{padding:17px 12px;gap:14px}.wm-product .wm-product-heading h1{font-size:21px}.wm-product .wm-product-section{padding:14px}.wm-product .wm-cost-row{align-items:start}.wm-product .wm-attn-strip{display:flex;align-items:center;gap:9px;flex-wrap:wrap;border:1px solid color-mix(in srgb,var(--ui-warning) 50%,var(--ui-stroke-secondary));border-radius:8px;padding:10px 12px;font-size:12.5px}.wm-product .wm-attn-strip .wm-button{margin-left:auto}.wm-product .wm-attention-rows li{flex-wrap:wrap}.wm-product .wm-attention-rows .wm-button{width:100%}.wm-product .wm-method-grid{grid-template-columns:1fr}}',
@@ -6864,10 +6904,12 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
   // window the figures cover instead of a nominal one.
   const windowDays = Number.isFinite(Number(summaryScope?.window_days)) ? Number(summaryScope.window_days)
     : Number.isFinite(Number(summaryWindow?.days)) ? Number(summaryWindow.days) : null
+  // F79: the methodology paragraph no longer precedes the cards on the
+  // default view (Rule 62). The scope sentence and window line live in the
+  // opt-in evidence disclosure below; the cards open the section directly.
+  const scopeLine = t('costsEvidenceScope') + (windowDays != null ? ` ${t('costsEvidenceWindow', windowDays)}` : '')
   return jsxs('section', { className: 'wm-product-section wm-cost-overview', 'aria-label': t('costsOverviewTitle'), children: [
     jsx('h2', { children: t('costsOverviewTitle') }),
-    summaryReady
-      ? jsx('p', { className: 'wm-cost-evidence-scope', children: t('costsEvidenceScope') + (windowDays != null ? ` ${t('costsEvidenceWindow', windowDays)}` : '') }) : null,
     summaryLoading ? jsx('p', { className: 'wm-subtle', children: t('costsEvidenceLoading') }) : null,
     jsxs('div', { className: 'wm-cost-summary-grid', children: [
       jsx(CostsEvidenceCard, { kind: 'api', label: api.label,
@@ -6917,6 +6959,7 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
       jsx('summary', { children: t('costsEvidenceDetails') }),
       jsx('div', { className: 'wm-cost-evidence-details', children: [
         jsx('p', { className: 'wm-subtle', children: t('costsOverviewIntro') }, 'intro'),
+        jsx('p', { className: 'wm-cost-evidence-scope', children: scopeLine }, 'scope'),
         ...evidenceDetails
       ] })
     ] }) : null,
@@ -6959,7 +7002,7 @@ function CostsPage() {
         ? jsxs('div', { className: 'wm-alert', role: 'alert', children: keyedElementChildren([
             jsx('p', { children: t(summaryReady ? 'costsSummaryStale' : 'costsSummaryReadFailure') }),
             jsx(ProductButton, { type: 'button', disabled: summary.isFetching,
-              onClick: () => summary.refetch?.(), children: t('econRetry') })
+              onClick: () => runManualRefresh(() => summary.refetch?.()), children: t('econRetry') })
           ], 'costs-summary-error') })
         : null,
       accounts.error
@@ -7540,7 +7583,7 @@ function EconomicsPanel({ identity, unknownFees = null }) {
         jsx('div', { className: 'wm-alert', role: 'alert',
           children: jsxs('div', { children: [jsx('p', { children: t('econReadFailure') }),
             jsx(ProductButton, { type: 'button', disabled: economics.isFetching,
-              onClick: () => economics.refetch?.(), children: t('econRetry') })] }) })
+              onClick: () => runManualRefresh(() => economics.refetch?.()), children: t('econRetry') })] }) })
       ], 'econ-error') })
     }
   }
@@ -7562,13 +7605,13 @@ function EconomicsPanel({ identity, unknownFees = null }) {
         children: jsxs('div', { children: keyedElementChildren([
           jsx('p', { children: t('econStale') }),
           jsx(ProductButton, { type: 'button', disabled: economics.isFetching,
-            onClick: () => economics.refetch?.(), children: t('econRetry') })
+            onClick: () => runManualRefresh(() => economics.refetch?.()), children: t('econRetry') })
         ], 'econ-stale') }) }, 'stale')
     : null
   return [
     stale,
     jsx(CostsAttention, { groups: economics.data?.groups || [], econAccounts: economics.data?.accounts || [],
-      unknownFees, fxError, onRetryFx: () => fx.refetch?.(), onOpenFx: openFx, onOpenLog: openLog, t }, 'attention'),
+      unknownFees, fxError, onRetryFx: () => runManualRefresh(() => fx.refetch?.()), onOpenFx: openFx, onOpenLog: openLog, t }, 'attention'),
     jsx(EconomicsSection, { data: economics.data, identity,
       fxRates: fxReady ? fx.data?.rates || [] : [], fxRev: fxReady ? fx.data?.rev ?? null : null, fxReady, fxError,
       onRetryFx: () => fx.refetch?.(), onSaveFx: saveFx, onOpenFx: openFx }, 'economics')
@@ -7920,7 +7963,7 @@ function OverviewPage() {
           jsx('p', { children: String(analytics.error?.message || analytics.error || '') })
         ] }),
         jsx(ProductButton, { type: 'button', disabled: analytics.isFetching,
-          onClick: () => analytics.refetch?.(), children: t('econRetry') })
+          onClick: () => runManualRefresh(() => analytics.refetch?.()), children: t('econRetry') })
       ] }) : null,
       attentionCount
         ? jsxs('div', { className: 'wm-attn-strip', role: 'region', 'aria-label': t('ovAttention'), children: [
@@ -8350,7 +8393,7 @@ function SettingsPage() {
           ] }) : null,
           jsx('p', { className: 'wm-subtle', children: t('settingsPricingRefreshNote') }),
           jsx(ProductButton, { type: 'button', className: 'wm-button', disabled: status.isFetching,
-            onClick: () => status.refetch?.(), children: status.isFetching ? t('settingsChecking') : t('settingsRefreshPricing') }),
+            onClick: () => runManualRefresh(() => status.refetch?.()), children: status.isFetching ? t('settingsChecking') : t('settingsRefreshPricing') }),
           jsx('details', { children: [
             jsx('summary', { children: t('settingsPricingMethodHeading') }),
             jsx('p', { children: t('settingsCapturedCosts') }),
@@ -8378,7 +8421,7 @@ function SettingsPage() {
               membershipBook.totals?.verified || 0, membershipBook.totals?.provisional || 0,
               membershipBook.totals?.placeholders || 0, membershipBook.totals?.retired || 0) }),
             jsx(ProductButton, { type: 'button', className: 'wm-button', disabled: planCatalogue.isFetching,
-              onClick: refreshPlansCatalogue, children: planCatalogue.isFetching ? t('settingsChecking') : t('settingsRefreshCatalogue') }),
+              onClick: () => runManualRefresh(() => refreshPlansCatalogue()), children: planCatalogue.isFetching ? t('settingsChecking') : t('settingsRefreshCatalogue') }),
             jsx('details', { children: [
               jsx('summary', { children: t('settingsSourceRegister',
                 membershipBook.source === 'live' ? t('settingsCatalogueLive') : t('settingsCatalogueBundled')) }),
@@ -8994,7 +9037,7 @@ function LegacyAllHermesPage({ range }) {
             jsxs('div', {
               className: 'flex flex-wrap gap-2',
               children: [
-                jsx(Button, { onClick: () => refetch(), size: 'sm', variant: 'outline', children: t('backendRetry') }),
+                jsx(Button, { onClick: () => runManualRefresh(() => refetch()), size: 'sm', variant: 'outline', children: t('backendRetry') }),
                 jsx(Button, { onClick: () => $view.set(VIEW_DESKTOP), size: 'sm', variant: 'ghost', children: t('backendUseDesktop') })
               ]
             })
@@ -9160,7 +9203,7 @@ function LegacyAllHermesPage({ range }) {
       jsxs('div', {
         className: 'flex flex-wrap items-center gap-2',
         children: [
-          jsx(Button, { disabled: isFetching, onClick: () => refetch(), size: 'sm', variant: 'outline', children: t('refresh') }),
+          jsx(Button, { disabled: isFetching, onClick: () => runManualRefresh(() => refetch()), size: 'sm', variant: 'outline', children: t('refresh') }),
           jsx(Button, { onClick: () => $view.set(VIEW_DESKTOP), size: 'sm', variant: 'ghost', children: t('backendUseDesktop') })
         ]
       })
@@ -12114,10 +12157,10 @@ function MembershipsPage() {
       jsxs('div', { className: 'wm-controls', children: [
         jsx(AsyncButton, { type: 'button', className: cn('wm-button', 'wm-accent'), disabled: !!busy,
           status: busy === 'discover' ? 'pending' : 'idle', pendingLabel: t('memDiscovering'),
-          onClick: discover, children: t('memDiscover') }),
+          onClick: () => runManualRefresh(() => discover()), children: t('memDiscover') }),
         jsx(AsyncButton, { type: 'button', className: 'wm-button', disabled: !!busy,
           status: busy === 'refresh' ? 'pending' : 'idle', pendingLabel: t('memRefreshing'),
-          onClick: refreshReadings, children: t('memRefresh') })
+          onClick: () => runManualRefresh(() => refreshReadings()), children: t('memRefresh') })
       ] }),
       jsx('p', { className: 'wm-note wm-membership-refresh-note',
         children: t('memRefreshNote') }),
@@ -12165,7 +12208,7 @@ function MembershipsPage() {
                 : null,
               health.failed
                 ? jsx(ProductButton, { type: 'button', className: 'wm-button', 'data-action': 'retry-readings',
-                    disabled: !!busy, onClick: refreshReadings, children: t('memRetryReadings') })
+                    disabled: !!busy, onClick: () => runManualRefresh(() => refreshReadings()), children: t('memRetryReadings') })
                 : null
             ] })
         : null,
@@ -12700,7 +12743,7 @@ function ProjectsPage() {
   const method = jsx(InfoTip, { id: 'project-method', label: t('infoLabel'), text: t('projectMethod'), wide: true })
   const totals = data?.totals
   return jsx(ProductShell, { pageStyles: PROJECTS_CSS, children: jsxs('main', { className: 'wm-shell wm-project-grid', children: [
-    jsx(ProductHeader, { title: t('projectTitle'), actions: jsxs('div', { className:'wm-topactions', children:[method, jsx(ProductButton, { type:'button', className:'wm-button', disabled:source.isFetching, onClick:()=>{ all.refetch(); if(selected.length) filtered.refetch() }, children:t('usageRefresh') }), jsx(ProductButton, { type:'button', className:'wm-button', disabled:!data, onClick:()=>downloadProjectsCsv(data,t), children:t('projectCsv') })] }) }),
+    jsx(ProductHeader, { title: t('projectTitle'), actions: jsxs('div', { className:'wm-topactions', children:[method, jsx(ProductButton, { type:'button', className:'wm-button', disabled:source.isFetching, onClick:()=>runManualRefresh(async ()=>{ await all.refetch(); if(selected.length) await filtered.refetch() }), children:t('usageRefresh') }), jsx(ProductButton, { type:'button', className:'wm-button', disabled:!data, onClick:()=>downloadProjectsCsv(data,t), children:t('projectCsv') })] }) }),
     jsx(AnalyticsSegments, { label: t('projectPeriod'), value: String(days), options: [['1','1d'],['7','7d'],['30','30d'],['90','90d'],['365','365d']], onChange: v => $projectDays.set(Number(v)) }),
     jsx(ProjectPicker, { rows: options, selected, onChange: value => $projectSelection.set(value), t, ready: optionsReady }),
     source.error ? jsx('p', { role: 'alert', children: t('projectError') }) : null,
@@ -12879,7 +12922,7 @@ function DigestReportsPage({ onProjects } = {}) {
   }
   const refreshReport = () => {
     clearActionFeedback()
-    return report.refetch()
+    return runManualRefresh(() => report.refetch())
   }
   const report = useQuery(digestQuery(identity, days, lang, selected))
   const current = membershipDataVisible(report.data?.identity, identity)
@@ -16390,7 +16433,7 @@ function NewsPage() {
       jsx(ProductHeader, { title: t('newsTitle'), subtitle: t('newsSubtitle'),
         actions: jsx(AsyncButton, { type: 'button', className: 'wm-button',
           status: refreshPending ? 'pending' : 'idle', pendingLabel: t('newsRefreshing'),
-          onClick: () => newsForceRefresh(identity), children: t('newsRefresh') }) }),
+          onClick: () => runManualRefresh(() => newsForceRefresh(identity)), children: t('newsRefresh') }) }),
       refreshOurs && refreshState?.status === 'error'
         ? jsx('p', { className: 'wm-warn-note', role: 'alert', children: t('newsError') })
         : null,
@@ -16470,7 +16513,7 @@ function NewsPage() {
             jsx('p', { role: 'alert', children: t('newsError') }),
             jsx(ProductButton, { type: 'button', className: 'wm-button',
               disabled: refreshOurs && refreshState?.status === 'pending',
-              onClick: () => newsForceRefresh(identity), children: t('newsRetry') }),
+              onClick: () => runManualRefresh(() => newsForceRefresh(identity)), children: t('newsRetry') }),
           ] })
         : failed && current
           ? jsxs('div', { className: 'wm-news-list', children: [
@@ -20539,7 +20582,7 @@ export const __test = {
   reconciliationText,
   markdownLiteral,
   Chip, BudgetPanel, BudgetStatusIndicator, budgetLevel, budgetColour, sessionBudgetStatus, usageValueDelta, budgetQuery, budgetWrite, budgetError, budgetPayload, newBudgetDraft, budgetTooltip, $budgetDraft, $budgetBusy, $budgetNotice, BUDGET_CSS,
-  connectionStatusOf, $connectionBusyBy, $connectionLastSuccessBy, $connectionFailuresBy, ConnectionStatus, ConnectionStatusIcon, CONNECTION_STATUS_CSS, LedgerTabs, ProductShell,
+  connectionStatusOf, $connectionBusyBy, $connectionLastSuccessBy, $connectionFailuresBy, $connectionManualBy, manualRefreshFor, runManualRefresh, ConnectionStatus, ConnectionStatusIcon, CONNECTION_STATUS_CSS, LedgerTabs, ProductShell,
   analyticsDistribution, analyticsTrend, analyticsComposition, analyticsSort, analyticsPricing, analyticsInsights, analyticsExplorerCsv, explorerUnitCosts, deltaText, TOKEN_STREAMS, CHART_COLORS, sharePercent, analyticsListPartial,
   AnalyticsPage, AnalyticsDashboard, AnalyticsCoverageSummary, AnalyticsDistribution, AnalyticsTrendChart, AnalyticsRanking, AnalyticsComposition,
   AnalyticsExplorer, AnalyticsEconomics, AnalyticsBaseline, AnalyticsDelegation, ANALYTICS_CSS, ANALYTICS_COLUMNS, AnalyticsSegments,

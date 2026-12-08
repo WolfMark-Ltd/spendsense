@@ -566,6 +566,27 @@ test('Costs states the actual evidence window days in the scope line, in both la
   }
 })
 
+test('F79: no disclaimer paragraph precedes the Costs cards; scope lives in the opt-in disclosure', async () => {
+  for (const language of ['en', 'zh']) {
+    const { container } = await renderCostsSummary({ billing: { evidence: {
+      api_equivalent: { usd: 1.25, basis: 'estimated', source: 'Published catalogue',
+        pricing_coverage: { priced_tokens: 100, unpriced_tokens: 0, priced_calls: 1, unpriced_calls: 0 } },
+    } } }, language)
+    const section = container.querySelector('.wm-cost-overview')
+    assert.equal(section.querySelector(':scope > .wm-cost-evidence-scope'), null,
+      `${language}: no scope paragraph sits between the heading and the cards`)
+    const heading = section.querySelector(':scope > h2')
+    assert.ok(heading.nextElementSibling?.classList.contains('wm-cost-summary-grid'),
+      `${language}: the six cards open the section directly under the heading`)
+    assert.equal(section.querySelectorAll('.wm-cost-summary-grid .wm-cost-card').length, 6,
+      `${language}: all six financial cards are retained`)
+    const scope = section.querySelector('details.wm-cost-other-billing .wm-cost-evidence-scope')
+    assert.ok(scope, `${language}: the scope sentence survives inside the opt-in disclosure`)
+    assert.match(scope.textContent, new RegExp(T.I18N[language].costsEvidenceScope
+      .slice(0, 24).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  }
+})
+
 test('Costs shows the estimated API expenditure beside the API-equivalent value', async () => {
   const { container } = await renderCostsSummary({
     billing: { metered_calls: 10, metered_usd: 0.42, evidence: {

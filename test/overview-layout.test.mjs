@@ -86,13 +86,11 @@ if(params.get('review')==='1'){const nativeMatchMedia=window.matchMedia.bind(win
         assert.equal(layout.sticky.top, 0, `${tag} navigation remains pinned at the scroller top`)
         assert.ok(layout.navigationOverflow <= 1, `${tag} navigation tabs fit their available row width`)
         assert.ok(layout.connectionStatus, `${tag} renders the shared connection indicator`)
-        // Wide headers keep the indicator on the first visual row beside the
-        // destinations; below 760px the header deliberately stacks it under
-        // the wrapping tab group so the destinations keep their full width.
-        if (layout.width > 760) {
-          assert.ok(layout.connectionStatus.top < layout.connectionStatus.firstTabBottom,
-            `${tag} keeps the connection indicator on the header's first row (top ${layout.connectionStatus.top}px, first tab bottom ${layout.connectionStatus.firstTabBottom}px)`)
-        }
+        // F168: the indicator stays on the header's first visual row beside
+        // the logo at every width; narrow panes wrap the tab destinations
+        // below it instead of pushing the indicator down.
+        assert.ok(layout.connectionStatus.top < layout.connectionStatus.firstTabBottom,
+          `${tag} keeps the connection indicator on the header's first row (top ${layout.connectionStatus.top}px, first tab bottom ${layout.connectionStatus.firstTabBottom}px)`)
         assert.ok(layout.connectionStatus.rightInset >= 0 && layout.connectionStatus.rightInset <= 19,
           `${tag} keeps the connection indicator inside the header's right edge (${layout.connectionStatus.rightInset}px)`)
         assert.ok(layout.buttonCount >= 7,
