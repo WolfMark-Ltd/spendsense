@@ -1484,6 +1484,122 @@ class MoaAdvisorTests(EventLedgerCase):
             ("aux:late-aggregator-usage", "served-model", "served-provider", 120, "ok", 0),
         ])
 
+    def _run_callback_before_parent_persist_race(self, task, lookup_failure):
+        suffix = f"{task}-{lookup_failure or 'none'}"
+        request_id = f"race-parent-{suffix}"
+        physical_id = f"aux:race-physical-{suffix}"
+        summary_id = f"main:{request_id}:moa:0" if task == "moa_reference" else f"main:{request_id}"
+        usage = {"input_tokens": 100, "output_tokens": 20}
+        scope = {"session_id": f"session-{suffix}", "task_id": f"task-{suffix}", "turn_id": f"turn-{suffix}"}
+        physical = self._auxiliary(
+            f"race-physical-{suffix}", task, "served-model", "served-provider", usage,
+            **scope,
+        )
+        parent = {
+            "api_request_id": request_id, **scope, "platform": "desktop",
+            "model": "moa-preset" if task == "moa_aggregator" else "parent-model",
+            "provider": "moa" if task == "moa_aggregator" else "openrouter",
+            "api_call_count": 1, "started_at": NOW - 4, "ended_at": NOW - 1,
+        }
+        if task == "moa_aggregator":
+            parent["usage"] = usage
+        else:
+            parent["usage"] = {"input_tokens": 10, "output_tokens": 2}
+            parent["moa_references"] = [{
+                "label": "advisor", "model": "served-model", "provider": "served-provider",
+                "usage": usage,
+            }]
+
+        parent_read_complete = threading.Event()
+        callback_search_complete = threading.Event()
+        barrier_failures = []
+        parent_read_count = 0
+        callback_search_count = 0
+        original_read = collector._read_turn_auxiliary_rows
+
+        def ordered_read(record, aux_task, *, moa_summaries=False, aggregator_summaries=False):
+            nonlocal parent_read_count, callback_search_count
+            rows = original_read(
+                record, aux_task,
+                moa_summaries=moa_summaries,
+                aggregator_summaries=aggregator_summaries,
+            )
+            event_id = str(record.get("event_id") or "")
+            if event_id == f"main:{request_id}" and aux_task == task:
+                parent_read_count += 1
+                if parent_read_count == 1:
+                    parent_read_complete.set()
+                    if not callback_search_complete.wait(timeout=5):
+                        barrier_failures.append("physical callback did not finish its summary search")
+                    if lookup_failure == "parent_initial":
+                        return None
+                elif lookup_failure == "parent_recheck" and parent_read_count == 2:
+                    return None
+                return rows
+
+            if (event_id == physical_id and aux_task == task
+                    and (moa_summaries or aggregator_summaries)):
+                callback_search_count += 1
+                if callback_search_count == 1:
+                    callback_search_complete.set()
+                    if lookup_failure == "callback_summary":
+                        return None
+            return rows
+
+        record_lock = threading.Lock()
+        original_record = store.record
+
+        def serialized_record(record, *args, **kwargs):
+            with record_lock:
+                return original_record(record, *args, **kwargs)
+
+        with patch.object(store, "event_db_path", return_value=self.event_db), \
+             patch.object(store, "default_db_path", return_value=self.state_db), \
+             patch.object(store, "record", side_effect=serialized_record), \
+             patch.object(collector, "_read_turn_auxiliary_rows", side_effect=ordered_read):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                parent_future = pool.submit(collector._post_api_request, **parent)
+                self.assertTrue(parent_read_complete.wait(timeout=5))
+                callback_future = pool.submit(collector._post_auxiliary_call, **physical)
+                callback_future.result(timeout=5)
+                parent_future.result(timeout=5)
+
+        self.assertEqual(barrier_failures, [])
+        self.assertGreaterEqual(callback_search_count, 1)
+        rows = {
+            row[0]: row for row in self._rows()
+            if suffix in row[0]
+        }
+        expected_ids = {physical_id}
+        expected_total = 120
+        if task == "moa_reference":
+            expected_ids.add(f"main:{request_id}")
+            expected_total += 12
+        self.assertEqual(set(rows), expected_ids, rows)
+        self.assertEqual(sum(row[3] for row in rows.values()), expected_total, rows)
+
+        conn = sqlite3.connect(self.event_db)
+        try:
+            matches = conn.execute(
+                "SELECT summary_event_id, physical_event_id, aux_task "
+                "FROM auxiliary_call_matches WHERE summary_event_id=?",
+                (summary_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(matches, [(summary_id, physical_id, task)])
+
+    def test_callback_before_parent_persist_race_is_reconciled_without_replay(self):
+        for task in ("moa_reference", "moa_aggregator"):
+            with self.subTest(task=task):
+                self._run_callback_before_parent_persist_race(task, None)
+
+    def test_callback_before_parent_persist_race_recovers_transient_lookups(self):
+        for task in ("moa_reference", "moa_aggregator"):
+            for lookup_failure in ("parent_initial", "callback_summary", "parent_recheck"):
+                with self.subTest(task=task, lookup_failure=lookup_failure):
+                    self._run_callback_before_parent_persist_race(task, lookup_failure)
+
     def test_changed_parent_usage_reopens_a_provisional_physical_match(self):
         usage = {"input_tokens": 100, "output_tokens": 20}
         parent = {

@@ -109,6 +109,40 @@ class EraseTests(StoreLifecycleCase):
         store.erase_ledger(path=self.db)
         self.assertTrue(keeper.exists())
 
+    def test_erase_removes_match_rows_and_recreates_an_empty_match_table(self) -> None:
+        now = time.time()
+        physical = _record("aux:erase-match", now, tokens=120)
+        physical.update(
+            model="served-model", provider="served-provider", aux_task="moa_aggregator",
+            input_tokens=100, output_tokens=20, prompt_tokens=100, total_tokens=120,
+        )
+        summary = _record("main:erase-match", now, tokens=120)
+        summary.update(
+            model="moa-preset", provider="moa", input_tokens=100,
+            output_tokens=20, prompt_tokens=100, total_tokens=120,
+        )
+        store.record(physical, path=self.db)
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], summary, "moa_aggregator", path=self.db,
+        ))
+        with closing(sqlite3.connect(self.db)) as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM auxiliary_call_matches"
+            ).fetchone()[0], 1)
+
+        result = store.erase_ledger(path=self.db)
+        self.assertEqual(result["calls_deleted"], 1)
+        self.assertFalse(self.db.exists())
+
+        store.record(_record("after-erase", now), path=self.db)
+        with closing(sqlite3.connect(self.db)) as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM auxiliary_call_matches"
+            ).fetchone()[0], 0)
+            self.assertEqual(
+                [row[0] for row in conn.execute("SELECT event_id FROM calls")],
+                ["after-erase"],
+            )
 
 class RetentionTests(StoreLifecycleCase):
     def test_prune_existing_removes_expired_rows_without_recreating_baseline(self) -> None:
@@ -321,6 +355,88 @@ class CrossProcessTests(StoreLifecycleCase):
             conn.close()
         self.assertEqual(ids, ["worker-row"],
                          "the post-erase write must land in the new file, not an unlinked inode")
+
+
+class MatchTableCompatibilityTests(StoreLifecycleCase):
+    def test_upgrade_adds_match_table_without_changing_legacy_calls(self) -> None:
+        now = time.time()
+        store.bootstrap(path=self.db)
+        store.record(_record("legacy-row", now), path=self.db)
+        self._reset_writer()
+
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("DROP TRIGGER IF EXISTS calls_auxiliary_match_cleanup")
+            conn.execute("DROP TRIGGER IF EXISTS calls_retention_reconciliation")
+            conn.execute("DROP INDEX IF EXISTS calls_moa_scope")
+            conn.execute("DROP TABLE auxiliary_call_matches")
+            self.assertEqual(conn.execute(
+                "SELECT total_tokens FROM calls WHERE event_id='legacy-row'"
+            ).fetchone()[0], 100)
+
+        store.record(_record("upgraded-row", now), path=self.db)
+        with closing(sqlite3.connect(self.db)) as conn:
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )}
+            self.assertIn("auxiliary_call_matches", tables)
+            objects = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE name IN "
+                "('calls_moa_scope', 'calls_auxiliary_match_cleanup')"
+            )}
+            self.assertEqual(objects, {"calls_moa_scope", "calls_auxiliary_match_cleanup"})
+            self.assertEqual(
+                {row[0] for row in conn.execute("SELECT event_id FROM calls")},
+                {"legacy-row", "upgraded-row"},
+            )
+
+    def test_rollback_writer_can_prune_calls_and_triggers_clean_match_rows(self) -> None:
+        now = time.time()
+        physical = _record("aux:rollback-match", now, tokens=120)
+        physical.update(
+            model="served-model", provider="served-provider", aux_task="moa_aggregator",
+            input_tokens=100, output_tokens=20, prompt_tokens=100, total_tokens=120,
+        )
+        summary = _record("main:rollback-match", now, tokens=120)
+        summary.update(
+            model="moa-preset", provider="moa", input_tokens=100,
+            output_tokens=20, prompt_tokens=100, total_tokens=120,
+        )
+        store.record(physical, path=self.db)
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], summary, "moa_aggregator", path=self.db,
+        ))
+        self._reset_writer()
+
+        with closing(sqlite3.connect(self.db)) as rollback_writer, rollback_writer:
+            self.assertEqual(rollback_writer.execute(
+                "SELECT total_tokens FROM calls WHERE event_id=?",
+                (physical["event_id"],),
+            ).fetchone()[0], 120)
+            retention_now = now + (store.RETENTION_DAYS + 1) * 86_400
+            retention_cutoff = retention_now - store.RETENTION_DAYS * 86_400
+            removed = rollback_writer.execute(
+                "DELETE FROM calls WHERE ts < ?",
+                (retention_cutoff,),
+            )
+            self.assertEqual(removed.rowcount, 1)
+            self.assertEqual(rollback_writer.execute(
+                "SELECT COUNT(*) FROM auxiliary_call_matches"
+            ).fetchone()[0], 0)
+            rollback_writer.execute(
+                "INSERT INTO calls (event_id, ts, outcome, recorded_at) "
+                "VALUES ('rollback-row', ?, 'ok', ?)",
+                (now, now),
+            )
+
+        store.record(_record("after-rollback", now), path=self.db)
+        with closing(sqlite3.connect(self.db)) as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM auxiliary_call_matches"
+            ).fetchone()[0], 0)
+            self.assertEqual(
+                {row[0] for row in conn.execute("SELECT event_id FROM calls")},
+                {"rollback-row", "after-rollback"},
+            )
 
 
 def _hold_and_record_after_erase(db: str, ready, go) -> None:

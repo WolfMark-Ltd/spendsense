@@ -69,6 +69,9 @@ CREATE TABLE IF NOT EXISTS calls (
 );
 CREATE INDEX IF NOT EXISTS calls_ts ON calls(ts);
 CREATE INDEX IF NOT EXISTS calls_session ON calls(session_id, ts);
+CREATE INDEX IF NOT EXISTS calls_moa_scope
+    ON calls(session_id, task_id, turn_id, aux_task, ts, event_id)
+    WHERE aux_task IN ('moa_reference', 'moa_aggregator');
 
 CREATE TABLE IF NOT EXISTS baseline (
     id            INTEGER PRIMARY KEY CHECK (id = 1),

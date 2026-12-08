@@ -359,10 +359,12 @@ def _read_turn_auxiliary_rows(
                     scope,
                 ).fetchall()
             else:
+                moa_scope = aux_task in {"moa_reference", "moa_aggregator"}
+                moa_filter = " AND aux_task IN ('moa_reference', 'moa_aggregator')" if moa_scope else ""
                 rows = conn.execute(
                     f"SELECT {fields} FROM calls "
-                    "WHERE session_id=? AND task_id=? AND turn_id=? AND aux_task=? "
-                    "ORDER BY ts, event_id",
+                    "WHERE session_id=? AND task_id=? AND turn_id=? AND aux_task=?"
+                    f"{moa_filter} ORDER BY ts, event_id",
                     (*scope, aux_task),
                 ).fetchall()
             return [dict(row) for row in rows]
@@ -437,6 +439,10 @@ def _record_moa_advisors(parent: dict[str, Any], kwargs: dict[str, Any], hook: s
     if physical_rows is None:
         for summary in summaries:
             _record_accounting_fallback(summary, hook)
+        _reconcile_saved_auxiliary(
+            parent, "moa_reference",
+            {str(summary.get("event_id") or "") for summary in summaries}, hook,
+        )
         return
 
     current = [row for row in physical_rows if _within_parent_interval(row, parent)]
@@ -517,6 +523,11 @@ def _record_moa_advisors(parent: dict[str, Any], kwargs: dict[str, Any], hook: s
 
     for summary in pending:
         _record_accounting_fallback(summary, hook)
+    if pending:
+        _reconcile_saved_auxiliary(
+            parent, "moa_reference",
+            {str(summary.get("event_id") or "") for summary in pending}, hook,
+        )
 
 
 def _physical_fits_summary(physical: dict[str, Any], summary: dict[str, Any], task: str) -> bool:
@@ -526,7 +537,9 @@ def _physical_fits_summary(physical: dict[str, Any], summary: dict[str, Any], ta
     return _within_parent_interval(physical, summary)
 
 
-def _reconcile_pending_auxiliary(physical: dict[str, Any], hook: str) -> None:
+def _reconcile_pending_auxiliary(
+    physical: dict[str, Any], hook: str, *, summary_event_ids: set[str] | None = None,
+) -> None:
     task = str(physical.get("aux_task") or "")
     if (task not in {"moa_reference", "moa_aggregator"}
             or physical.get("outcome") != "ok" or _int(physical.get("total_tokens")) <= 0):
@@ -540,6 +553,11 @@ def _reconcile_pending_auxiliary(physical: dict[str, Any], hook: str) -> None:
     )
     if summaries is None:
         return
+    if summary_event_ids is not None:
+        summaries = [
+            summary for summary in summaries
+            if str(summary.get("event_id") or "") in summary_event_ids
+        ]
     candidates = []
     for summary in summaries:
         if not _physical_fits_summary(physical, summary, task):
@@ -606,11 +624,35 @@ def _reconcile_pending_auxiliary(physical: dict[str, Any], hook: str) -> None:
         _reconcile_auxiliary_match(physical, route_mismatches[0], task, hook)
 
 
+def _reconcile_saved_auxiliary(
+    parent: dict[str, Any], task: str, summary_event_ids: set[str], hook: str,
+) -> None:
+    if not summary_event_ids:
+        return
+    physical_rows = None
+    for attempt in range(3):
+        physical_rows = _read_turn_auxiliary_rows(parent, task)
+        if physical_rows is not None:
+            break
+        if attempt < 2:
+            time.sleep(_STORE_WRITE_RETRY_DELAY)
+    if physical_rows is None:
+        return
+
+    for physical in physical_rows:
+        if not _physical_fits_summary(physical, parent, task):
+            continue
+        _reconcile_pending_auxiliary(
+            physical, hook, summary_event_ids=summary_event_ids,
+        )
+
+
 def _post_api_request(**kwargs: Any) -> None:
     try:
         record = _base_record("main", kwargs)
         record["outcome"] = "ok" if record["total_tokens"] > 0 else "missing_usage"
         current_aggregators = []
+        saved_aggregator_summary = False
         if record["provider"].strip().lower() == "moa":
             aggregator_rows = _read_turn_auxiliary_rows(record, "moa_aggregator")
             if aggregator_rows is not None:
@@ -633,8 +675,18 @@ def _post_api_request(**kwargs: Any) -> None:
                     break
             if not matched and record["total_tokens"] > 0:
                 _record_accounting_fallback(record, "post_api_request")
+                saved_aggregator_summary = True
         else:
-            store.record(record)
+            if record["provider"].strip().lower() == "moa":
+                _record_accounting_fallback(record, "post_api_request")
+                saved_aggregator_summary = True
+            else:
+                store.record(record)
+        if saved_aggregator_summary:
+            _reconcile_saved_auxiliary(
+                record, "moa_aggregator", {str(record.get("event_id") or "")},
+                "post_api_request",
+            )
         _record_moa_advisors(record, kwargs, "post_api_request")
     except Exception:
         log.debug("spend-sense: post_api_request record failed")
