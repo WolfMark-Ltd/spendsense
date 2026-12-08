@@ -816,7 +816,9 @@ test('delegation panel separates direct, delegated and auxiliary usage and filte
 
 test('economics comparison explains unchanged output cost and period uses calendar window labels', () => {
  const tree=page()
- assert.ok(text(tree).includes('output cost stays the same'))
+ const info=nodes(tree,n=>n.type==='info-tip'&&n.props.id==='usage-econ-cache-benefit')[0]
+ assert.ok(info?.props.text.includes('output cost stays the same'),
+  'the default panel stays clean and keeps the calculation detail in its info control')
  const select=nodes(tree,n=>n.type==='select'&&n.props['aria-label']==='Period filter')[0]
  assert.ok(text(select).includes('Today'))
  assert.ok(!text(select).includes('24 hours'))

@@ -794,7 +794,7 @@ test('WP42 population and cache-evidence disclosures have English and Chinese pa
     'savedUpperBoundNote', 'savedLowerBoundNote', 'savedRangeNote',
     'usagePopulationEvidenceNote', 'rpEvidenceNote', 'usageCacheFormula', 'src_backend_summary',
     'savingsRangeValue', 'savingsUpperBoundValue', 'savingsLowerBoundValue', 'savingsBoundValue',
-    'usageEconBound', 'usageStatSavingsBoundHint', 'costsCacheBoundedTag',
+    'usageEconBoundDetail', 'usageStatSavingsBoundHint', 'costsCacheBoundedTag',
     'costsCacheBoundedCoverageUnknownTag', 'costsCacheBoundNote']
   for (const key of keys) {
     assert.ok(en[key] !== undefined && en[key] !== key, `en has ${key}`)
@@ -844,8 +844,8 @@ test('every usage panel string exists in English and Chinese', () => {
     'usageColCacheRate', 'usageColSavings', 'usageColApiCost', 'usageColPerCall', 'usageColPerMillion',
     'usageColPricing', 'usageColBilling', 'usageExplorerBillingTitle', 'usageExplorerCacheTitle',
     'usageExplorerPartial', 'usageExplorerUnitUnknown', 'usageExplorerPricingTitle', 'usageExplorerShowingAll',
-    'usageExplorerShowingTop', 'usageExplorerFooter', 'usageEconTitle', 'usageEconSubtitle',
-    'usageEconNoPricing', 'usageEconWritePremium', 'usageEconBenefit', 'usageEconNetSavings',
+    'usageExplorerShowingTop', 'usageExplorerFooter', 'usageEconTitle', 'usageEconNetSavings',
+    'usageEconNetCoverage', 'usageEconBoundDetail',
     'usageEconWithoutCache', 'usageEconWithCache', 'usageEconBarAria', 'usageEconExplainRates',
     'usageEconExplainNet', 'usageFilterPeriod',
     'usageFilterPeriodTip', 'usagePeriodToday', 'usagePeriodWeek', 'usagePeriodMonth', 'usagePeriodQuarter',

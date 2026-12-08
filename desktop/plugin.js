@@ -4856,16 +4856,31 @@ function AnalyticsExplorer({data,state,dispatch}) {
 function AnalyticsEconomics({data}) {
   const t = usePluginI18n(ID)
   const e=data.economics || data.totals?.economics || {}
+  const readBenefit = readBenefitState(e, data.totals?.calls)
+  const netSavings = analyticsSavingsValue(e)
+  const showNetSavings = netSavings != null
   const max=Math.max(num(e.uncached_usd),num(e.cached_usd)) || 1
-  const savingsTone = analyticsSavingsTone(e)
-  const savingsLabel = analyticsSavingsValue(e) == null ? t('usageEconNoPricing')
-    : e.savings_basis === 'exact' ? e.savings_usd < 0 ? t('usageEconWritePremium') : t('usageEconBenefit')
-      : t('usageEconBound')
-  return jsx(AnalyticsPanel,{number:'07',title:t('usageEconTitle'),subtitle:t('usageEconSubtitle'),controls:jsx('span',{className:cn('wm-badge',savingsTone),children:savingsLabel}),children:jsxs('div',{className:'wm-economics',children:[
-    jsxs('div',{children:[jsx('div',{className:cn('wm-compositiontotal wm-mono',savingsTone),children:analyticsSavingsDisplay(e,t)}),jsx('div',{className:'wm-subtle',children:t('usageEconNetSavings')}),
-      jsx('div',{className:'wm-comparison',children:[[t('usageEconWithoutCache'),e.uncached_usd,CHART_COLORS[0]],[t('usageEconWithCache'),e.cached_usd,CHART_COLORS[1]]].map(([label,value,color])=>jsxs('div',{className:'wm-comparerow',children:[jsxs('div',{className:'wm-comparelabel',children:[jsx('span',{children:label}),jsx('span',{className:'wm-mono',children:analyticMoney(value)})]}),jsx('div',{className:'wm-comparetrack',role:'img','aria-label':t('usageEconBarAria', label, analyticMoney(value)),children:finiteValue(value)!=null?jsx('span',{style:{width:`${num(value)/max*100}%`,background:color}}):null})]},label))})]}),
-    jsxs('div',{className:'wm-explanation',children:[jsx('p',{children:t('usageEconExplainRates')}),
-      jsx('p',{children:t('usageEconExplainNet')})]})]})})
+  const label = showNetSavings || !readBenefit.available
+    ? t('usageEconNetSavings') : t('readBenefitLabel')
+  const value = showNetSavings ? analyticsSavingsDisplay(e,t) : readBenefitDisplay(t,readBenefit)
+  const tone = showNetSavings ? analyticsSavingsTone(e)
+    : !readBenefit.available || readBenefit.value === 0 ? 'wm-dim'
+      : readBenefit.value < 0 ? 'wm-warn' : 'wm-good'
+  const coverage = Number.isSafeInteger(e.covered_calls) && Number.isSafeInteger(data.totals?.calls)
+    ? t('usageEconNetCoverage', e.covered_calls, data.totals.calls, fmtTokens(e.covered_tokens)) : null
+  const basis = showNetSavings ? e.savings_basis : readBenefit.basis
+  const basisDetail = ['lower_bound','upper_bound','range'].includes(basis)
+    ? t('usageEconBoundDetail', basis) : null
+  const detail = showNetSavings
+    ? [t('usageEconExplainRates'),t('usageEconExplainNet'),coverage,basisDetail].filter(Boolean).join(' ')
+    : readBenefit.available
+      ? [t('readBenefitExplanation'),t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)),basisDetail].filter(Boolean).join(' ')
+      : [t('usageEconExplainRates'),t('readBenefitUnavailable')].filter(Boolean).join(' ')
+  const comparison = showNetSavings && finiteValue(e.uncached_usd) != null && finiteValue(e.cached_usd) != null
+    ? jsx('div',{className:'wm-comparison',children:[[t('usageEconWithoutCache'),e.uncached_usd,CHART_COLORS[0]],[t('usageEconWithCache'),e.cached_usd,CHART_COLORS[1]]].map(([name,amount,color])=>jsxs('div',{className:'wm-comparerow',children:[jsxs('div',{className:'wm-comparelabel',children:[jsx('span',{children:name}),jsx('span',{className:'wm-mono',children:analyticMoney(amount)})]}),jsx('div',{className:'wm-comparetrack',role:'img','aria-label':t('usageEconBarAria', name, analyticMoney(amount)),children:finiteValue(amount)!=null?jsx('span',{style:{width:`${num(amount)/max*100}%`,background:color}}):null})]},name))}) : null
+  return jsx(AnalyticsPanel,{number:'07',title:t('usageEconTitle'),children:jsxs('div',{className:'wm-economics',style:{gridTemplateColumns:'minmax(0,1fr)'},children:[
+    jsxs('div',{children:[jsx('div',{className:cn('wm-compositiontotal wm-mono wm-econ-value',tone),children:value}),
+      jsxs('div',{className:'wm-stat-with-info wm-subtle',children:[jsx('span',{className:'wm-econ-label',children:label}),jsx(InfoTip,{id:'usage-econ-cache-benefit',label:t('infoLabel'),text:detail,wide:true})]}),comparison]})]})})
 }
 const ANALYTICS_GAP_LABELS = {
   call_failed: 'usageCoverageCallFailed',
@@ -18489,12 +18504,11 @@ const I18N = {
     usageExplorerShowingTop: n => `Showing top 25 of ${n} pairs by the current sort. Use Show all for the full table.`,
     usageExplorerFooter: 'API cost and unit averages use current rates; an incomplete row shows only its priced subtotal. Reasoning is already included in output. Billing is the latest route classification. Cache % is weighted across calls with known cache activity. Select a model to filter its exact route.',
     usageEconTitle: 'Cache economics',
-    usageEconSubtitle: 'A theoretical counterfactual, not a billing credit',
-    usageEconNoPricing: 'INSUFFICIENT PRICING',
-    usageEconWritePremium: 'NET WRITE PREMIUM',
-    usageEconBenefit: 'NET CACHE BENEFIT',
-    usageEconBound: 'QUALIFIED ESTIMATE',
     usageEconNetSavings: 'theoretical net savings',
+    usageEconNetCoverage: (covered, total, tokens) => `${covered} of ${total} calls · ${tokens} tokens in the comparison`,
+    usageEconBoundDetail: basis => basis === 'lower_bound' ? 'This figure is a lower bound.'
+      : basis === 'upper_bound' ? 'This figure is an upper bound.'
+        : basis === 'range' ? 'The range reflects published cache-write retention prices.' : '',
     savingsRangeValue: (low, high) => low + '–' + high,
     savingsUpperBoundValue: value => value,
     savingsLowerBoundValue: value => value,
@@ -20363,12 +20377,11 @@ const I18N = {
     usageExplorerShowingTop: n => `按当前排序显示前 25 对，共 ${n} 对。使用“显示全部”查看完整表格。`,
     usageExplorerFooter: 'API 成本与单位均值按当前单价计算；覆盖不完整时仅显示已定价小计。推理已计入输出。账单为最新线路分类。缓存 % 按已知缓存调用加权。选择模型可筛选其确切线路。',
     usageEconTitle: '缓存经济',
-    usageEconSubtitle: '理论反事实，非账单抵扣',
-    usageEconNoPricing: '定价不足',
-    usageEconWritePremium: '净写入溢价',
-    usageEconBenefit: '净缓存收益',
-    usageEconBound: '有条件估算',
     usageEconNetSavings: '理论净节省',
+    usageEconNetCoverage: (covered, total, tokens) => `比较涵盖 ${covered} / ${total} 次调用 · ${tokens} 个令牌`,
+    usageEconBoundDetail: basis => basis === 'lower_bound' ? '此数值为下限。'
+      : basis === 'upper_bound' ? '此数值为上限。'
+        : basis === 'range' ? '此范围反映已发布的缓存写入保留时长价格。' : '',
     savingsRangeValue: (low, high) => low + '–' + high,
     savingsUpperBoundValue: value => value,
     savingsLowerBoundValue: value => value,

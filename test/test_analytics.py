@@ -115,6 +115,21 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual(econ["read_benefit_calls"], 1)
         self.assertEqual(econ["read_benefit_tokens"], 9_000)
 
+    def test_read_benefit_only_counts_calls_with_proven_read_counters(self):
+        self.book = Catalogue({"test": {"nw": Rate(2, 4, .5, None)}}, "fixture", "test", "", "1")
+        self.create_events([
+            {"model": "nw", "input_tokens": 1_000, "cache_read_tokens": 9_000,
+             "cache_read_reported": 1, "cache_write_reported": 0},
+            {"model": "nw", "input_tokens": 500},
+        ])
+        econ = self.report(days=1)["economics"]
+        self.assertEqual(econ["savings_basis"], "indeterminate")
+        self.assertIsNone(econ["savings_usd"])
+        self.assertEqual(econ["read_benefit_basis"], "exact")
+        self.assertAlmostEqual(econ["read_benefit_usd"], 0.0135, places=6)
+        self.assertEqual(econ["read_benefit_calls"], 1)
+        self.assertEqual(econ["read_benefit_tokens"], 9_000)
+
     def test_read_benefit_is_a_lower_bound_when_a_counter_is_unproven(self):
         """A measured subtotal keeps its value and names the direction."""
         self.book = Catalogue({"test": {"premium": Rate(2, 4, .1, 2.5)}},
@@ -525,6 +540,10 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual(econ["cached_usd"], round(expected_cached, 6))
         self.assertEqual(econ["savings_usd"], round(expected_uncached - expected_cached, 6))
         self.assertEqual(econ["covered_calls"], 3)
+        self.assertEqual(econ["read_benefit_basis"], "exact")
+        self.assertAlmostEqual(econ["read_benefit_usd"], 0.000431, places=6)
+        self.assertEqual(econ["read_benefit_calls"], 3)
+        self.assertEqual(econ["read_benefit_tokens"], 202)
 
     def test_exact_and_filters_apply_to_every_aggregate_but_not_window_options(self):
         self.book = Catalogue({"test": {"m": Rate(2, 4, .5, 3), "m-extra": Rate(2, 4, .5, 3)},

@@ -74,6 +74,13 @@ body[data-single] .case{height:auto;min-height:100vh;overflow:visible;margin:0 a
         assert.ok(layout.mainScrollDelta > 0, `${id} lets the main host scroll the full Usage page`)
         assert.equal(layout.stats, 4, `${id} keeps only four primary figures`)
         assert.equal(layout.readBenefit, '$4.20', `${id} shows the partial backend cache-read benefit bare`)
+        assert.equal(layout.economicsValue, '$3.20', `${id} shows the supported net headline`)
+        assert.equal(layout.economicsLabel, locale === 'en' ? 'theoretical net savings' : '理论净节省',
+          `${id} labels the net figure distinctly from read benefit`)
+        assert.equal(layout.economicsComparisonRows, 2, `${id} keeps the matched-population comparison bars`)
+        assert.equal(layout.economicsBadges, 0, `${id} removes the routine economics pill`)
+        assert.equal(layout.economicsPanelOverflow, false, `${id} keeps the economics panel inside its layout`)
+        assert.equal(layout.economicsValueOverflow, false, `${id} keeps the headline figure readable`)
         assert.equal(new Set(layout.statTops).size, 2,
           `${id} lays the KPI cards in the shared 2x2 grid (${layout.statTops})`)
         assert.ok(layout.statHeights.every(height => height < 260),
@@ -171,11 +178,26 @@ body[data-single] .case{height:auto;min-height:100vh;overflow:visible;margin:0 a
         assert.equal(result.readiness?.ready, true, `the ${fixtureState} fixture reaches the final structure (${locale})`)
         assert.equal(result.layouts.length, 4, `${locale}/${fixtureState} paints narrow/wide light/dark layouts`)
         for (const layout of result.layouts) {
+          const readFallback = fixtureState === 'partial'
+          const unavailable = fixtureState === 'unavailable'
           assert.equal(layout.stats, 4, `${locale}/${fixtureState}/${layout.id} keeps four summary figures`)
           assert.equal(new Set(layout.statTops).size, 2,
             `${locale}/${fixtureState}/${layout.id} lays cards in the shared 2x2 grid`)
           assert.equal(layout.readBenefit, fixtureState === 'unavailable' ? '—' : '$196.99',
             `${locale}/${fixtureState}/${layout.id} shows the backend evidence state bare`)
+          assert.equal(layout.economicsValue, unavailable ? '—' : readFallback ? '$196.99' : '$3.20',
+            `${locale}/${fixtureState}/${layout.id} uses supported evidence or an honest empty state`)
+          assert.equal(layout.economicsLabel, readFallback
+            ? (locale === 'en' ? 'Cache-read benefit' : '缓存读取收益')
+            : (locale === 'en' ? 'theoretical net savings' : '理论净节省'),
+          `${locale}/${fixtureState}/${layout.id} names the displayed figure accurately`)
+          assert.equal(layout.economicsComparisonRows, readFallback || unavailable ? 0 : 2,
+            `${locale}/${fixtureState}/${layout.id} shows bars only with a supported net comparison`)
+          assert.equal(layout.economicsBadges, 0, `${locale}/${fixtureState}/${layout.id} has no routine pill`)
+          assert.equal(layout.economicsPanelOverflow, false,
+            `${locale}/${fixtureState}/${layout.id} keeps the economics panel responsive`)
+          assert.equal(layout.economicsValueOverflow, false,
+            `${locale}/${fixtureState}/${layout.id} keeps the headline readable`)
         }
       }
     }
