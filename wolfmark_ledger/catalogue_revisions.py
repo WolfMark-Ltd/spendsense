@@ -25,7 +25,7 @@ from typing import Any, Iterable, Iterator, Mapping, Optional
 
 from . import catalogue_sources as sources_mod
 from . import membership as mem
-from .atomic_file import AtomicWriteUncertain, atomic_writer
+from .atomic_file import AtomicWriteUncertain, atomic_writer, sync_parent_directory
 from .filelock import LockUnavailable
 from .filelock import locked as _locked
 
@@ -565,7 +565,7 @@ def revision_status(revision: Mapping[str, Any], *,
     return payload
 
 
-def _ensure_status_dir(catalogue_dir: Path | str) -> Path:
+def _ensure_status_dir(catalogue_dir: Path | str, *, traverse: bool = True) -> Path:
     """Create and make usable the projection directory and its parent.
 
     Both directories are set explicitly: ``mkdir`` honours the caller's umask,
@@ -573,10 +573,15 @@ def _ensure_status_dir(catalogue_dir: Path | str) -> Path:
     ``revisions/`` at 0700, which makes the observer's ``stat`` of a record fail
     no matter how readable the projection is. Record files keep their own mode;
     a searchable directory leaks names, not contents.
+
+    ``traverse=False`` creates the directory without granting search permission
+    on ``revisions/``. That is what a caller uses when it has *not* established
+    that every record is private: the projection can still be written, but no
+    new reader is admitted until the records have been narrowed.
     """
     revisions = revisions_dir(catalogue_dir)
     revisions.mkdir(parents=True, exist_ok=True)
-    if os.name == "posix":
+    if os.name == "posix" and traverse:
         revisions.chmod(REVISIONS_DIR_MODE)
     directory = revision_status_dir(catalogue_dir)
     directory.mkdir(parents=True, exist_ok=True)
@@ -611,7 +616,11 @@ def _write_revision(path: Path, payload: Mapping[str, Any]) -> None:
     """
     catalogue_dir = path.parent.parent
     with _revision_write_lock(path):
-        status_dir = _ensure_status_dir(catalogue_dir)
+        # Repair first, widen second: the traversal this grants lets any local
+        # account open a record whose own mode is still too wide, so every
+        # writer — not just activation and backfill — has to narrow the records
+        # before it admits a reader.
+        status_dir = _ensure_observer_access(catalogue_dir)
         status_path = status_dir / path.name
         status_path.unlink(missing_ok=True)
         _write_plain_json(path, payload)
@@ -765,12 +774,16 @@ def backfill_revision_status(catalogue_dir: Path | str, *,
     exposed = _legacy_record_modes(catalogue_dir)
     if check:
         result["legacy_records_repaired"] = len(exposed)
+        private = not exposed
     else:
         try:
             result["legacy_records_repaired"] = _repair_legacy_record_modes(catalogue_dir)
+            private = True
         except OSError as exc:
             result["failed"] += 1
             result["failures"].append(f"record mode repair: {exc}")
+            # Traversal must not be granted while a record may still be readable.
+            private = False
     for path in records:
         target = status_dir / path.name
         try:
@@ -792,7 +805,7 @@ def backfill_revision_status(catalogue_dir: Path | str, *,
             continue
         try:
             with _revision_write_lock(path):
-                _ensure_status_dir(catalogue_dir)
+                _ensure_status_dir(catalogue_dir, traverse=private)
                 if record_identity(path) != identity:
                     raise OSError("record changed while the projection was built")
                 _write_plain_json(target, expected)
@@ -804,8 +817,11 @@ def backfill_revision_status(catalogue_dir: Path | str, *,
         result["written"] += 1
     if not check:
         # Widening the directory is the last step, after every record is private.
+        # A run that could not establish privacy writes no traversal at all: the
+        # observer stays blind, which is the fail-safe state, rather than being
+        # admitted to a directory of readable records.
         try:
-            _ensure_status_dir(catalogue_dir)
+            _ensure_status_dir(catalogue_dir, traverse=private)
         except OSError as exc:
             result["failed"] += 1
             result["failures"].append(f"observer access: {exc}")
@@ -1569,17 +1585,18 @@ def _repair_legacy_record_modes(catalogue_dir: Path | str) -> int:
     return repaired
 
 
-def _ensure_observer_access(catalogue_dir: Path | str) -> None:
+def _ensure_observer_access(catalogue_dir: Path | str) -> Path:
     """Make the record/projection pair observable, records still private.
 
     Search permission on ``revisions/`` is what lets the observer ``stat`` a
     record, but it also lets any local account open a record whose own mode is
     too wide. Widening the directory is therefore only safe once every record is
     private, so the repair runs first and the directory mode second — never the
-    other way round.
+    other way round. If the repair cannot run, the ``chmod`` raises and no
+    traversal is granted.
     """
     _repair_legacy_record_modes(catalogue_dir)
-    _ensure_status_dir(catalogue_dir)
+    return _ensure_status_dir(catalogue_dir)
 
 
 def _catalogue_holds(target: Path, expected: bytes) -> Optional[bool]:
@@ -1633,6 +1650,19 @@ def _recover_interrupted_activation(catalogue_dir: Path | str, journal: Path,
             "an interrupted activation cannot be resolved: the active catalogue "
             f"is unreadable. The journal at {journal} still records it") from None
     if committed:
+        # Confirm the rename before claiming it. The interrupted process
+        # replaced plans.json but could not sync its directory — that is exactly
+        # why the journal survived. Clearing the journal and returning success
+        # here would bless a catalogue a crash can still revert, leaving an
+        # activated record beside the old bytes.
+        try:
+            sync_parent_directory(target.parent)
+        except OSError as exc:
+            raise OSError(
+                "the interrupted activation's catalogue replacement is still not "
+                f"durable: the directory sync failed ({exc}); the journal at "
+                f"{journal} records it and the approval record was not republished"
+            ) from exc
         _write_revision(record_path, activated)
         _journal_clear(journal)
         return {"revision_id": str(activated.get("revision_id") or ""),
@@ -1661,10 +1691,12 @@ def _write_activation_pair(catalogue_dir: Path | str, journal: Path,
     Durability is part of success. ``atomic_writer`` raises
     ``AtomicWriteUncertain`` when ``plans.json`` was replaced but the directory
     entry could not be synced, so a crash could still lose the rename. Reporting
-    success there would publish an activation that may not survive, so the
-    record is rolled back and the uncertainty is raised: the operator re-runs
-    once the sync succeeds, which is honest and retryable. The catalogue write
-    that succeeded on a retry-by-``collect`` is idempotent (same bytes).
+    success there would publish an activation that may not survive, so the error
+    is raised: the operator re-runs once the sync succeeds, which is honest and
+    retryable. The record is *not* rewritten on the way out — it and its
+    projection already describe the bytes on disk, and the journal is what lets
+    the next attempt tell an unconfirmed rename from a pair that never
+    published. The catalogue write on a retry is idempotent (same bytes).
     """
     _journal_write(journal, {
         "revision_id": str(activated.get("revision_id") or ""),
@@ -1686,41 +1718,33 @@ def _write_activation_pair(catalogue_dir: Path | str, journal: Path,
         _journal_clear(journal)
     except BaseException as error:
         state = _catalogue_holds(target, candidate_bytes)
-        if isinstance(error, AtomicWriteUncertain):
-            # The replacement reached the filesystem but the directory entry was
-            # not synced, so a crash can still undo it. That is not a confirmed
-            # commit: roll the record back so it matches the state that survives
-            # a crash, and KEEP the journal. The next attempt (or a resume after
-            # an unclean shutdown) resolves the pair from it: if the catalogue
-            # still holds the candidate the activation is completed, and if it
-            # reverted to the base the activation proceeds normally.
-            try:
-                _write_revision(record_path, previous)
-            except BaseException as restore_error:
-                raise OSError(
-                    "activation could not confirm durability and the approval "
-                    f"restore also failed ({type(restore_error).__name__}: "
-                    f"{restore_error}); the journal at {journal} still records it"
-                ) from restore_error
-            raise
         if state is None:
-            # Unreadable: the commit state is genuinely unknown. Leave the
-            # journal so the next attempt (or the operator) can resolve it, and
-            # do NOT touch a record that may correctly describe a live move.
+            # Unreadable: the commit state is genuinely unknown, so no decision
+            # is safe. The record and projection may correctly describe a live
+            # move; rolling them back on a failed read would strand the
+            # catalogue. Leave everything as it is and keep the journal, which
+            # is what lets a later attempt resolve the pair. This is checked
+            # before the uncertainty branch on purpose: an uncertain write whose
+            # result cannot be read is even less knowable.
             raise
         if state:
-            # Committed. The record was already published by this same call, so
-            # do not rewrite it: rewriting unlinks a valid projection before a
-            # replacement is known to be writable. Only finish a record half
-            # that never completed.
+            # The catalogue holds the candidate. The record and projection this
+            # call published already describe it, so keep them: rewriting
+            # unlinks a valid projection before a replacement is known to be
+            # writable, and a failure there would leave the live catalogue with
+            # no record at all. Only finish a record half that never completed.
             if not record_committed:
                 _write_revision(record_path, activated)
-            _journal_clear(journal)
+            if not isinstance(error, AtomicWriteUncertain):
+                _journal_clear(journal)
+            # For AtomicWriteUncertain the journal stays: the rename is not
+            # durable, a crash could still undo it, and the next attempt must
+            # be able to tell that from a pair that was never published.
             raise
-        # The catalogue did not move. Restore the approval so the retry is
-        # possible. A restore that itself fails is reported as a secondary
-        # cause on the original error — never silently discarded — and the
-        # journal stays for the next attempt.
+        # The catalogue did not move, so nothing was published. Restore the
+        # approval so the retry is possible. A restore that itself fails is
+        # reported as a secondary cause on the original error — never silently
+        # discarded — and the journal stays for the next attempt.
         try:
             _write_revision(record_path, previous)
             _journal_clear(journal)
