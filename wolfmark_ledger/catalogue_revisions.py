@@ -681,28 +681,36 @@ def _read_record_with_identity(path: Path,
     raise OSError("record changed while it was being read")
 
 
-def _projection_is_readable(path: Path, *, check_dir: bool = True) -> bool:
-    """True when a reader without extra privilege could read the projection.
+def _projection_is_readable(path: Path) -> bool:
+    """True when an unprivileged observer could actually read this projection.
 
-    The projection is committed by an atomic replace and chmod'ed afterwards,
-    so a process that dies between them leaves a 0600 file: syntactically
-    correct and invisible to the observer. Content equality alone therefore
-    cannot decide that a projection needs no repair. POSIX modes are the only
-    place this is expressible; Windows ACL inheritance is not modelled here.
+    Three separate permissions must hold, and a matching file alone proves
+    none of them:
+
+    * the projection must be readable;
+    * its own directory must be listable, or the observer cannot discover it;
+    * the **revisions** directory must be searchable, because the observer
+      verifies currency by ``stat``-ing the record by name. At 0700 the stat
+      fails and every perfectly matching projection is useless.
+
+    Leaving the last check out is how backfill reported every record
+    "unchanged" while the observer could prove nothing about any of them.
     """
     if os.name != "posix":
         return True
-    try:
-        if path.stat().st_mode & 0o444 != 0o444:
-            return False
-    except OSError:
-        return False
-    if check_dir:
+    checks = ((path, 0o444), (path.parent, 0o555))
+    for target, mask in checks:
         try:
-            if path.parent.stat().st_mode & 0o555 != 0o555:
+            if target.stat().st_mode & mask != mask:
                 return False
         except OSError:
             return False
+    try:
+        revisions = path.parent.parent / REVISIONS_DIR
+        if revisions.stat().st_mode & 0o111 != 0o111:
+            return False
+    except OSError:
+        return False
     return True
 
 
@@ -1434,6 +1442,61 @@ def activation_problems(revision: Mapping[str, Any], catalogue: Mapping[str, Any
     return problems
 
 
+def _catalogue_holds(target: Path, expected: bytes) -> bool:
+    """True when the catalogue on disk holds exactly ``expected``.
+
+    Recovery must ask this rather than infer from the exception: a raised
+    publication call may still have committed its replacement.
+    """
+    try:
+        return target.read_bytes() == expected
+    except OSError:
+        return False
+
+
+def _write_activation_pair(record_path: Path, previous: Mapping[str, Any],
+                           activated: Mapping[str, Any], target: Path,
+                           candidate_bytes: bytes) -> None:
+    """Publish one activation: the record first, then the catalogue.
+
+    Both publications can fail *after* committing their replacement, so
+    recovery probes the disk instead of trusting the exception:
+
+    * ``_write_revision`` replaces the record, then publishes its projection.
+      A failure in that second half leaves an ``activated`` record beside the
+      old catalogue, and a blind retry is refused ("revision is activated, not
+      approved") — the activation becomes permanently stuck.
+    * ``atomic_writer`` replaces ``plans.json`` and then fsyncs the directory,
+      raising ``AtomicWriteUncertain`` when that sync fails. The replacement is
+      already on disk at that point.
+
+    If the catalogue holds the candidate bytes the activation is committed, so
+    the record publication is completed and the call returns normally: the
+    bytes the approval contract checks are on disk, and the uncertainty was
+    about directory durability rather than about what happened. Otherwise the
+    catalogue never moved, so any committed record is rolled back and the
+    failure is re-raised for a clean retry.
+    """
+    try:
+        _write_revision(record_path, activated)
+        _write_bytes_atomic(target, candidate_bytes)
+        return
+    except BaseException:
+        if _catalogue_holds(target, candidate_bytes):
+            # Committed. Finish the record half so the pair agrees. If this
+            # fails the error stands and the contract refuses the partial
+            # record rather than treating it as evidence.
+            _write_revision(record_path, activated)
+            return
+        # Not committed: a record left at ``activated`` would refuse the retry,
+        # so put the approval back before surfacing the original failure.
+        try:
+            _write_revision(record_path, previous)
+        except BaseException:
+            pass  # the original error is the actionable one; the contract refuses the record
+        raise
+
+
 def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
              dry_run: bool = False) -> dict[str, Any]:
     """Promote a revision to the active catalogue.
@@ -1494,17 +1557,16 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
                                  {"action": "activated", "at": now_iso(), "by": by,
                                   "version": candidate.get("catalogue_version")}]}
         _ensure_status_dir(catalogue_dir)
-        _write_revision(record_path, activated)
-        try:
-            _write_bytes_atomic(target, candidate_bytes)
-        except BaseException:
-            # Put the approval record back so the catalogue and the ledger stay
-            # in the state the operator can retry from. If this restore fails
-            # too, the original error still surfaces and the record claims a
-            # version the active file does not hold, which the approval contract
-            # refuses rather than treats as evidence.
-            _write_revision(record_path, revision)
-            raise
+        # The recovery boundary covers both publications, and both can fail
+        # *partially*: ``_write_revision`` may replace the record and then die
+        # writing or chmodding its projection, and ``atomic_writer`` may replace
+        # the catalogue and then fail its parent-directory fsync. Neither is a
+        # no-op, so recovery must look at what is actually on disk rather than
+        # assume the call did nothing.
+        _write_activation_pair(record_path, revision, activated, target, candidate_bytes)
+        # Verified inside the store lock, against the file the catalogue loader
+        # will read, so an external writer cannot slip different bytes in
+        # unnoticed while the pair is being confirmed.
         active_catalogue_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
     if active_catalogue_sha256 != activated["active_catalogue_sha256"]:
         # The published catalogue differs from the bytes the record describes.
