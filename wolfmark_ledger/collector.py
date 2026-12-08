@@ -307,6 +307,9 @@ _MOA_USAGE_FIELDS = (
     "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
     "reasoning_tokens", "prompt_tokens", "total_tokens",
 )
+# Absorb brief concurrent SQLite writes without leaving a matched summary duplicated.
+_STORE_WRITE_RETRIES = 40
+_STORE_WRITE_RETRY_DELAY = 0.002
 
 
 def _read_turn_auxiliary_rows(
@@ -400,26 +403,26 @@ def _same_usage(left: dict[str, Any], right: dict[str, Any]) -> bool:
 def _reconcile_auxiliary_match(
     physical: dict[str, Any], summary: dict[str, Any], aux_task: str, hook: str,
 ) -> bool:
-    for attempt in range(10):
+    for attempt in range(_STORE_WRITE_RETRIES):
         try:
             return store.reconcile_auxiliary_match(
                 str(physical.get("event_id") or ""), summary, aux_task,
             )
         except (sqlite3.Error, OSError, store.WriteContended, ValueError, KeyError):
             log.debug("spend-sense: %s auxiliary reconciliation failed", hook)
-        if attempt < 9:
-            time.sleep(0.001)
+        if attempt < _STORE_WRITE_RETRIES - 1:
+            time.sleep(_STORE_WRITE_RETRY_DELAY)
     return False
 
 
 def _record_accounting_fallback(record: dict[str, Any], hook: str) -> None:
-    for attempt in range(10):
+    for attempt in range(_STORE_WRITE_RETRIES):
         try:
             store.record(record)
             return
         except store.WriteContended:
-            if attempt < 9:
-                time.sleep(0.001)
+            if attempt < _STORE_WRITE_RETRIES - 1:
+                time.sleep(_STORE_WRITE_RETRY_DELAY)
         except (sqlite3.Error, OSError, ValueError, KeyError):
             log.debug("spend-sense: %s accounting fallback failed", hook)
             return

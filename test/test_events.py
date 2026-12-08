@@ -1205,7 +1205,7 @@ class MoaAdvisorTests(EventLedgerCase):
         def transient_reconciliation_failure(*args, **kwargs):
             nonlocal calls
             calls += 1
-            if calls == 1:
+            if calls <= 12:
                 raise store.WriteContended("simulated transient contention")
             return original_reconcile(*args, **kwargs)
 
@@ -1216,6 +1216,7 @@ class MoaAdvisorTests(EventLedgerCase):
         rows = self._rows()
         self.assertNotIn("main:advisor-finalize-retry-parent:moa:0", {row[0] for row in rows})
         self.assertEqual(sum(row[3] for row in rows), 132)
+        self.assertEqual(calls, 13)
 
     def test_match_record_is_removed_with_retained_physical_usage(self):
         usage = {"input_tokens": 100, "output_tokens": 20}
@@ -1428,7 +1429,7 @@ class MoaAdvisorTests(EventLedgerCase):
         self._run_callbacks_concurrently(physical)
 
         rows = self._rows()
-        self.assertEqual(len(rows), len(scopes))
+        self.assertEqual(len(rows), len(scopes), rows)
         self.assertEqual(sum(row[3] for row in rows), 600)
         self.assertEqual(
             {row[0] for row in rows},
@@ -1711,7 +1712,7 @@ class MoaAdvisorTests(EventLedgerCase):
         self._run_callbacks_concurrently(list(reversed(parents)))
 
         rows = self._rows()
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 4, rows)
         self.assertEqual({row[0]: row[3] for row in rows}, expected)
         self.assertEqual({(row[1], row[2]) for row in rows}, {
             (f"aggregator-model-{index}", f"aggregator-provider-{index}")
