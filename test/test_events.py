@@ -1544,6 +1544,10 @@ class MoaAdvisorTests(EventLedgerCase):
                     callback_search_complete.set()
                     if lookup_failure == "callback_summary":
                         return None
+                elif lookup_failure == "saved_summary" and callback_search_count == 2:
+                    if not any(row.get("event_id") == summary_id for row in rows):
+                        barrier_failures.append("post-persist lookup ran before its summary was saved")
+                    return None
             return rows
 
         record_lock = threading.Lock()
@@ -1566,6 +1570,8 @@ class MoaAdvisorTests(EventLedgerCase):
 
         self.assertEqual(barrier_failures, [])
         self.assertGreaterEqual(callback_search_count, 1)
+        if lookup_failure == "saved_summary":
+            self.assertGreaterEqual(callback_search_count, 3)
         rows = {
             row[0]: row for row in self._rows()
             if suffix in row[0]
@@ -1596,7 +1602,9 @@ class MoaAdvisorTests(EventLedgerCase):
 
     def test_callback_before_parent_persist_race_recovers_transient_lookups(self):
         for task in ("moa_reference", "moa_aggregator"):
-            for lookup_failure in ("parent_initial", "callback_summary", "parent_recheck"):
+            for lookup_failure in (
+                "parent_initial", "callback_summary", "parent_recheck", "saved_summary",
+            ):
                 with self.subTest(task=task, lookup_failure=lookup_failure):
                     self._run_callback_before_parent_persist_race(task, lookup_failure)
 

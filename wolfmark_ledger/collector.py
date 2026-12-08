@@ -310,6 +310,7 @@ _MOA_USAGE_FIELDS = (
 # Absorb brief concurrent SQLite writes without leaving a matched summary duplicated.
 _STORE_WRITE_RETRIES = 40
 _STORE_WRITE_RETRY_DELAY = 0.002
+_AUXILIARY_LOOKUP_RETRIES = 3
 
 
 def _read_turn_auxiliary_rows(
@@ -545,12 +546,19 @@ def _reconcile_pending_auxiliary(
             or physical.get("outcome") != "ok" or _int(physical.get("total_tokens")) <= 0):
         return
 
-    summaries = _read_turn_auxiliary_rows(
-        physical,
-        task,
-        moa_summaries=task == "moa_reference",
-        aggregator_summaries=task == "moa_aggregator",
-    )
+    summaries = None
+    lookup_retries = _AUXILIARY_LOOKUP_RETRIES if summary_event_ids is not None else 1
+    for attempt in range(lookup_retries):
+        summaries = _read_turn_auxiliary_rows(
+            physical,
+            task,
+            moa_summaries=task == "moa_reference",
+            aggregator_summaries=task == "moa_aggregator",
+        )
+        if summaries is not None:
+            break
+        if attempt < lookup_retries - 1:
+            time.sleep(_STORE_WRITE_RETRY_DELAY)
     if summaries is None:
         return
     if summary_event_ids is not None:
@@ -630,11 +638,11 @@ def _reconcile_saved_auxiliary(
     if not summary_event_ids:
         return
     physical_rows = None
-    for attempt in range(3):
+    for attempt in range(_AUXILIARY_LOOKUP_RETRIES):
         physical_rows = _read_turn_auxiliary_rows(parent, task)
         if physical_rows is not None:
             break
-        if attempt < 2:
+        if attempt < _AUXILIARY_LOOKUP_RETRIES - 1:
             time.sleep(_STORE_WRITE_RETRY_DELAY)
     if physical_rows is None:
         return
