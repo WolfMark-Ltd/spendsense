@@ -796,6 +796,35 @@ class MoaAdvisorTests(EventLedgerCase):
         physical_row = next(row for row in rows if row[0] == "aux:advisor-a-physical")
         self.assertEqual((physical_row[3], physical_row[4], physical_row[5]), (1200, "ok", 1))
 
+    def test_overlapping_advisor_callback_with_different_usage_keeps_parent_summary(self):
+        physical_usage = {"input_tokens": 100, "output_tokens": 20}
+        summary_usage = {"input_tokens": 200, "output_tokens": 30}
+        physical = self._auxiliary(
+            "advisor-from-sibling", "moa_reference", "advisor-model",
+            "advisor-provider", physical_usage,
+        )
+        main = {
+            "api_request_id": "advisor-concurrent-parent", "session_id": "s1",
+            "task_id": "t1", "turn_id": "turn1", "platform": "desktop",
+            "model": "aggregator-model", "provider": "openrouter", "api_call_count": 1,
+            "started_at": NOW - 4, "ended_at": NOW - 1,
+            "usage": {"input_tokens": 10, "output_tokens": 2},
+            "moa_references": [{
+                "model": "advisor-model", "provider": "advisor-provider",
+                "usage": summary_usage,
+            }],
+        }
+        self._run_callbacks([
+            (collector._post_auxiliary_call, physical),
+            (collector._post_api_request, main),
+        ])
+
+        self.assertEqual(self._rows(), [
+            ("aux:advisor-from-sibling", "advisor-model", "advisor-provider", 120, "ok", 0),
+            ("main:advisor-concurrent-parent", "aggregator-model", "openrouter", 12, "ok", 0),
+            ("main:advisor-concurrent-parent:moa:0", "advisor-model", "advisor-provider", 230, "ok", 0),
+        ])
+
     def test_missing_auxiliary_delivery_does_not_suppress_summary_attribution(self):
         main = {
             "api_request_id": "moa-no-aux-delivery", "session_id": "s1",

@@ -441,11 +441,6 @@ def _record_moa_advisors(parent: dict[str, Any], kwargs: dict[str, Any], hook: s
             used.add(str(physical.get("event_id") or ""))
             continue
 
-        successful = [row for row in candidates if row.get("outcome") == "ok"]
-        if successful:
-            used.add(str(successful[0].get("event_id") or ""))
-            continue
-
         stale_physical = any(
             row.get("outcome") == "ok" and _same_route(row, summary) and _same_usage(row, summary)
             and float(row.get("ts") or 0) < parent_start
