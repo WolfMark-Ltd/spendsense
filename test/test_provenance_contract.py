@@ -177,6 +177,33 @@ class ProvenanceContractTests(unittest.TestCase):
             "usage": {"input_tokens": "unknown", "total_tokens": 0}})
         self.assertEqual(partial_malformed["usage_reported"], 0)
 
+    def test_failed_zero_requires_complete_unconflicted_bucket_evidence(self):
+        complete = {"input_tokens": 0, "output_tokens": 0,
+                    "cache_read_tokens": 0, "cache_write_tokens": 0}
+        cases = (
+            ({"cache_read_tokens": 0}, 0, False),
+            ({"input_tokens": 0, "output_tokens": 0}, 0, False),
+            ({**complete, "output_tokens": None}, 0, False),
+            ({**complete, "cache_write_tokens": "unknown"}, 0, False),
+            ({**complete, "cache_read_reported": False}, 0, False),
+            ({**complete, "cache_write_reported": "maybe"}, 0, False),
+            ({**complete, "cache_read_reported": True,
+              "cache_write_reported": "true"}, 1, True),
+            ({**complete, "total_tokens": 5}, 1, False),
+        )
+        for usage, expected, is_zero in cases:
+            with self.subTest(usage=usage):
+                record = collector._base_record("main", {"usage": usage})
+                self.assertEqual(record["usage_reported"], expected)
+                tokens = max(record[key] for key in (
+                    "input_tokens", "output_tokens", "cache_read_tokens",
+                    "cache_write_tokens", "reasoning_tokens", "prompt_tokens",
+                    "total_tokens"))
+                self.assertEqual(zero_usage_row({
+                    "outcome": "error", "_usage_tokens": tokens,
+                    "_usage_reported": record["usage_reported"],
+                }), is_zero)
+
     def test_collector_preserves_explicit_false_and_zero(self):
         record = collector._base_record("main", {
             "session_id": "s1", "task_id": "t", "turn_id": "u", "api_call_count": 1,
@@ -280,7 +307,7 @@ class ProvenanceContractTests(unittest.TestCase):
         self.assertEqual(report["valuation"]["expenditure_calls"], 1)
         self.assertEqual(report["valuation"]["api_expenditure_usd"], 0.0)
 
-    def test_30_day_population_excludes_only_the_20_unreported_failures(self):
+    def test_30_day_population_keeps_included_and_rejects_partial_zero(self):
         session_id = "wp57-30-day-fixture"
         with closing(sqlite3.connect(self.events)) as conn, conn:
             conn.executescript(store._SCHEMA)
@@ -294,14 +321,16 @@ class ProvenanceContractTests(unittest.TestCase):
                 ((f"ok-{index}", NOW - 60, NOW - 61, NOW - 60, session_id,
                   f"task-{index}", f"turn-{index}", "desktop", "m", "premium", "ok", 1,
                   1_000, 0, 0, 0, 0, 1_000, 1_000, NOW, 1, 1, "main", 1)
-                 for index in range(22_703)),
+                 for index in range(22_717)),
             )
         for index in range(20):
             record = collector._base_record("main", {
                 "api_request_id": f"missing-{index}", "session_id": session_id,
                 "task_id": f"task-failed-{index}", "turn_id": f"turn-failed-{index}",
                 "started_at": NOW - 61, "ended_at": NOW - 60, "api_call_count": 1,
-                "model": "m", "provider": "premium", "aux_task": "",
+                "model": "m", "provider": "included" if index < 19 else "premium",
+                "aux_task": "",
+                **({"usage": {"cache_read_tokens": 0}} if index == 19 else {}),
             })
             record["outcome"] = "error"
             store.record(record, path=self.events)
@@ -310,23 +339,26 @@ class ProvenanceContractTests(unittest.TestCase):
             period = analytics.build_analytics_report(
                 self.events, state_db_path=self.state, days=30, now=NOW,
                 catalogue=self.book, include_previous=False,
+                route_arrangements={"included": "included"},
             )
             session = analytics.build_session_summary(
                 self.events, session_id=session_id, population="all",
                 state_db_path=self.state, catalogue=self.book, now=NOW,
+                route_arrangements={"included": "included"},
             )
 
         totals = period["totals"]
         valuation = session["valuation"]
-        self.assertEqual(totals["calls"], 22_723)
-        self.assertEqual(totals["expenditure_calls"], 22_703)
+        self.assertEqual(totals["calls"], 22_737)
+        self.assertEqual(totals["expenditure_calls"], 22_736)
         self.assertEqual(totals["api_expenditure_basis"], "partial")
-        self.assertAlmostEqual(totals["api_expenditure_usd"], 45.406, places=6)
+        self.assertAlmostEqual(totals["api_expenditure_usd"], 45.434, places=6)
         self.assertEqual(totals["list_usd"], valuation["api_equivalent_usd"])
         self.assertEqual(totals["api_expenditure_usd"], valuation["api_expenditure_usd"])
         self.assertEqual(totals["expenditure_calls"], valuation["expenditure_calls"])
-        self.assertEqual(session["totals"]["calls"], 22_723)
-        self.assertAlmostEqual(22_703 / 22_723, 0.99912, places=5)
+        self.assertEqual(session["totals"]["calls"], 22_737)
+        self.assertEqual(valuation["expenditure_calls"], 22_736)
+        self.assertAlmostEqual(22_736 / 22_737, 0.999956, places=5)
 
     # -- 4. population scope ---------------------------------------------
     def test_summary_refuses_main_without_classification(self):
