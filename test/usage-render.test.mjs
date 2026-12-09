@@ -182,6 +182,33 @@ test('read benefit refuses absent or indeterminate values and preserves directio
   }
 })
 
+test('Cache economics colours read-benefit fallbacks only when their basis establishes the sign', async () => {
+  const cases = [
+    { value: 1, basis: 'exact', tone: 'wm-good' },
+    { value: -1, basis: 'exact', tone: 'wm-warn' },
+    { value: 1, basis: 'upper_bound', tone: 'wm-dim' },
+    { value: -1, basis: 'lower_bound', tone: 'wm-dim' },
+    { value: -1, basis: 'upper_bound', tone: 'wm-warn' },
+    { value: 1, basis: 'lower_bound', tone: 'wm-good' },
+    { value: 0, basis: 'exact', tone: 'wm-dim' },
+  ]
+  for (const item of cases) {
+    const data = usageAnalytics('partial')
+    const economics = { ...data.totals.economics,
+      read_benefit_usd: item.value, read_benefit_basis: item.basis }
+    data.economics = economics
+    data.totals.economics = economics
+    const container = await boot({ analyticsData: data })
+    const panel = [...container.querySelectorAll('.wm-panel')].find(el =>
+      flat(el.querySelector('h2')?.textContent) === T.I18N.en.usageEconTitle)
+    const value = panel?.querySelector('.wm-econ-value')
+    assert.equal(value?.classList.contains(item.tone), true,
+      `${item.basis} ${item.value}: read-benefit headline uses ${item.tone}`)
+    assert.deepEqual(['wm-good','wm-warn','wm-dim'].filter(tone => value?.classList.contains(tone)), [item.tone],
+      `${item.basis} ${item.value}: headline has only its basis-aware tone`)
+  }
+})
+
 test('Usage keeps its headline to API-equivalent, read benefit and tokens, in both languages', async () => {
   for (const locale of LOCALES) {
     const container = await boot({ locale })
@@ -240,9 +267,49 @@ test('Usage renders the backend $196.99 read benefit without a second benefit ca
   }
 })
 
-test('Usage keeps signed net-saving analysis in its own open section, separate from read benefit', async () => {
+test('Cache economics shows supported net savings or the recorded read benefit on one uncluttered panel', async () => {
   for (const locale of LOCALES) {
     const dict = T.I18N[locale]
+    const partial = await boot({ locale, analyticsData: usageAnalytics('partial') })
+    const partialPanel = [...partial.querySelectorAll('.wm-panel')].find(el =>
+      flat(el.querySelector('h2')?.textContent) === dict.usageEconTitle)
+    assert.equal(partialPanel?.closest('details'), null, `${locale}: the economics section stays open`)
+    assert.equal(flat(partialPanel?.querySelector('.wm-econ-value')?.textContent), '$196.99',
+      `${locale}: the backend read benefit replaces the unsupported net figure`)
+    assert.equal(flat(partialPanel?.querySelector('.wm-econ-label')?.textContent), dict.readBenefitLabel,
+      `${locale}: the headline names the cache-read benefit accurately`)
+    assert.equal(partialPanel?.querySelector('.wm-badge'), null, `${locale}: no routine status pill`)
+    assert.equal(partialPanel?.querySelector('.wm-panelhead p'), null, `${locale}: no default methodology subtitle`)
+    assert.equal(partialPanel?.querySelector('.wm-explanation'), null, `${locale}: methodology stays out of the default panel`)
+    assert.equal(partialPanel?.querySelectorAll('.wm-comparerow').length, 0,
+      `${locale}: strict-comparison bars do not share a panel with a different read-benefit population`)
+    assert.equal(partial.querySelectorAll('.wm-panel[aria-label="' + dict.usageEconTitle + '"]').length, 1,
+      `${locale}: no duplicate cache card`)
+    const readTip = partialPanel?.querySelector('[aria-controls="wm-info-usage-econ-cache-benefit"]')
+    await click(readTip)
+    const readDetail = partialPanel?.querySelector('#wm-info-usage-econ-cache-benefit')?.textContent || ''
+    assert.ok(readDetail.includes(dict.readBenefitExplanation), `${locale}: detail keeps the read-benefit definition`)
+    assert.ok(readDetail.includes(dict.readBenefitCoverage(5975, 6335, T.fmtTokens(4282240))),
+      `${locale}: detail preserves the supported-call coverage`)
+
+    const exact = await boot({ locale, analyticsData: usageAnalytics() })
+    const exactPanel = [...exact.querySelectorAll('.wm-panel')].find(el =>
+      flat(el.querySelector('h2')?.textContent) === dict.usageEconTitle)
+    assert.equal(flat(exactPanel?.querySelector('.wm-econ-value')?.textContent), '$3.20',
+      `${locale}: a supported net figure remains the headline`)
+    assert.equal(flat(exactPanel?.querySelector('.wm-econ-label')?.textContent), dict.usageEconNetSavings,
+      `${locale}: net savings stays distinct from cache-read benefit`)
+    assert.equal(exactPanel?.querySelector('.wm-badge'), null, `${locale}: supported net has no routine status pill`)
+    assert.equal(exactPanel?.querySelectorAll('.wm-comparerow').length, 2,
+      `${locale}: comparison bars remain with the same-population net figure`)
+    const netTip = exactPanel?.querySelector('[aria-controls="wm-info-usage-econ-cache-benefit"]')
+    await click(netTip)
+    const netDetail = exactPanel?.querySelector('#wm-info-usage-econ-cache-benefit')?.textContent || ''
+    assert.ok(netDetail.includes(dict.usageEconExplainRates), `${locale}: detailed pricing method stays available`)
+    assert.ok(netDetail.includes(dict.usageEconExplainNet), `${locale}: net interpretation stays available`)
+    assert.ok(netDetail.includes(dict.usageEconNetCoverage(96, 1234, T.fmtTokens(98000))),
+      `${locale}: comparison scope stays in the existing info control`)
+
     const cases = [
       { basis: 'range', low: -.4, high: .1,
         expected: dict.savingsRangeValue('−' + T.fmtUsd(.4), T.fmtUsd(.1)) },
@@ -264,11 +331,26 @@ test('Usage keeps signed net-saving analysis in its own open section, separate f
         flat(el.querySelector('h2')?.textContent) === dict.usageEconTitle)
       assert.equal(panel?.closest('details'), null,
         `${locale} ${item.basis}: the economics panel renders openly`)
-      assert.equal(flat(panel?.querySelector('.wm-compositiontotal')?.textContent), item.expected,
+      assert.equal(flat(panel?.querySelector('.wm-econ-value')?.textContent), item.expected,
         `${locale} ${item.basis}: the economics panel uses the same signed bound`)
-      assert.ok(flat(panel?.textContent).includes(dict.usageEconBound),
-        `${locale} ${item.basis}: the panel badge identifies a qualified estimate`)
+      assert.equal(flat(panel?.querySelector('.wm-econ-label')?.textContent), dict.usageEconNetSavings,
+        `${locale} ${item.basis}: the headline remains explicitly net savings`)
+      assert.equal(panel?.querySelector('.wm-badge'), null,
+        `${locale} ${item.basis}: the basis detail does not become a routine pill`)
+      const tip = panel?.querySelector('[aria-controls="wm-info-usage-econ-cache-benefit"]')
+      await click(tip)
+      assert.ok(panel?.querySelector('#wm-info-usage-econ-cache-benefit')?.textContent.includes(
+        dict.usageEconBoundDetail(item.basis)), `${locale} ${item.basis}: the basis remains in the detail control`)
     }
+
+    const unavailable = await boot({ locale, analyticsData: usageAnalytics('unavailable') })
+    const unavailablePanel = [...unavailable.querySelectorAll('.wm-panel')].find(el =>
+      flat(el.querySelector('h2')?.textContent) === dict.usageEconTitle)
+    assert.equal(flat(unavailablePanel?.querySelector('.wm-econ-value')?.textContent), '—',
+      `${locale}: unavailable economics stays unknown, never an unsupported zero`)
+    assert.equal(flat(unavailablePanel?.querySelector('.wm-econ-label')?.textContent), dict.usageEconNetSavings)
+    assert.equal(unavailablePanel?.querySelectorAll('.wm-comparerow').length, 0,
+      `${locale}: comparison bars are absent without a supported net figure`)
   }
 })
 

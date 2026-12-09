@@ -214,6 +214,10 @@ async function measure() {
     const statTops = stats.map(el => Math.round(el.getBoundingClientRect().top))
     const statHeights = stats.map(el => Math.round(el.getBoundingClientRect().height))
     const statWidths = stats.map(el => Math.round(el.getBoundingClientRect().width))
+    const locale = globalThis.__usageLocale === 'zh-CN' ? 'zh' : 'en'
+    const economicsPanel = [...pane.querySelectorAll('.wm-panel')].find(el =>
+      el.querySelector('h2')?.textContent === T.I18N[locale].usageEconTitle)
+    const economicsValue = economicsPanel?.querySelector('.wm-econ-value')
     const trendPoints = [...pane.querySelectorAll('[data-trend-point]')]
     const legendRows = [...pane.querySelectorAll('.wm-legend .wm-legendrow')]
     const advanced = pane.querySelector('[data-filters-advanced]')
@@ -233,6 +237,12 @@ async function measure() {
       stats: stats.length,
       statTops, statHeights, statWidths,
       readBenefit: pane.querySelector('#wm-usage-read-benefit .wm-kpi-figure')?.textContent || '',
+      economicsValue: economicsValue?.textContent || null,
+      economicsLabel: economicsPanel?.querySelector('.wm-econ-label')?.textContent || null,
+      economicsComparisonRows: economicsPanel?.querySelectorAll('.wm-comparerow').length || 0,
+      economicsBadges: economicsPanel?.querySelectorAll('.wm-badge').length || 0,
+      economicsPanelOverflow: economicsPanel ? economicsPanel.scrollWidth > economicsPanel.clientWidth + 1 : null,
+      economicsValueOverflow: economicsValue ? economicsValue.scrollWidth > economicsValue.clientWidth + 1 : null,
       selects: pane.querySelectorAll('select').length,
       advancedFilters: !!advanced,
       // The advanced row's own height: a collapsed `<details>` measures zero

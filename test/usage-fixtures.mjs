@@ -70,10 +70,12 @@ export const usageAnalytics = (fixtureState = 'fixture') => {
     total.unpriced_tokens = 127000
     total.unpriced_calls = 360
     total.economics = { ...total.economics, read_benefit_usd: 196.99,
-      api_equivalent_basis: 'incomplete', read_benefit_basis: 'exact', read_benefit_calls: 5975, read_benefit_tokens: 4282240 }
+      api_equivalent_basis: 'incomplete', read_benefit_basis: 'exact', read_benefit_calls: 5975, read_benefit_tokens: 4282240,
+      savings_usd: null, savings_usd_high: null, savings_basis: 'indeterminate' }
   } else if (fixtureState === 'unavailable') {
     total.economics = { ...total.economics, read_benefit_usd: null,
-      read_benefit_basis: 'indeterminate', read_benefit_calls: 0, read_benefit_tokens: 0 }
+      read_benefit_basis: 'indeterminate', read_benefit_calls: 0, read_benefit_tokens: 0,
+      savings_usd: null, savings_usd_high: null, savings_basis: 'indeterminate' }
   }
   return {
     ok: true,
