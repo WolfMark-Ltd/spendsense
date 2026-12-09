@@ -837,8 +837,9 @@ class CentralFetchTests(NewsTestCase):
         news.save_settings(True, news.settings_path(self.data))
         seen = {}
 
-        def opener(request, timeout=None):
+        def opener(request, timeout=None, total_timeout=None):
             seen["url"] = request.full_url
+            seen["total_timeout"] = total_timeout
             seen["headers"] = {key.lower(): value
                                for key, value in request.header_items()}
             return self.fake_response(feed_doc([feed_item()]))
@@ -847,6 +848,7 @@ class CentralFetchTests(NewsTestCase):
             result = news.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(result["state"], "ok")
         self.assertEqual(seen["url"], news.FEED_URL)
+        self.assertIs(seen["total_timeout"], True)
         self.assertTrue(seen["url"].startswith("https://"))
         self.assertNotIn("?", seen["url"])
         # Header names are protocol constants; values must carry no user data.

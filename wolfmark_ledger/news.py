@@ -1455,7 +1455,7 @@ def fetch_central(*, data_dir: Optional[Path | str] = None,
     request = Request(FEED_URL, headers={"Accept": "application/json",
                                          "User-Agent": "SpendSense-News"})
     try:
-        with open_pinned(request, timeout=FEED_TIMEOUT) as response:
+        with open_pinned(request, timeout=FEED_TIMEOUT, total_timeout=True) as response:
             body = response.read(FEED_MAX_BYTES + 1)
         if len(body) > FEED_MAX_BYTES:
             raise ValueError("feed exceeds the size cap")

@@ -4,9 +4,9 @@ from http.client import IncompleteRead
 from io import BytesIO
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .deadline_http import urlopen
+from .deadline_http import urlopen as _deadline_urlopen
 
 
 def _origin(url: str) -> tuple[str, str, int]:
@@ -69,11 +69,14 @@ class _OriginBoundRedirectHandler(HTTPRedirectHandler):
     http_error_308 = http_error_302
 
 
-def open_pinned(request_or_url: Request | str, *, timeout: float):
+def open_pinned(request_or_url: Request | str, *, timeout: float,
+                total_timeout: bool = False):
     request = request_or_url if isinstance(request_or_url, Request) else Request(str(request_or_url))
     registered_origin = _origin(request.full_url)
-    return urlopen(request, timeout=timeout,
-                   handlers=(_OriginBoundRedirectHandler(registered_origin),))
+    handlers = (_OriginBoundRedirectHandler(registered_origin),)
+    if total_timeout:
+        return _deadline_urlopen(request, timeout=timeout, handlers=handlers)
+    return build_opener(*handlers).open(request, timeout=timeout)
 
 
 def read_limited(response, max_bytes: int) -> bytes:

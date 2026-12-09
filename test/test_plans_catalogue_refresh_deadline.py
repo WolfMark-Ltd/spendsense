@@ -26,6 +26,7 @@ and ``catalogue_sources.fetch`` (maintainer pricing checks).
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import tempfile
@@ -354,6 +355,71 @@ class PlansRefreshDeadlineTests(unittest.TestCase):
         cached = live.load_cache(live.cache_path(self.data))
         self.assertEqual(cached["book"], old_book)
         self.assertEqual(cached["fetched_at"], old_fetched_at)
+
+    def test_concurrent_due_refreshes_share_one_download(self):
+        body = json.dumps({
+            "version": 1,
+            "catalogue_version": "2026-12-08.1",
+            "generated_at": "2026-12-08T00:00:00Z",
+            "plans": [{
+                "id": "shared-refresh",
+                "provider_family": "demo",
+                "name": "demo shared-refresh",
+                "price": {"amount": 10.0, "currency": "USD", "period": "month"},
+                "verification": {"status": "verified"},
+            }],
+            "sources": [],
+        }).encode()
+        entered = threading.Event()
+        release = threading.Event()
+        call_count = 0
+        call_lock = threading.Lock()
+        response = mock.MagicMock()
+        response.read.return_value = body
+        response.__enter__.return_value = response
+        response.__exit__.return_value = False
+
+        def controlled_open(*_args, **_kwargs):
+            nonlocal call_count
+            with call_lock:
+                call_count += 1
+            entered.set()
+            if not release.wait(2):
+                raise TimeoutError("test response was not released")
+            return response
+
+        second_started = threading.Event()
+        with mock.patch.object(live, "open_pinned", side_effect=controlled_open):
+            first_done, first_box, first_thread = self.start(lambda: live.fetch_central(
+                data_dir=self.data, settings={"live_updates": True}, now=1_798_765_432.0))
+            self.assertTrue(entered.wait(1), "the first refresh never started its download")
+
+            def second_refresh():
+                second_started.set()
+                return live.fetch_central(data_dir=self.data,
+                                          settings={"live_updates": True},
+                                          now=1_798_765_432.0)
+
+            second_done, second_box, second_thread = self.start(second_refresh)
+            try:
+                self.assertTrue(second_started.wait(1), "the second refresh did not start")
+                time.sleep(0.05)
+                with call_lock:
+                    self.assertEqual(call_count, 1)
+            finally:
+                release.set()
+            self.assertTrue(first_done.wait(2), "the first refresh did not finish")
+            self.assertTrue(second_done.wait(2), "the second refresh did not finish")
+        self.assertNotIn("error", first_box)
+        self.assertNotIn("error", second_box)
+        self.assertEqual(first_box["value"]["state"], "ok")
+        self.assertEqual(second_box["value"]["state"], "ok")
+        self.assertEqual(first_box["value"]["book"]["plans"][0]["id"], "shared-refresh")
+        self.assertEqual(second_box["value"]["book"]["plans"][0]["id"], "shared-refresh")
+        with call_lock:
+            self.assertEqual(call_count, 1)
+        first_thread.join(timeout=1)
+        second_thread.join(timeout=1)
 
     @unittest.skipUnless(membership_plans is not None, "FastAPI is not installed")
     def test_plans_page_refresh_is_not_pinned_by_a_background_drip(self):

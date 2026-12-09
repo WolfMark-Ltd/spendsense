@@ -146,6 +146,12 @@ def _shutdown(watcher: socket.socket) -> None:
 class _WatchedConnection:
     _deadline: _Deadline
 
+    def _configure_deadline(self, deadline: _Deadline) -> None:
+        self._deadline = deadline
+        self._watcher = None
+        self.response_class = self._deadline_response
+        self._create_connection = self._watched_socket
+
     def _watched_socket(self, address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
                         source_address=None, *args, **kwargs):
         host, port = address
@@ -189,19 +195,13 @@ class _WatchedConnection:
 class _DeadlineHTTPConnection(_WatchedConnection, http.client.HTTPConnection):
     def __init__(self, *args, deadline: _Deadline, **kwargs):
         super().__init__(*args, **kwargs)
-        self._deadline = deadline
-        self._watcher = None
-        self.response_class = self._deadline_response
-        self._create_connection = self._watched_socket
+        self._configure_deadline(deadline)
 
 
 class _DeadlineHTTPSConnection(_WatchedConnection, http.client.HTTPSConnection):
     def __init__(self, *args, deadline: _Deadline, **kwargs):
         super().__init__(*args, **kwargs)
-        self._deadline = deadline
-        self._watcher = None
-        self.response_class = self._deadline_response
-        self._create_connection = self._watched_socket
+        self._configure_deadline(deadline)
 
 
 class _DeadlineHTTPResponse(http.client.HTTPResponse):
@@ -221,6 +221,10 @@ class _DeadlineHTTPResponse(http.client.HTTPResponse):
 class _DeadlineHandlerMixin:
     _deadline: _Deadline
 
+    def __init__(self, deadline: _Deadline):
+        super().__init__()
+        self._deadline = deadline
+
     def do_open(self, http_class, req, **kwargs):
         if issubclass(http_class, http.client.HTTPSConnection):
             base = _DeadlineHTTPSConnection
@@ -235,15 +239,11 @@ class _DeadlineHandlerMixin:
 
 
 class _DeadlineHTTPHandler(_DeadlineHandlerMixin, urllib.request.HTTPHandler):
-    def __init__(self, deadline: _Deadline):
-        super().__init__()
-        self._deadline = deadline
+    pass
 
 
 class _DeadlineHTTPSHandler(_DeadlineHandlerMixin, urllib.request.HTTPSHandler):
-    def __init__(self, deadline: _Deadline):
-        super().__init__()
-        self._deadline = deadline
+    pass
 
 
 class DeadlineResponse:

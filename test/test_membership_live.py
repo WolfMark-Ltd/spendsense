@@ -168,8 +168,9 @@ class CentralFetchTests(LiveTestCase):
         self.enable()
         seen = {}
 
-        def opener(request, timeout=None):
+        def opener(request, timeout=None, total_timeout=None):
             seen["url"] = request.full_url
+            seen["total_timeout"] = total_timeout
             seen["headers"] = {key.lower(): value
                                for key, value in request.header_items()}
             return self.fake_response(feed_doc([plan("a")]))
@@ -178,6 +179,7 @@ class CentralFetchTests(LiveTestCase):
             result = live.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(result["state"], "ok")
         self.assertEqual(seen["url"], live.FEED_URL)
+        self.assertIs(seen["total_timeout"], True)
         self.assertTrue(seen["url"].startswith("https://"))
         self.assertNotIn("?", seen["url"])
         joined = (seen["url"] + " " +
@@ -216,7 +218,7 @@ class CentralFetchTests(LiveTestCase):
         self.write_cache(old, fetched_at="2026-10-01T00:00:00+00:00")
         newer = book_of(feed_doc([plan("newer")]))
 
-        def overlap(request, timeout=None):
+        def overlap(request, timeout=None, **_kwargs):
             # Another refresh succeeds while this request is in flight.
             self.write_cache(newer, fetched_at="2026-11-03T00:00:00+00:00")
             raise OSError("network down")
@@ -733,7 +735,7 @@ class StaleLiveHoldbackTests(LiveTestCase):
         response = self.fake_response(feed_doc(
             feed_plans, catalogue_version=feed_version))
 
-        def overlapping(url, timeout=None):
+        def overlapping(url, timeout=None, **_kwargs):
             target.write_text(json.dumps(
                 {"version": 1, "fetched_at": landed_at, "state": "ok",
                  "error": "", "book": landed_book}), encoding="utf-8")
