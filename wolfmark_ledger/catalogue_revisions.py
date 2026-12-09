@@ -21,6 +21,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from stat import S_ISDIR, S_ISREG
 from typing import Any, Iterable, Iterator, Mapping, Optional
 
 from . import catalogue_sources as sources_mod
@@ -451,12 +452,17 @@ STATUS_MODE = 0o644
 #: inherited so a restrictive root umask cannot hide every projection.
 STATUS_DIR_MODE = 0o755
 
-#: The revision directory must be *searchable* by the observer to ``stat`` a
-#: record by name; read and write stay with the owner. Without the execute bits
-#: a root umask of 077 creates ``revisions/`` at 0700 and the identity check can
-#: never run. Record files keep their own 0600 mode — search permission on the
-#: directory reveals names, never contents.
-REVISIONS_DIR_MODE = 0o711
+#: The revision directory must be *listable and searchable* by the observer:
+#: it enumerates ``rev-*.json`` names and then ``stat``s each record to verify
+#: the projection identity. Read and write stay with the owner, and record files
+#: keep their own 0600 mode, so the directory grants names, never contents.
+#:
+#: ``0711`` was not enough. The observer runs as an unprivileged user and the
+#: directory is root-owned, so ``glob`` silently returned no names at all and
+#: every approval became unprovable again. ``0755`` is the minimum that lets it
+#: enumerate; it is also no weaker than the ``0775`` the deployed tree already
+#: used, while the records themselves are now private.
+REVISIONS_DIR_MODE = 0o755
 
 #: Fields carried into the projection. Approval decisions, never catalogue
 #: content: the record also holds observations and the proposed price payload,
@@ -615,6 +621,9 @@ def _write_revision(path: Path, payload: Mapping[str, Any]) -> None:
     different decision.
     """
     catalogue_dir = path.parent.parent
+    _require_catalogue_directory(path.parent, "catalogue revisions directory")
+    _require_catalogue_directory(catalogue_dir / STATUS_DIR,
+                                 "catalogue revision-status directory")
     with _revision_write_lock(path):
         # Repair first, widen second: the traversal this grants lets any local
         # account open a record whose own mode is still too wide, so every
@@ -667,6 +676,10 @@ def _revision_write_lock(path: Path) -> Iterator[None]:
     real locking; a nested one in the same thread is a no-op, which keeps the
     whole read-modify-write cycle serialised without deadlocking on itself.
     """
+    if path.parent.name != REVISIONS_DIR or not _REVISION_ID_RE.fullmatch(path.stem):
+        raise ValueError("catalogue revision lock path is not a revision record")
+    _require_catalogue_directory(path.parent, "catalogue revisions directory")
+    _require_plain_lock_target(path, "catalogue revision")
     key = (threading.get_ident(), str(path))
     depth = _REVISION_LOCK_DEPTH.get(key, 0)
     if depth:
@@ -720,9 +733,10 @@ def _projection_is_readable(path: Path) -> bool:
 
     * the projection must be readable;
     * its own directory must be listable, or the observer cannot discover it;
-    * the **revisions** directory must be searchable, because the observer
-      verifies currency by ``stat``-ing the record by name. At 0700 the stat
-      fails and every perfectly matching projection is useless.
+    * the **revisions** directory must be listable *and* searchable: the
+      observer enumerates ``rev-*.json`` names and then ``stat``s the record.
+      At 0700 the stat fails; at 0711 the glob returns nothing at all, so every
+      perfectly matching projection is equally useless.
 
     Leaving the last check out is how backfill reported every record
     "unchanged" while the observer could prove nothing about any of them.
@@ -738,7 +752,7 @@ def _projection_is_readable(path: Path) -> bool:
             return False
     try:
         revisions = path.parent.parent / REVISIONS_DIR
-        if revisions.stat().st_mode & 0o111 != 0o111:
+        if revisions.stat().st_mode & 0o555 != 0o555:
             return False
     except OSError:
         return False
@@ -762,6 +776,10 @@ def backfill_revision_status(catalogue_dir: Path | str, *,
     under the per-revision lock, so a race leaves no projection at all — the
     fail-safe state — rather than a projection claiming the wrong record.
     """
+    _require_catalogue_directory(revisions_dir(catalogue_dir),
+                                 "catalogue revisions directory")
+    _require_catalogue_directory(revision_status_dir(catalogue_dir),
+                                 "catalogue revision-status directory")
     records = sorted(revisions_dir(catalogue_dir).glob("rev-*.json"))
     status_dir = revision_status_dir(catalogue_dir)
     result: dict[str, Any] = {"records": len(records), "written": 0,
@@ -839,7 +857,7 @@ def list_revisions(catalogue_dir: Path | str) -> list[dict[str, Any]]:
 
 
 def load_revision(catalogue_dir: Path | str, revision_id: str) -> dict[str, Any]:
-    path = revisions_dir(catalogue_dir) / f"{revision_id}.json"
+    path = _revision_record_path(catalogue_dir, revision_id)
     if not path.exists():
         raise KeyError(revision_id)
     return json.loads(path.read_text())
@@ -882,6 +900,7 @@ def _ensure_archive(hist: Path | str, version: str, raw_bytes: bytes) -> Path:
     never counts as a difference.
     """
     hist = Path(hist)
+    _require_catalogue_directory(hist, "catalogue history directory")
     hist.mkdir(parents=True, exist_ok=True)
     archive = hist / f"plans-{version}.json"
     if archive.exists():
@@ -1562,11 +1581,22 @@ def _read_journal(path: Path) -> Optional[dict[str, Any]]:
     A *corrupt* journal is still a marker and returns ``{}``: the caller must
     resolve it rather than start a fresh activation over the top of it. A
     missing one is simply the normal case.
+
+    A non-regular path is treated the same as a corrupt journal and is never
+    opened. A checkout can carry a symlink at this name; following it would read
+    an arbitrary file, and a FIFO would block the operator's activation. The
+    caller refuses the empty marker and leaves the path for inspection.
     """
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        mode = os.lstat(path).st_mode
     except FileNotFoundError:
         return None
+    except OSError:
+        return {}
+    if not S_ISREG(mode):
+        return {}
+    try:
+        text = path.read_text(encoding="utf-8-sig")
     except OSError:
         return {}
     try:
@@ -1642,6 +1672,115 @@ def _approval_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
     return {key: payload.get(key) for key in ("status", "decisions", "approvals")}
 
 
+def _require_catalogue_directory(path: Path | str, label: str) -> None:
+    """Refuse to read or write through a symlinked or non-directory path.
+
+    A checkout can carry a symlink at ``catalogue/revisions`` just as it can
+    carry a journal. ``lstat`` checks the final component, so a symlink is
+    refused rather than followed; a missing directory is allowed because the
+    writer creates it as a real directory inside the catalogue.
+    """
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise ValueError(f"{label} is unreadable: {exc}") from None
+    if not S_ISDIR(mode):
+        raise ValueError(f"{label} is not a real directory; refusing to use it")
+
+
+def _revision_record_path(catalogue_dir: Path | str, revision_id: str) -> Path:
+    """Build a record path only from a validated revision identifier.
+
+    The identifier is untrusted input (a CLI argument or a journal field), and
+    it is joined onto ``revisions/`` before any lock or read. Reject anything
+    that is not one ``rev-`` name, refuse a symlinked revisions directory, and
+    refuse a path that exists as a symlink, directory or FIFO. A missing record
+    is allowed through so the caller can report a normal ``KeyError``.
+    """
+    if not isinstance(revision_id, str) or not _REVISION_ID_RE.fullmatch(revision_id):
+        raise ValueError(f"invalid revision id: {revision_id!r}")
+    revisions = revisions_dir(catalogue_dir)
+    _require_catalogue_directory(revisions, "catalogue revisions directory")
+    record = revisions / f"{revision_id}.json"
+    try:
+        mode = os.lstat(record).st_mode
+    except FileNotFoundError:
+        return record
+    except OSError as exc:
+        raise ValueError(f"revision record is unreadable: {exc}") from None
+    if not S_ISREG(mode):
+        raise ValueError("revision record is not a regular file; refusing to use it")
+    return record
+
+
+def _lock_sidecar(path: Path) -> Path:
+    """The file ``filelock`` opens beside ``path``."""
+    return path.with_suffix(path.suffix + ".lock")
+
+
+def _require_plain_lock_target(path: Path, label: str) -> None:
+    """Refuse a lock sidecar that is a symlink, FIFO or directory.
+
+    ``filelock`` opens the sidecar with ``a+b``, which follows a symlink. A
+    checkout can therefore plant ``revisions/rev-…json.lock`` (or
+    ``plans.json.lock``) pointing outside the catalogue and make the next
+    operation create or open a foreign file. The shared locking module is left
+    unchanged: this check is the catalogue boundary in front of it.
+    """
+    lock = _lock_sidecar(path)
+    try:
+        mode = os.lstat(lock).st_mode
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise ValueError(f"{label} lock path is unreadable: {exc}") from None
+    if not S_ISREG(mode):
+        raise ValueError(f"{label} lock path is not a regular file; refusing to use it")
+
+
+@contextmanager
+def _catalogue_lock(target: Path) -> Iterator[Any]:
+    """The catalogue lock, refusing a planted lock-sidecar symlink first."""
+    _require_plain_lock_target(target, "catalogue")
+    with _locked(target) as handle:
+        yield handle
+
+
+def _journal_record_path(catalogue_dir: Path | str, entry: Mapping[str, Any],
+                         journal: Path) -> Path:
+    """The revision record a journal names, refused unless it is a plain record.
+
+    The journal is read from disk, so a checkout can carry one: its revision id
+    is untrusted input that recovery is about to write through. Only a ``rev-``
+    token is a single name inside ``revisions/``, the directory must be real
+    rather than a symlink, and the record itself must not be a symlink: reading
+    or replacing it would act on a file the journal points at rather than on a
+    record. ``os.replace`` swaps the final directory entry rather than following
+    it, so once the name is a single component a later write cannot leave
+    ``revisions/``.
+    """
+    revision_id = entry.get("revision_id")
+    refused = ValueError(
+        "an interrupted activation left a journal whose revision id is not a "
+        f"valid revision; inspect {journal} before activating again")
+    if not isinstance(revision_id, str) or not _REVISION_ID_RE.fullmatch(revision_id):
+        raise refused
+    revisions = revisions_dir(catalogue_dir)
+    _require_catalogue_directory(revisions, "catalogue revisions directory")
+    record_path = revisions / f"{revision_id}.json"
+    try:
+        mode = os.lstat(record_path).st_mode
+    except FileNotFoundError:
+        return record_path
+    except OSError:
+        raise refused from None
+    if not S_ISREG(mode):
+        raise refused
+    return record_path
+
+
 def _recover_interrupted_activation(catalogue_dir: Path | str, journal: Path,
                                     target: Path, *,
                                     dry_run: bool = False) -> Optional[dict[str, Any]]:
@@ -1673,7 +1812,7 @@ def _recover_interrupted_activation(catalogue_dir: Path | str, journal: Path,
             "a previous activation was interrupted and must be resolved before a "
             f"preview; run activate without --dry-run. The journal at {journal} "
             "records it and nothing has been changed")
-    record_path = revisions_dir(catalogue_dir) / f"{entry.get('revision_id') or ''}.json"
+    record_path = _journal_record_path(catalogue_dir, entry, journal)
     activated = entry.get("activated")
     previous = entry.get("previous")
     if not isinstance(activated, dict) or not isinstance(previous, dict):
@@ -1828,7 +1967,13 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
     and the disk version must still match the revision's base: decisions
     recorded against an older catalogue never apply to a newer one.
     """
-    revision = load_revision(catalogue_dir, revision_id)
+    _require_catalogue_directory(revisions_dir(catalogue_dir),
+                                 "catalogue revisions directory")
+    _require_catalogue_directory(revision_status_dir(catalogue_dir),
+                                 "catalogue revision-status directory")
+    _require_catalogue_directory(history_dir(catalogue_dir),
+                                 "catalogue history directory")
+    revision_path = _revision_record_path(catalogue_dir, revision_id)
     target = Path(catalogue_dir) / "plans.json"
     journal = _journal_path(catalogue_dir)
     # Lock order is catalogue first, then the revision: every path that needs
@@ -1837,8 +1982,11 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
     # A during recovery) deadlock. The revision lock is still held from the
     # authoritative read through both publications, so a concurrent ``approve``
     # cannot load the activated record and write it back as ``approved``.
-    with _locked(target):
-        with _revision_write_lock(revisions_dir(catalogue_dir) / f"{revision_id}.json"):
+    # The initial load is deliberately absent: recovery must validate the
+    # journal-named record first, and the authoritative read happens after
+    # recovery has resolved any half-published pair.
+    with _catalogue_lock(target):
+        with _revision_write_lock(revision_path):
             recovered = _recover_interrupted_activation(catalogue_dir, journal, target,
                                                         dry_run=dry_run)
             if recovered is not None:
@@ -1955,7 +2103,7 @@ def reconcile(catalogue_dir: Path | str, revision_id: str, *, base_version: str,
     blocking = [item["key"] for item in normalized
                 if item["materiality"] in ("material", "ambiguous")]
     target = Path(catalogue_dir) / "plans.json"
-    with _locked(target):
+    with _catalogue_lock(target):
         raw_bytes, raw = _read_raw(target)
         active = mem.load_plan_catalogue(raw)
         active_version = str(active.get("catalogue_version") or "")
@@ -2132,6 +2280,12 @@ def publishable_changes(revision: Mapping[str, Any]) -> list[dict[str, Any]]:
 def rollback(catalogue_dir: Path | str, version: str, *, by: str, dry_run: bool = False,
              reason: str = "") -> dict[str, Any]:
     """Restore an archived catalogue version as the active one."""
+    _require_catalogue_directory(revisions_dir(catalogue_dir),
+                                 "catalogue revisions directory")
+    _require_catalogue_directory(revision_status_dir(catalogue_dir),
+                                 "catalogue revision-status directory")
+    _require_catalogue_directory(history_dir(catalogue_dir),
+                                 "catalogue history directory")
     source = history_dir(catalogue_dir) / f"plans-{version}.json"
     if not source.exists():
         raise KeyError(f"no archived catalogue for version {version}")
@@ -2140,7 +2294,7 @@ def rollback(catalogue_dir: Path | str, version: str, *, by: str, dry_run: bool 
     target = Path(catalogue_dir) / "plans.json"
     # Same protection as activation: the current-catalogue read, the archive
     # guard and the restore run as one locked cycle.
-    with _locked(target):
+    with _catalogue_lock(target):
         # A pending activation may already have replaced plans.json. Archiving
         # those bytes and restoring an older version would leave an activated
         # record whose catalogue is no longer reachable by rollback, so the pair
