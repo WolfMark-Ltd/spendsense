@@ -108,6 +108,33 @@ def _usage_tokens(usage: Any) -> dict[str, int]:
     }
 
 
+def _usage_reported(usage: Any) -> int:
+    if not isinstance(usage, dict):
+        return 0
+    reported = False
+    for key in ("input_tokens", "output_tokens", "cache_read_tokens",
+                "cache_write_tokens", "reasoning_tokens", "prompt_tokens",
+                "total_tokens"):
+        if key not in usage:
+            continue
+        value = usage[key]
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            return 0
+        if isinstance(value, int) and value >= 0:
+            reported = True
+            continue
+        if isinstance(value, float) and value.is_integer() and value >= 0:
+            reported = True
+            continue
+        if isinstance(value, str) and value.strip().isdecimal():
+            reported = True
+            continue
+        return 0
+    return int(reported)
+
+
 def _usage_provenance(usage: Any) -> dict[str, int | None]:
     """Presence flags the hook supplied. Absent keys mean "not recorded"."""
     if not isinstance(usage, dict):
@@ -246,6 +273,7 @@ def _base_record(kind: str, kwargs: dict[str, Any]) -> dict[str, Any]:
         "status_code": status,
         "recorded_at": time.time(),
         "call_class": _call_class(kind, kwargs),
+        "usage_reported": _usage_reported(kwargs.get("usage")),
         **usage,
         **_usage_provenance(kwargs.get("usage")),
     }

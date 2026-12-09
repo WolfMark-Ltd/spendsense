@@ -563,26 +563,29 @@ class SharedExpenditureFixture(unittest.TestCase):
                                   route_arrangements={"OpenRouter": "included"})
         self.assertAlmostEqual(report["metered_usd"], 0.0, places=6)
 
-    def test_a_failed_call_with_no_usage_is_a_measured_zero(self):
-        # A rate-limited attempt consumed nothing, so nothing about it is
-        # unvalued: it must not keep the whole figure qualified as a lower
-        # bound. A failed call that DID consume tokens stays unvalued until a
-        # price exists, and so does a successful request whose counters never
-        # arrived — missing usage is unknown consumption, never a measured
-        # zero.
+    def test_failed_zero_usage_requires_reported_usage(self):
         failed = row(provider="opencode-zen", model="free/x", tokens=0,
-                     outcome="error")
+                     outcome="error", _usage_reported=0)
         failed["list_usd"] = None
         report = billing.classify([failed], self.profiles({}))
+        self.assertEqual(report["metered_calls"], 0)
+        self.assertEqual(report["unclassified_calls"], 1)
+
+        explicit_zero = row(provider="opencode-zen", model="free/x", tokens=0,
+                            outcome="error", _usage_reported=1)
+        explicit_zero["list_usd"] = None
+        report = billing.classify([explicit_zero], self.profiles({}))
         self.assertEqual(report["metered_calls"], 1)
         self.assertAlmostEqual(report["metered_usd"], 0.0, places=6)
         self.assertEqual(report["unclassified_calls"], 0)
+
         partial = row(provider="opencode-zen", model="free/x", tokens=500,
-                      outcome="error")
+                      outcome="error", _usage_reported=1)
         partial["list_usd"] = None
         report = billing.classify([partial], self.profiles({}))
         self.assertEqual(report["unclassified_calls"], 1)
         self.assertEqual(report["metered_calls"], 0)
+
         missing = row(provider="opencode-zen", model="free/x", tokens=0,
                       outcome="missing_usage", _missing=True)
         missing["list_usd"] = None
@@ -646,6 +649,18 @@ class RouteKindClassificationTests(unittest.TestCase):
 
     def empty_profiles(self):
         return {"profiles": [], "defaults": {}, "loaded": False, "error": ""}
+
+    def test_failed_zero_coverage_requires_explicit_usage_presence(self):
+        rows = [
+            row(value=None, tokens=0, outcome="error", _failure=True,
+                expenditure_usd=None, _usage_reported=0),
+            row(value=None, tokens=0, outcome="error", _failure=True,
+                expenditure_usd=None, _usage_reported=1),
+        ]
+        out = billing.classify(rows, self.empty_profiles())
+        self.assertEqual(out["metered_calls"], 1)
+        self.assertEqual(out["metered_usd"], 0.0)
+        self.assertEqual(out["unclassified_calls"], 1)
 
     def test_a_covered_route_classifies_without_touching_the_figures(self):
         rows = [row(provider="codex", model="gpt", value=2.0,

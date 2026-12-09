@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from wolfmark_ledger import aggregate, analytics, collector, pricing, provider_native, store
+from wolfmark_ledger.expenditure import zero_usage_row
 from wolfmark_ledger.pricing import Catalogue, Rate, Tier, load_catalogue
 
 NOW = datetime(2026, 11, 21, 12, tzinfo=timezone.utc).timestamp()
@@ -120,7 +121,8 @@ class ProvenanceContractTests(unittest.TestCase):
         legacy_schema = (store._SCHEMA.split("CREATE TABLE IF NOT EXISTS baseline")[0]
                          .replace("    cache_read_reported  INTEGER,\n", "")
                          .replace("    cache_write_reported INTEGER,\n", "")
-                         .replace("    call_class           TEXT\n", "")
+                         .replace("    call_class           TEXT,\n", "")
+                         .replace("    usage_reported       INTEGER\n", "")
                          .replace(",\n);", "\n);"))
         with closing(sqlite3.connect(self.events)) as conn, conn:
             conn.executescript(legacy_schema)
@@ -132,10 +134,12 @@ class ProvenanceContractTests(unittest.TestCase):
         with closing(sqlite3.connect(self.events)) as conn:
             columns = {row[1] for row in conn.execute('PRAGMA table_info("calls")')}
             self.assertTrue({"cache_read_reported", "cache_write_reported",
-                             "call_class"} <= columns)
+                             "call_class", "usage_reported"} <= columns)
             row = conn.execute("SELECT cache_read_reported, cache_write_reported, "
-                               "call_class FROM calls WHERE event_id='old'").fetchone()
-        self.assertEqual(row, (None, None, None), "old rows must stay unrecorded")
+                               "call_class, usage_reported FROM calls WHERE event_id='old'").fetchone()
+        self.assertEqual(row, (None, None, None, None), "old rows must stay unrecorded")
+        self.assertFalse(zero_usage_row({"outcome": "error", "_tokens": 0,
+                                         "_usage_reported": row[3]}))
 
     # -- 3. collector classification -------------------------------------
     def test_collector_classifies_main_auxiliary_and_unlabelled(self):
@@ -157,6 +161,21 @@ class ProvenanceContractTests(unittest.TestCase):
         })
         self.assertIsNone(record["cache_write_reported"])
         self.assertEqual(record["cache_write_tokens"], 0)
+
+    def test_collector_distinguishes_missing_from_explicit_zero_usage(self):
+        self.assertEqual(collector._base_record("main", {})["usage_reported"], 0)
+        self.assertEqual(collector._base_record("main", {"usage": {}})["usage_reported"], 0)
+        zero = collector._base_record("main", {"usage": {
+            "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
+            "cache_write_tokens": 0, "total_tokens": 0,
+        }})
+        self.assertEqual(zero["usage_reported"], 1)
+        self.assertEqual(zero["total_tokens"], 0)
+        malformed = collector._base_record("main", {"usage": {"total_tokens": "unknown"}})
+        self.assertEqual(malformed["usage_reported"], 0)
+        partial_malformed = collector._base_record("main", {
+            "usage": {"input_tokens": "unknown", "total_tokens": 0}})
+        self.assertEqual(partial_malformed["usage_reported"], 0)
 
     def test_collector_preserves_explicit_false_and_zero(self):
         record = collector._base_record("main", {
@@ -212,8 +231,102 @@ class ProvenanceContractTests(unittest.TestCase):
         store.record(record, path=self.events)
         with closing(sqlite3.connect(self.events)) as conn:
             row = conn.execute("SELECT cache_read_reported, cache_write_reported, "
-                               "call_class FROM calls").fetchone()
-        self.assertEqual(row, (1, None, "auxiliary"))
+                               "call_class, usage_reported FROM calls").fetchone()
+        self.assertEqual(row, (1, None, "auxiliary", 1))
+
+    def test_failed_call_expenditure_needs_reported_usage_or_other_zero_basis(self):
+        self.create_events([
+            {"event_id": "missing", "outcome": "error", "usage_reported": 0,
+             "call_class": "main"},
+            {"event_id": "explicit-zero", "outcome": "error", "usage_reported": 1,
+             "call_class": "main"},
+            {"event_id": "legacy", "outcome": "error", "call_class": "main"},
+        ])
+        report = self.summary(session_id="s1", population="all")
+        value = report["valuation"]
+        self.assertEqual(report["totals"]["calls"], 3)
+        self.assertEqual(value["expenditure_calls"], 1)
+        self.assertEqual(value["api_expenditure_usd"], 0.0)
+        included = self.summary(session_id="s1", population="all",
+                                 route_arrangements={"premium": "included"})
+        self.assertEqual(included["valuation"]["expenditure_calls"], 3)
+        self.assertEqual(included["valuation"]["api_expenditure_usd"], 0.0)
+
+    def test_failed_call_with_reported_positive_usage_keeps_tokens_unpriced(self):
+        record = collector._base_record("main", {
+            "api_request_id": "failed-total-only", "session_id": "s1",
+            "task_id": "t", "turn_id": "u", "model": "m", "provider": "premium",
+            "usage": {"total_tokens": 10},
+        })
+        record["outcome"] = "error"
+        store.record(record, path=self.events)
+        report = self.summary(session_id="s1", population="all")
+        self.assertEqual(report["totals"]["calls"], 1)
+        self.assertEqual(report["valuation"]["expenditure_calls"], 0)
+        self.assertIsNone(report["valuation"]["api_expenditure_usd"])
+
+    def test_collector_shaped_reported_zero_failure_is_measured_zero(self):
+        record = collector._base_record("main", {
+            "api_request_id": "explicit-zero-failure", "session_id": "s1",
+            "task_id": "t", "turn_id": "u", "model": "m", "provider": "premium",
+            "usage": {"input_tokens": 0, "output_tokens": 0,
+                      "cache_read_tokens": 0, "cache_write_tokens": 0,
+                      "total_tokens": 0},
+        })
+        record["outcome"] = "error"
+        store.record(record, path=self.events)
+        report = self.summary(session_id="s1", population="all")
+        self.assertEqual(report["totals"]["calls"], 1)
+        self.assertEqual(report["valuation"]["expenditure_calls"], 1)
+        self.assertEqual(report["valuation"]["api_expenditure_usd"], 0.0)
+
+    def test_30_day_population_excludes_only_the_20_unreported_failures(self):
+        session_id = "wp57-30-day-fixture"
+        with closing(sqlite3.connect(self.events)) as conn, conn:
+            conn.executescript(store._SCHEMA)
+            conn.executemany(
+                "INSERT INTO calls (event_id, ts, started_at, ended_at, session_id, "
+                "task_id, turn_id, platform, model, provider, outcome, api_call_count, "
+                "input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, "
+                "reasoning_tokens, prompt_tokens, total_tokens, recorded_at, "
+                "cache_read_reported, cache_write_reported, call_class, usage_reported) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ((f"ok-{index}", NOW - 60, NOW - 61, NOW - 60, session_id,
+                  f"task-{index}", f"turn-{index}", "desktop", "m", "premium", "ok", 1,
+                  1_000, 0, 0, 0, 0, 1_000, 1_000, NOW, 1, 1, "main", 1)
+                 for index in range(22_703)),
+            )
+        for index in range(20):
+            record = collector._base_record("main", {
+                "api_request_id": f"missing-{index}", "session_id": session_id,
+                "task_id": f"task-failed-{index}", "turn_id": f"turn-failed-{index}",
+                "started_at": NOW - 61, "ended_at": NOW - 60, "api_call_count": 1,
+                "model": "m", "provider": "premium", "aux_task": "",
+            })
+            record["outcome"] = "error"
+            store.record(record, path=self.events)
+
+        with mock.patch.object(provider_native, "lookup", return_value=None):
+            period = analytics.build_analytics_report(
+                self.events, state_db_path=self.state, days=30, now=NOW,
+                catalogue=self.book, include_previous=False,
+            )
+            session = analytics.build_session_summary(
+                self.events, session_id=session_id, population="all",
+                state_db_path=self.state, catalogue=self.book, now=NOW,
+            )
+
+        totals = period["totals"]
+        valuation = session["valuation"]
+        self.assertEqual(totals["calls"], 22_723)
+        self.assertEqual(totals["expenditure_calls"], 22_703)
+        self.assertEqual(totals["api_expenditure_basis"], "partial")
+        self.assertAlmostEqual(totals["api_expenditure_usd"], 45.406, places=6)
+        self.assertEqual(totals["list_usd"], valuation["api_equivalent_usd"])
+        self.assertEqual(totals["api_expenditure_usd"], valuation["api_expenditure_usd"])
+        self.assertEqual(totals["expenditure_calls"], valuation["expenditure_calls"])
+        self.assertEqual(session["totals"]["calls"], 22_723)
+        self.assertAlmostEqual(22_703 / 22_723, 0.99912, places=5)
 
     # -- 4. population scope ---------------------------------------------
     def test_summary_refuses_main_without_classification(self):

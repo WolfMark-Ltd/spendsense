@@ -34,7 +34,7 @@ from typing import Any, Iterable, Mapping, Optional
 
 from .aggregate import _reported
 from .atomic_file import atomic_writer
-from .expenditure import call_expenditure, zero_usage_row
+from .expenditure import FAILED_OUTCOMES, call_expenditure, zero_usage_row
 from .filelock import locked as _locked
 
 PRESENTATIONS = ("both", "spend", "api", "accounting")
@@ -605,7 +605,14 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
                 # refusal the aggregate applies to the catalogue leg.
                 catalogue_usd=None if (row.get("cache_read_defaulted")
                                        or row.get("cache_write_defaulted"))
-                else (api if api is not None else None))
+                else (api if api is not None else None),
+                failed=(bool(row.get("_failure"))
+                        or str(row.get("outcome") or "") in FAILED_OUTCOMES),
+                tokens=(row.get("_usage_tokens") if row.get("_usage_tokens") is not None
+                        else row.get("_tokens") or 0),
+                usage_reported=(row.get("_usage_reported")
+                                if row.get("_usage_reported") is not None
+                                else row.get("usage_reported")))
         if route_included or kind == "subscription_included" or exp_basis == "included":
             # Included usage: no additional expenditure; the allowance value
             # consumed stays visible as the credits figure only.
