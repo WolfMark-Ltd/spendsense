@@ -337,6 +337,20 @@ class FeedRedirectBodyTests(unittest.TestCase):
         self.assertEqual(central["items"][0]["id"], "redirect-final")
         self.assertEqual(self.feed.httpd.bytes_sent, 0)
 
+    def test_news_refresh_follows_a_relative_same_host_redirect(self):
+        final_path = "/feed/v1/news-final.json"
+        redirect = _withhold_redirect(final_path)
+        self.feed.httpd.routes["/feed/v1/news.json"] = redirect
+        self.feed.httpd.routes[final_path] = _json_response(NEWS_FEED)
+        self._enable_live_updates()
+        with mock.patch.object(news_mod, "FEED_URL", self.feed.root() + "/feed/v1/news.json"):
+            self._start(lambda: news_mod.fetch_central(force=True))
+            hits = self._assert_finished_without_redirect_body(self.feed, wait=2)
+        self.assertEqual(hits, ["/feed/v1/news.json", final_path])
+        self.assertEqual(self.box["result"]["state"], "ok")
+        self.assertEqual(self.box["result"]["feed"]["items"][0]["id"], "redirect-final")
+        redirect.release.set()
+
     def test_news_refresh_does_not_buffer_a_chunked_redirect_body(self):
         final = self.feed.root() + "/feed/v1/news-final.json"
         self.feed.httpd.routes["/feed/v1/news.json"] = _withhold_redirect(final, chunked=True)
