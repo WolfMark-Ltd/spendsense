@@ -21,6 +21,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any, Iterable, Iterator, Mapping, Optional
 
 from . import catalogue_sources as sources_mod
@@ -1642,6 +1643,36 @@ def _approval_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
     return {key: payload.get(key) for key in ("status", "decisions", "approvals")}
 
 
+def _journal_record_path(catalogue_dir: Path | str, entry: Mapping[str, Any],
+                         journal: Path) -> Path:
+    """The revision record a journal names, refused unless it is a plain record.
+
+    The journal is read from disk, so a checkout can carry one: its revision id
+    is untrusted input that recovery is about to write through. Only a ``rev-``
+    token is a single name inside ``revisions/``, and the record itself must not
+    be a symlink: reading or replacing it would act on a file the journal points
+    at rather than on a record. ``os.replace`` swaps the final directory entry
+    rather than following it, so once the name is a single component a later
+    write cannot leave ``revisions/``.
+    """
+    revision_id = entry.get("revision_id")
+    refused = ValueError(
+        "an interrupted activation left a journal whose revision id is not a "
+        f"valid revision; inspect {journal} before activating again")
+    if not isinstance(revision_id, str) or not _REVISION_ID_RE.fullmatch(revision_id):
+        raise refused
+    record_path = revisions_dir(catalogue_dir) / f"{revision_id}.json"
+    try:
+        mode = os.lstat(record_path).st_mode
+    except FileNotFoundError:
+        return record_path
+    except OSError:
+        raise refused from None
+    if not S_ISREG(mode):
+        raise refused
+    return record_path
+
+
 def _recover_interrupted_activation(catalogue_dir: Path | str, journal: Path,
                                     target: Path, *,
                                     dry_run: bool = False) -> Optional[dict[str, Any]]:
@@ -1673,7 +1704,7 @@ def _recover_interrupted_activation(catalogue_dir: Path | str, journal: Path,
             "a previous activation was interrupted and must be resolved before a "
             f"preview; run activate without --dry-run. The journal at {journal} "
             "records it and nothing has been changed")
-    record_path = revisions_dir(catalogue_dir) / f"{entry.get('revision_id') or ''}.json"
+    record_path = _journal_record_path(catalogue_dir, entry, journal)
     activated = entry.get("activated")
     previous = entry.get("previous")
     if not isinstance(activated, dict) or not isinstance(previous, dict):
