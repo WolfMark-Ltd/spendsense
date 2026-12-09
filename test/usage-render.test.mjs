@@ -182,6 +182,33 @@ test('read benefit refuses absent or indeterminate values and preserves directio
   }
 })
 
+test('Cache economics colours read-benefit fallbacks only when their basis establishes the sign', async () => {
+  const cases = [
+    { value: 1, basis: 'exact', tone: 'wm-good' },
+    { value: -1, basis: 'exact', tone: 'wm-warn' },
+    { value: 1, basis: 'upper_bound', tone: 'wm-dim' },
+    { value: -1, basis: 'lower_bound', tone: 'wm-dim' },
+    { value: -1, basis: 'upper_bound', tone: 'wm-warn' },
+    { value: 1, basis: 'lower_bound', tone: 'wm-good' },
+    { value: 0, basis: 'exact', tone: 'wm-dim' },
+  ]
+  for (const item of cases) {
+    const data = usageAnalytics('partial')
+    const economics = { ...data.totals.economics,
+      read_benefit_usd: item.value, read_benefit_basis: item.basis }
+    data.economics = economics
+    data.totals.economics = economics
+    const container = await boot({ analyticsData: data })
+    const panel = [...container.querySelectorAll('.wm-panel')].find(el =>
+      flat(el.querySelector('h2')?.textContent) === T.I18N.en.usageEconTitle)
+    const value = panel?.querySelector('.wm-econ-value')
+    assert.equal(value?.classList.contains(item.tone), true,
+      `${item.basis} ${item.value}: read-benefit headline uses ${item.tone}`)
+    assert.deepEqual(['wm-good','wm-warn','wm-dim'].filter(tone => value?.classList.contains(tone)), [item.tone],
+      `${item.basis} ${item.value}: headline has only its basis-aware tone`)
+  }
+})
+
 test('Usage keeps its headline to API-equivalent, read benefit and tokens, in both languages', async () => {
   for (const locale of LOCALES) {
     const container = await boot({ locale })

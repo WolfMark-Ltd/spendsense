@@ -4864,8 +4864,9 @@ function AnalyticsEconomics({data}) {
     ? t('usageEconNetSavings') : t('readBenefitLabel')
   const value = showNetSavings ? analyticsSavingsDisplay(e,t) : readBenefitDisplay(t,readBenefit)
   const tone = showNetSavings ? analyticsSavingsTone(e)
-    : !readBenefit.available || readBenefit.value === 0 ? 'wm-dim'
-      : readBenefit.value < 0 ? 'wm-warn' : 'wm-good'
+    : readBenefit.available ? analyticsSavingsTone({
+      savings_usd: readBenefit.value, savings_basis: readBenefit.basis,
+    }) : 'wm-dim'
   const coverage = Number.isSafeInteger(e.covered_calls) && Number.isSafeInteger(data.totals?.calls)
     ? t('usageEconNetCoverage', e.covered_calls, data.totals.calls, fmtTokens(e.covered_tokens)) : null
   const basis = showNetSavings ? e.savings_basis : readBenefit.basis
