@@ -26,7 +26,7 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from . import discovery
 from . import membership as mem
@@ -34,6 +34,7 @@ from . import news_briefing
 from . import store as usage_store
 from .atomic_file import atomic_writer
 from .filelock import locked as _locked
+from .pinned_http import open_pinned
 from .pricing import PROVIDER_ALIASES, Catalogue
 
 NEWS_VERSION = 1
@@ -1454,7 +1455,7 @@ def fetch_central(*, data_dir: Optional[Path | str] = None,
     request = Request(FEED_URL, headers={"Accept": "application/json",
                                          "User-Agent": "SpendSense-News"})
     try:
-        with urlopen(request, timeout=FEED_TIMEOUT) as response:  # noqa: S310 - fixed https host
+        with open_pinned(request, timeout=FEED_TIMEOUT, total_timeout=True) as response:
             body = response.read(FEED_MAX_BYTES + 1)
         if len(body) > FEED_MAX_BYTES:
             raise ValueError("feed exceeds the size cap")

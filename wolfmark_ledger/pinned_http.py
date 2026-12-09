@@ -6,18 +6,20 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .deadline_http import urlopen as _deadline_urlopen
+
 
 def _origin(url: str) -> tuple[str, str, int]:
     parts = urlsplit(str(url))
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError("pricing URL must have an HTTP or HTTPS origin")
+        raise ValueError("URL must have an HTTP or HTTPS origin")
     if parts.username is not None or parts.password is not None:
-        raise ValueError("pricing URL must not include credentials")
+        raise ValueError("URL must not include credentials")
     try:
         port = parts.port
     except ValueError as exc:
-        raise ValueError("pricing URL has an invalid port") from exc
+        raise ValueError("URL has an invalid port") from exc
     if port is None:
         port = 443 if scheme == "https" else 80
     return scheme, parts.hostname.lower(), port
@@ -49,7 +51,7 @@ class _OriginBoundRedirectHandler(HTTPRedirectHandler):
             target_origin = None
         if target_origin != self.registered_origin:
             error = HTTPError(
-                req.full_url, code, "pricing redirect left the registered origin", headers,
+                req.full_url, code, "redirect left the registered origin", headers,
                 BytesIO())
             error.close()
             raise error
@@ -67,11 +69,14 @@ class _OriginBoundRedirectHandler(HTTPRedirectHandler):
     http_error_308 = http_error_302
 
 
-def open_pinned(request_or_url: Request | str, *, timeout: float):
+def open_pinned(request_or_url: Request | str, *, timeout: float,
+                total_timeout: bool = False):
     request = request_or_url if isinstance(request_or_url, Request) else Request(str(request_or_url))
     registered_origin = _origin(request.full_url)
-    opener = build_opener(_OriginBoundRedirectHandler(registered_origin))
-    return opener.open(request, timeout=timeout)
+    handlers = (_OriginBoundRedirectHandler(registered_origin),)
+    if total_timeout:
+        return _deadline_urlopen(request, timeout=timeout, handlers=handlers)
+    return build_opener(*handlers).open(request, timeout=timeout)
 
 
 def read_limited(response, max_bytes: int) -> bytes:

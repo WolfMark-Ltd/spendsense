@@ -21,11 +21,12 @@ from pathlib import Path
 from threading import Lock, Thread
 from time import monotonic
 from typing import Any, Mapping, Optional
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from . import membership as mem
 from . import news as news_mod
 from .filelock import locked as _locked
+from .pinned_http import open_pinned
 # The cache helpers live in wolfmark_ledger.news so the two feeds share one
 # atomic read/write discipline rather than a copy that could drift.
 from .news import _atomic_write_json, _now_iso, _read_json, _resolve
@@ -234,10 +235,11 @@ def fetch_central(*, data_dir: Optional[Path | str] = None,
     vocabulary as the news central fetch: ``ok``, ``stale``, ``error``,
     ``disabled`` or ``disabled_cached``. Any failure keeps the previous
     cache and reports the error; the bundled catalogue is unaffected.
-    When another refresh lands newer data mid-flight, the write is
-    re-checked against the latest cache under the lock: a failed fetch
-    adopts that cache, and a successful fetch keeps it when the freshly
-    fetched catalogue is older.
+    ``FEED_TIMEOUT`` bounds the whole download. A separate refresh lock
+    serialises fetch attempts while leaving the plans-cache lock free for
+    readers and writers during network I/O. After a successful download,
+    the cache is re-checked under its lock so an older catalogue cannot
+    replace newer data.
     """
     import time as _time
 
@@ -252,17 +254,22 @@ def fetch_central(*, data_dir: Optional[Path | str] = None,
             return {"book": cached["book"], "fetched_at": cached["fetched_at"],
                     "state": "disabled_cached", "error": ""}
         return {"book": None, "fetched_at": "", "state": "disabled", "error": ""}
-    with _locked(target):
+    cached = load_cache(target)
+    if not force and not refresh_is_due(data_dir=data_dir, settings=settings, now=moment):
+        return {"book": cached.get("book"), "fetched_at": cached.get("fetched_at") or "",
+                "state": cached.get("state") or "ok", "error": cached.get("error") or ""}
+    refresh_lock = target.with_name(target.name + ".refresh")
+    with _locked(refresh_lock):
         cached = load_cache(target)
         if not force and not refresh_is_due(data_dir=data_dir, settings=settings, now=moment):
             return {"book": cached.get("book"), "fetched_at": cached.get("fetched_at") or "",
                     "state": cached.get("state") or "ok", "error": cached.get("error") or ""}
         request = Request(FEED_URL, headers={"Accept": "application/json",
                                              "User-Agent": "SpendSense-Plans"})
-        fetched_ok = True
         fetched: dict[str, Any] = {}
+        failure: Optional[Exception] = None
         try:
-            with urlopen(request, timeout=FEED_TIMEOUT) as response:  # noqa: S310 - fixed https host
+            with open_pinned(request, timeout=FEED_TIMEOUT, total_timeout=True) as response:
                 body = response.read(FEED_MAX_BYTES + 1)
             if len(body) > FEED_MAX_BYTES:
                 raise ValueError("feed exceeds the size cap")
@@ -271,44 +278,46 @@ def fetch_central(*, data_dir: Optional[Path | str] = None,
                 raise ValueError("; ".join(problems) or "invalid feed")
             fetched = {"book": book, "problems": problems}
         except Exception as exc:  # noqa: BLE001 - any fetch failure keeps bundled plans working
-            fetched_ok = False
+            failure = exc
             log.warning("spend-sense: plans feed fetch failed: %s", exc)
-            current = load_cache(target)
-            current_book = current.get("book")
-            cached_book = cached.get("book")
-            if (isinstance(current_book, dict) and current_book.get("plans")
-                    and (not isinstance(cached_book, dict) or not cached_book.get("plans")
-                         or compare_catalogue_versions(
-                             current_book.get("catalogue_version"),
-                             cached_book.get("catalogue_version")) != -1)):
-                cached = current
-            payload = {"version": PLANS_FEED_VERSION,
-                       "fetched_at": cached.get("fetched_at") or "",
-                       "checked_at": _now_iso(moment),
-                       "state": "stale" if cached.get("book") else "error",
-                       "error": f"central catalogue unavailable ({type(exc).__name__})",
-                       "book": cached.get("book")}
-        if fetched_ok:
-            current = load_cache(target)
-            current_book = current.get("book")
-            if (isinstance(current_book, dict) and current_book.get("plans")
-                    and compare_catalogue_versions(
-                        fetched["book"].get("catalogue_version"),
-                        current_book.get("catalogue_version")) == -1):
-                # The feed regressed, or an overlapping refresh already
-                # cached something newer: keep the newest known-good copy
-                # instead of writing older data. fetched_at stays put.
+        with _locked(target):
+            if failure is not None:
+                current = load_cache(target)
+                current_book = current.get("book")
+                cached_book = cached.get("book")
+                if (isinstance(current_book, dict) and current_book.get("plans")
+                        and (not isinstance(cached_book, dict) or not cached_book.get("plans")
+                             or compare_catalogue_versions(
+                                 current_book.get("catalogue_version"),
+                                 cached_book.get("catalogue_version")) != -1)):
+                    if current != cached and current.get("state") == "ok":
+                        return {"book": current_book, "fetched_at": current.get("fetched_at") or "",
+                                "state": "ok", "error": current.get("error") or ""}
+                    cached = current
                 payload = {"version": PLANS_FEED_VERSION,
-                           "fetched_at": current.get("fetched_at") or "",
+                           "fetched_at": cached.get("fetched_at") or "",
                            "checked_at": _now_iso(moment),
-                           "state": "ok", "error": "", "book": current_book}
+                           "state": "stale" if cached.get("book") else "error",
+                           "error": f"central catalogue unavailable ({type(failure).__name__})",
+                           "book": cached.get("book")}
             else:
-                payload = {"version": PLANS_FEED_VERSION,
-                           "fetched_at": _now_iso(moment),
-                           "checked_at": _now_iso(moment),
-                           "state": "ok",
-                           "error": "; ".join(fetched["problems"]),
-                           "book": fetched["book"]}
-        _atomic_write_json(target, payload)
-    return {"book": payload["book"], "fetched_at": payload["fetched_at"],
-            "state": payload["state"], "error": payload["error"]}
+                current = load_cache(target)
+                current_book = current.get("book")
+                if (isinstance(current_book, dict) and current_book.get("plans")
+                        and compare_catalogue_versions(
+                            fetched["book"].get("catalogue_version"),
+                            current_book.get("catalogue_version")) == -1):
+                    payload = {"version": PLANS_FEED_VERSION,
+                               "fetched_at": current.get("fetched_at") or "",
+                               "checked_at": _now_iso(moment),
+                               "state": "ok", "error": "", "book": current_book}
+                else:
+                    payload = {"version": PLANS_FEED_VERSION,
+                               "fetched_at": _now_iso(moment),
+                               "checked_at": _now_iso(moment),
+                               "state": "ok",
+                               "error": "; ".join(fetched["problems"]),
+                               "book": fetched["book"]}
+            _atomic_write_json(target, payload)
+        return {"book": payload["book"], "fetched_at": payload["fetched_at"],
+                "state": payload["state"], "error": payload["error"]}

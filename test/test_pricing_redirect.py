@@ -35,8 +35,24 @@ from urllib.request import Request
 from unittest import mock
 
 from wolfmark_ledger import catalogue_sources as S
+from wolfmark_ledger import pinned_http
 from wolfmark_ledger.pinned_http import _OriginBoundRedirectHandler, _origin, open_pinned
 from wolfmark_ledger import source_check as C
+
+
+class PinnedOpenerDeadlineTests(unittest.TestCase):
+    def test_total_deadline_is_opt_in(self):
+        response = object()
+        opener = mock.Mock()
+        opener.open.return_value = response
+        with (mock.patch.object(pinned_http, "build_opener", return_value=opener) as build_opener,
+              mock.patch.object(pinned_http, "_deadline_urlopen") as deadline_urlopen):
+            result = open_pinned("https://catalogue.example/pricing", timeout=20)
+        self.assertIs(result, response)
+        build_opener.assert_called_once()
+        opener.open.assert_called_once()
+        self.assertEqual(opener.open.call_args.kwargs["timeout"], 20)
+        deadline_urlopen.assert_not_called()
 
 ROOT = Path(__file__).resolve().parent.parent
 CATALOGUE = ROOT / "catalogue"

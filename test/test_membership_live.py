@@ -149,7 +149,7 @@ class LoadCacheTests(LiveTestCase):
 
 class CentralFetchTests(LiveTestCase):
     def test_disabled_makes_no_request(self):
-        with mock.patch.object(live, "urlopen") as opener:
+        with mock.patch.object(live, "open_pinned") as opener:
             result = live.fetch_central(data_dir=self.data, now=NOW)
         opener.assert_not_called()
         self.assertEqual(result["state"], "disabled")
@@ -158,7 +158,7 @@ class CentralFetchTests(LiveTestCase):
     def test_disabled_serves_cache_without_request(self):
         book = book_of(feed_doc([plan("a")]))
         self.write_cache(book)
-        with mock.patch.object(live, "urlopen") as opener:
+        with mock.patch.object(live, "open_pinned") as opener:
             result = live.fetch_central(data_dir=self.data, now=NOW)
         opener.assert_not_called()
         self.assertEqual(result["state"], "disabled_cached")
@@ -168,16 +168,18 @@ class CentralFetchTests(LiveTestCase):
         self.enable()
         seen = {}
 
-        def opener(request, timeout=None):
+        def opener(request, timeout=None, total_timeout=None):
             seen["url"] = request.full_url
+            seen["total_timeout"] = total_timeout
             seen["headers"] = {key.lower(): value
                                for key, value in request.header_items()}
             return self.fake_response(feed_doc([plan("a")]))
 
-        with mock.patch.object(live, "urlopen", side_effect=opener):
+        with mock.patch.object(live, "open_pinned", side_effect=opener):
             result = live.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(result["state"], "ok")
         self.assertEqual(seen["url"], live.FEED_URL)
+        self.assertIs(seen["total_timeout"], True)
         self.assertTrue(seen["url"].startswith("https://"))
         self.assertNotIn("?", seen["url"])
         joined = (seen["url"] + " " +
@@ -189,12 +191,12 @@ class CentralFetchTests(LiveTestCase):
 
     def test_successful_fetch_cached(self):
         self.enable()
-        with mock.patch.object(live, "urlopen", return_value=self.fake_response(
+        with mock.patch.object(live, "open_pinned", return_value=self.fake_response(
                 feed_doc([plan("a")]))):
             first = live.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(first["state"], "ok")
         self.assertTrue((self.data / live.CACHE_NAME).exists())
-        with mock.patch.object(live, "urlopen") as opener:
+        with mock.patch.object(live, "open_pinned") as opener:
             second = live.fetch_central(data_dir=self.data, now=NOW + 60)
         opener.assert_not_called()
         self.assertEqual(second["state"], "ok")
@@ -204,7 +206,7 @@ class CentralFetchTests(LiveTestCase):
         self.enable()
         old = book_of(feed_doc([plan("old")]))
         self.write_cache(old, fetched_at="2026-10-01T00:00:00+00:00")
-        with mock.patch.object(live, "urlopen", return_value=self.fake_response(
+        with mock.patch.object(live, "open_pinned", return_value=self.fake_response(
                 feed_doc([plan("new")]))):
             result = live.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(result["state"], "ok")
@@ -216,12 +218,12 @@ class CentralFetchTests(LiveTestCase):
         self.write_cache(old, fetched_at="2026-10-01T00:00:00+00:00")
         newer = book_of(feed_doc([plan("newer")]))
 
-        def overlap(request, timeout=None):
+        def overlap(request, timeout=None, **_kwargs):
             # Another refresh succeeds while this request is in flight.
             self.write_cache(newer, fetched_at="2026-11-03T00:00:00+00:00")
             raise OSError("network down")
 
-        with mock.patch.object(live, "urlopen", side_effect=overlap):
+        with mock.patch.object(live, "open_pinned", side_effect=overlap):
             result = live.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(result["book"]["plans"][0]["id"], "newer")
         kept = live.load_cache(live.cache_path(self.data))
@@ -235,7 +237,7 @@ class CentralFetchTests(LiveTestCase):
         old = book_of(feed_doc([plan("old")]))
         fresh = datetime.fromtimestamp(NOW - 60, timezone.utc).isoformat()
         self.write_cache(old, fetched_at=fresh)
-        with mock.patch.object(live, "urlopen", return_value=self.fake_response(
+        with mock.patch.object(live, "open_pinned", return_value=self.fake_response(
                 feed_doc([plan("new")]))):
             result = live.fetch_central(data_dir=self.data, now=NOW,
                                         force=True)
@@ -250,7 +252,7 @@ class CentralFetchTests(LiveTestCase):
         response.read.return_value = b"x" * (live.FEED_MAX_BYTES + 1)
         response.__enter__.return_value = response
         response.__exit__.return_value = False
-        with mock.patch.object(live, "urlopen", return_value=response):
+        with mock.patch.object(live, "open_pinned", return_value=response):
             result = live.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(result["state"], "stale")
         self.assertEqual(result["book"]["plans"][0]["id"], "old")
@@ -262,7 +264,7 @@ class CentralFetchTests(LiveTestCase):
         response.read.return_value = b"x" * (live.FEED_MAX_BYTES + 1)
         response.__enter__.return_value = response
         response.__exit__.return_value = False
-        with mock.patch.object(live, "urlopen", return_value=response):
+        with mock.patch.object(live, "open_pinned", return_value=response):
             result = live.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(result["state"], "error")
         self.assertIsNone(result["book"])
@@ -271,7 +273,7 @@ class CentralFetchTests(LiveTestCase):
         self.enable()
         old = book_of(feed_doc([plan("old")]))
         self.write_cache(old, fetched_at="2026-10-01T00:00:00+00:00")
-        with mock.patch.object(live, "urlopen", return_value=self.fake_response(
+        with mock.patch.object(live, "open_pinned", return_value=self.fake_response(
                 {"version": 1, "plans": "nope"})):
             result = live.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(result["state"], "stale")
@@ -281,7 +283,7 @@ class CentralFetchTests(LiveTestCase):
         self.enable()
         old = book_of(feed_doc([plan("old")]))
         self.write_cache(old, fetched_at="2026-10-01T00:00:00+00:00")
-        with mock.patch.object(live, "urlopen",
+        with mock.patch.object(live, "open_pinned",
                                side_effect=OSError("offline")):
             result = live.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(result["state"], "stale")
@@ -290,7 +292,7 @@ class CentralFetchTests(LiveTestCase):
 
     def test_network_failure_without_cache_is_error(self):
         self.enable()
-        with mock.patch.object(live, "urlopen",
+        with mock.patch.object(live, "open_pinned",
                                side_effect=OSError("offline")):
             result = live.fetch_central(data_dir=self.data, now=NOW)
         self.assertEqual(result["state"], "error")
@@ -346,7 +348,7 @@ class PlansPayloadTests(LiveTestCase):
 
     def test_refresh_without_fetch_makes_no_request(self):
         self.enable()
-        with mock.patch.object(live, "urlopen") as opener:
+        with mock.patch.object(live, "open_pinned") as opener:
             payload = api.refresh_plans_payload(data_dir=self.data,
                                                 now=NOW, fetch=False)
         opener.assert_not_called()
@@ -355,7 +357,7 @@ class PlansPayloadTests(LiveTestCase):
 
     def test_refresh_fetches_then_serves_live(self):
         self.enable()
-        with mock.patch.object(live, "urlopen", return_value=self.fake_response(
+        with mock.patch.object(live, "open_pinned", return_value=self.fake_response(
                 {"version": 1, "catalogue_version": "live-2",
                  "generated_at": "2026-11-01T00:00:00Z",
                  "plans": [plan("live-plan", family="live")],
@@ -367,7 +369,7 @@ class PlansPayloadTests(LiveTestCase):
 
     def test_refresh_failure_keeps_bundled(self):
         self.enable()
-        with mock.patch.object(live, "urlopen",
+        with mock.patch.object(live, "open_pinned",
                                side_effect=OSError("offline")):
             payload = api.refresh_plans_payload(data_dir=self.data, now=NOW)
         self.assertEqual(payload["source"], "bundled")
@@ -665,7 +667,7 @@ class StaleLiveHoldbackTests(LiveTestCase):
     def test_refresh_with_older_feed_serves_bundled(self):
         self.enable()
         with mock.patch.object(
-                live, "urlopen",
+                live, "open_pinned",
                 return_value=self.fake_response(feed_doc(
                     [plan("live-plan", family="live")]))):
             with mock.patch.object(api, "load_plans",
@@ -681,7 +683,7 @@ class StaleLiveHoldbackTests(LiveTestCase):
         self.write_cache(self.cached("2026-11-05.1"),
                          fetched_at="2026-11-04T00:00:00+00:00")
         with mock.patch.object(
-                live, "urlopen",
+                live, "open_pinned",
                 return_value=self.fake_response(feed_doc(
                     [plan("older-plan", family="live")]))):
             result = live.fetch_central(data_dir=self.data, now=NOW,
@@ -698,7 +700,7 @@ class StaleLiveHoldbackTests(LiveTestCase):
         self.write_cache(self.cached("2026-10-31.1"),
                          fetched_at="2026-10-01T00:00:00+00:00")
         with mock.patch.object(
-                live, "urlopen",
+                live, "open_pinned",
                 return_value=self.fake_response(feed_doc(
                     [plan("newer-plan", family="live")],
                     catalogue_version="2026-11-05.1"))):
@@ -713,7 +715,7 @@ class StaleLiveHoldbackTests(LiveTestCase):
         self.write_cache(self.cached("2026-10-31.1"),
                          fetched_at="2026-10-01T00:00:00+00:00")
         with mock.patch.object(
-                live, "urlopen",
+                live, "open_pinned",
                 return_value=self.fake_response(feed_doc(
                     [plan("same-plan", family="live")]))):
             result = live.fetch_central(data_dir=self.data, now=NOW,
@@ -733,13 +735,13 @@ class StaleLiveHoldbackTests(LiveTestCase):
         response = self.fake_response(feed_doc(
             feed_plans, catalogue_version=feed_version))
 
-        def overlapping(url, timeout=None):
+        def overlapping(url, timeout=None, **_kwargs):
             target.write_text(json.dumps(
                 {"version": 1, "fetched_at": landed_at, "state": "ok",
                  "error": "", "book": landed_book}), encoding="utf-8")
             return response
 
-        with mock.patch.object(live, "urlopen", side_effect=overlapping):
+        with mock.patch.object(live, "open_pinned", side_effect=overlapping):
             result = live.fetch_central(data_dir=self.data, now=NOW,
                                         force=True)
         return result, live.load_cache(target)
@@ -826,7 +828,7 @@ class BackgroundRefreshTests(LiveTestCase):
                           encoding="utf-8")
         older_feed = feed_doc([plan("older-live-plan", family="live", amount=99.0)],
                               catalogue_version="2026-11-06.1")
-        with mock.patch.object(live, "urlopen", return_value=self.fake_response(older_feed)):
+        with mock.patch.object(live, "open_pinned", return_value=self.fake_response(older_feed)):
             result = live.fetch_central(data_dir=self.data,
                                         settings={"live_updates": True}, now=NOW,
                                         force=True)
@@ -841,7 +843,7 @@ class BackgroundRefreshTests(LiveTestCase):
     def test_usable_validation_warning_keeps_the_success_refresh_window(self):
         plans = [plan(f"live-plan-{index}", family="live", amount=99.0)
                  for index in range(live.FEED_MAX_ITEMS + 1)]
-        with mock.patch.object(live, "urlopen",
+        with mock.patch.object(live, "open_pinned",
                                return_value=self.fake_response(feed_doc(plans))):
             result = live.fetch_central(data_dir=self.data,
                                         settings={"live_updates": True}, now=NOW)
@@ -932,7 +934,7 @@ class BackgroundRefreshTests(LiveTestCase):
             self.assertFalse(live.refresh_pending(self.data))
 
         with mock.patch.object(live, "monotonic", side_effect=lambda: clock[0]), \
-                mock.patch.object(live, "urlopen", side_effect=open_feed), \
+                mock.patch.object(live, "open_pinned", side_effect=open_feed), \
                 mock.patch.object(live, "_atomic_write_json", side_effect=OSError("disk full")):
             self.assertTrue(live.queue_due_refresh(data_dir=self.data))
             self.assertTrue(opened.wait(timeout=2))
@@ -962,7 +964,7 @@ class BackgroundRefreshTests(LiveTestCase):
         }
         store.save_account(account, membership_path)
         before = membership_path.read_bytes()
-        with mock.patch.object(live, "urlopen",
+        with mock.patch.object(live, "open_pinned",
                                return_value=self.fake_response(feed_doc([plan("new-plan")]))):
             result = live.fetch_central(data_dir=self.data,
                                         settings={"live_updates": True}, now=NOW)
