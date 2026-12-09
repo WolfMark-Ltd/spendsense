@@ -26,6 +26,7 @@ and ``catalogue_sources.fetch`` (maintainer pricing checks).
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import socket
@@ -62,12 +63,18 @@ BODY_LENGTH = 4000
 class _DripServer:
     """HTTP/1.1 peer that trickles a fixed-length body, one byte at a time."""
 
-    def __init__(self, *, gap, length, redirect_to=None):
+    def __init__(self, *, gap, length, redirect_to=None, slow_headers=False,
+                 close_delimited=False):
         self.gap = gap
         self.length = length
         self.redirect_to = redirect_to
+        self.slow_headers = slow_headers
+        self.close_delimited = close_delimited
         self.bytes_sent = 0
+        self.header_bytes_sent = 0
+        self.header_bytes_total = 0
         self.got_request = threading.Event()
+        self.headers_started = threading.Event()
         self.body_started = threading.Event()
         self._stop = threading.Event()
         self._clients = []
@@ -125,7 +132,8 @@ class _DripServer:
                     return
                 data += chunk
             self.got_request.set()
-            if self.redirect_to:
+            request_target = data.split(b" ", 2)[1].decode("ascii", "replace")
+            if self.redirect_to and request_target != self.redirect_to:
                 location = self.redirect_to
                 message = (
                     "HTTP/1.1 302 Found\r\n"
@@ -135,13 +143,35 @@ class _DripServer:
                 )
                 conn.sendall(message.encode("ascii"))
                 return
+            length_line = "" if self.close_delimited else f"Content-Length: {self.length}\r\n"
             header = (
                 "HTTP/1.1 200 OK\r\n"
                 "Content-Type: application/json\r\n"
-                f"Content-Length: {self.length}\r\n"
+                f"{length_line}"
                 "Connection: close\r\n\r\n"
             )
-            conn.sendall(header.encode("ascii"))
+            if self.slow_headers:
+                first = b"HTTP/1.1 200 OK\r\nX-Drip: "
+                rest = ("\r\nContent-Type: application/json\r\n"
+                        f"Content-Length: {self.length}\r\n"
+                        "Connection: close\r\n\r\n").encode("ascii")
+                self.header_bytes_total = len(first) + 128 + len(rest)
+                self.headers_started.set()
+                conn.sendall(first)
+                self.header_bytes_sent += len(first)
+                for _ in range(128):
+                    if self._stop.wait(self.gap):
+                        return
+                    conn.sendall(b"x")
+                    self.header_bytes_sent += 1
+                conn.sendall(rest)
+                self.header_bytes_sent += len(rest)
+            else:
+                encoded_header = header.encode("ascii")
+                self.headers_started.set()
+                conn.sendall(encoded_header)
+                self.header_bytes_sent = len(encoded_header)
+                self.header_bytes_total = len(encoded_header)
             conn.settimeout(None)
             conn.sendall(b"{")
             self.bytes_sent += 1
@@ -189,8 +219,116 @@ class PlansRefreshDeadlineTests(unittest.TestCase):
         self.servers.append(server)
         return server
 
+    def slow_header_server(self):
+        server = _DripServer(gap=GAP, length=BODY_LENGTH, slow_headers=True)
+        self.servers.append(server)
+        return server
+
+    def close_delimited_server(self):
+        server = _DripServer(gap=0.15, length=8, close_delimited=True)
+        self.servers.append(server)
+        return server
+
     def feed(self, url):
         return mock.patch.multiple(live, FEED_URL=url, FEED_TIMEOUT=DEADLINE)
+
+    def test_https_proxy_connect_keeps_deadline_watcher_until_final_response(self):
+        proxy_socket, peer = socket.socketpair()
+        self.addCleanup(peer.close)
+        self.addCleanup(proxy_socket.close)
+        deadline = deadline_http._Deadline(2)
+        self.addCleanup(deadline.finish)
+        connection = deadline_http._DeadlineHTTPSConnection("proxy.test", deadline=deadline)
+        connection.sock = proxy_socket
+        watcher = deadline.watch(proxy_socket)
+        connection._watcher = watcher
+
+        def proxy_connect(conn):
+            response = conn.response_class(conn.sock, method="CONNECT")
+            self.assertIsNone(response._watcher)
+            response.close()
+            self.assertIn(watcher, deadline._watched)
+
+        with mock.patch.object(http.client.HTTPSConnection, "_tunnel", proxy_connect):
+            connection._tunnel()
+
+        self.assertFalse(connection._tunneling)
+        response = connection.response_class(proxy_socket)
+        self.assertIs(response._watcher, watcher)
+        response.close()
+        self.assertNotIn(watcher, deadline._watched)
+
+    def test_https_handshake_uses_remaining_budget_after_tcp_connect(self):
+        deadline = deadline_http._Deadline(2)
+        self.addCleanup(deadline.finish)
+        connection = deadline_http._DeadlineHTTPSConnection("feed.test", deadline=deadline)
+        raw_socket = mock.Mock()
+        tls_socket = mock.Mock()
+        context = mock.Mock()
+        context.wrap_socket.return_value = tls_socket
+        connection._context = context
+
+        def tcp_connect(conn):
+            conn.sock = raw_socket
+            time.sleep(0.05)
+
+        with mock.patch.object(http.client.HTTPConnection, "connect", tcp_connect):
+            connection.connect()
+
+        timeout = raw_socket.settimeout.call_args.args[0]
+        self.assertGreater(timeout, 0)
+        self.assertLess(timeout, 2)
+        context.wrap_socket.assert_called_once_with(
+            raw_socket, server_hostname="feed.test")
+        self.assertIs(connection.sock, tls_socket)
+
+    def test_close_delimited_response_read1_and_read_keep_one_read_semantics(self):
+        server = self.close_delimited_server()
+        with deadline_http.urlopen(server.url, timeout=3) as response:
+            self.assertTrue(server.body_started.wait(1), "the close-delimited body did not start")
+            first = response.read1()
+            self.assertTrue(first)
+            self.assertLess(server.bytes_sent, server.length,
+                            "read1() waited for the close-delimited body to finish")
+            remainder = response.read(16)
+        self.assertEqual(first + remainder, b"{" * server.length)
+
+    def test_repeated_readinto_calls_share_one_total_deadline(self):
+        for method_name in ("readinto", "readinto1"):
+            with self.subTest(method=method_name):
+                server = self.drip(length=100)
+                started = time.monotonic()
+                received = 0
+                try:
+                    with deadline_http.urlopen(server.url, timeout=0.55) as response:
+                        buffer = bytearray(1)
+                        readinto = getattr(response, method_name)
+                        with self.assertRaises(TimeoutError):
+                            while True:
+                                received += readinto(buffer)
+                    elapsed = time.monotonic() - started
+                    self.assertGreater(received, 0)
+                    self.assertLess(elapsed, 0.9)
+                    self.assertLess(server.bytes_sent, server.length)
+                finally:
+                    server.stop()
+
+    def test_readinto_returns_available_bytes_without_filling_buffer(self):
+        for method_name in ("readinto", "readinto1"):
+            with self.subTest(method=method_name):
+                server = self.drip(length=100)
+                try:
+                    with deadline_http.urlopen(server.url, timeout=3) as response:
+                        self.assertTrue(server.body_started.wait(1), "the feed body did not start")
+                        buffer = bytearray(4)
+                        count = getattr(response, method_name)(buffer)
+                        self.assertGreater(count, 0)
+                        self.assertLess(count, len(buffer),
+                                        f"{method_name} waited to fill the caller's buffer")
+                        self.assertEqual(buffer[:count], b"{" * count)
+                        self.assertLess(server.bytes_sent, server.length)
+                finally:
+                    server.stop()
 
     def start(self, func):
         done = threading.Event()
@@ -212,12 +350,14 @@ class PlansRefreshDeadlineTests(unittest.TestCase):
         finished = False
         try:
             self.assertTrue(server.body_started.wait(3), "the feed never started sending a body")
+            self.assertFalse(done.wait(PROBE), "feed failed before the slow-read deadline checkpoint")
             finished = done.wait(DEADLINE + SLACK)
             self.assertTrue(finished, message)
             self.assertLess(server.bytes_sent, server.length)
             self.assertEqual(self.membership.read_bytes(), self.membership_before)
-            if "error" not in box:
-                self.assertIn(box["value"]["state"], {"error", "stale"})
+            self.assertNotIn("error", box, "feed fetch raised instead of returning stale/error state")
+            self.assertIn(box["value"]["state"], {"error", "stale"})
+            self.assertIn("TimeoutError", box["value"]["error"])
         finally:
             server.stop()
             thread.join(timeout=2)
@@ -233,6 +373,28 @@ class PlansRefreshDeadlineTests(unittest.TestCase):
                 done, box, server, thread,
                 "fetch_central kept the plans download open past one FEED_TIMEOUT "
                 "while bytes arrived inside the per-read timeout")
+
+    def test_dripping_response_header_returns_within_one_total_deadline(self):
+        server = self.slow_header_server()
+        with self.feed(server.url):
+            done, box, thread = self.start(lambda: live.fetch_central(
+                data_dir=self.data, settings={"live_updates": True}))
+            finished = False
+            try:
+                self.assertTrue(server.headers_started.wait(3), "the plans host never began its response headers")
+                self.assertFalse(done.wait(PROBE), "header request failed before the deadline checkpoint")
+                finished = done.wait(DEADLINE + SLACK)
+                self.assertTrue(finished, "a dripping response header exceeded one FEED_TIMEOUT")
+                self.assertLess(server.header_bytes_sent, server.header_bytes_total)
+                self.assertEqual(self.membership.read_bytes(), self.membership_before)
+                self.assertNotIn("error", box)
+                self.assertIn(box["value"]["state"], {"error", "stale"})
+                self.assertIn("TimeoutError", box["value"]["error"])
+            finally:
+                server.stop()
+                thread.join(timeout=2)
+            if finished:
+                self.assertFalse(thread.is_alive(), "header refresh remained blocked after the feed closed")
 
     def test_in_progress_body_does_not_hold_the_plans_cache_lock(self):
         server = self.drip()
@@ -251,15 +413,15 @@ class PlansRefreshDeadlineTests(unittest.TestCase):
                 data_dir=self.data, settings={"live_updates": True}))
             try:
                 self.assertTrue(server.body_started.wait(3), "the feed never started sending a body")
+                self.assertFalse(done.is_set(), "feed request ended before the lock-scope probe")
                 probe_thread.start()
                 started_probe = True
                 got = acquired.wait(PROBE)
-                if not done.is_set():
-                    self.assertTrue(
-                        got,
-                        "exclusive plans-cache lock stayed held while the body was still downloading")
-                    self.assertLess(server.bytes_sent, server.length)
-                    self.assertFalse(done.is_set())
+                self.assertFalse(done.is_set(), "feed timed out during the lock-scope probe")
+                self.assertTrue(
+                    got,
+                    "exclusive plans-cache lock stayed held while the body was still downloading")
+                self.assertLess(server.bytes_sent, server.length)
             finally:
                 release.set()
                 server.stop()
@@ -267,27 +429,27 @@ class PlansRefreshDeadlineTests(unittest.TestCase):
                 if started_probe:
                     probe_thread.join(timeout=2)
 
-    def test_redirected_drip_returns_within_one_total_deadline(self):
-        drip = self.drip()
-        redirect = self.drip(redirect_to=drip.url)
-        with self.feed(redirect.url):
+    def test_same_origin_redirected_drip_returns_within_one_total_deadline(self):
+        server = self.drip(redirect_to="/slow")
+        with self.feed(server.url):
             done, box, thread = self.start(lambda: live.fetch_central(
                 data_dir=self.data, settings={"live_updates": True}))
             finished = False
             try:
-                self.assertTrue(redirect.got_request.wait(3), "the plans host never received the catalogue request")
+                self.assertTrue(server.got_request.wait(3), "the plans host never received the catalogue request")
+                self.assertTrue(server.body_started.wait(3), "same-origin redirect never reached the dripping body")
+                self.assertFalse(done.wait(PROBE), "redirected body failed before the deadline checkpoint")
                 finished = done.wait(DEADLINE + SLACK)
                 self.assertTrue(
                     finished,
                     "a redirect to a dripping feed kept the plans download open past one FEED_TIMEOUT")
                 self.assertEqual(self.membership.read_bytes(), self.membership_before)
-                if "error" not in box:
-                    self.assertIn(box["value"]["state"], {"error", "stale"})
-                if drip.body_started.is_set():
-                    self.assertLess(drip.bytes_sent, drip.length)
+                self.assertNotIn("error", box)
+                self.assertIn(box["value"]["state"], {"error", "stale"})
+                self.assertIn("TimeoutError", box["value"]["error"])
+                self.assertLess(server.bytes_sent, server.length)
             finally:
-                redirect.stop()
-                drip.stop()
+                server.stop()
                 thread.join(timeout=2)
             if finished:
                 self.assertFalse(thread.is_alive(), "refresh thread still blocked after the feed closed")

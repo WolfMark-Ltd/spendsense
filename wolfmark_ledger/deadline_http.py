@@ -5,9 +5,10 @@ peer that sends one byte before each read expires keeps the transfer open
 indefinitely. :func:`urlopen` here treats ``timeout`` as a single wall-clock
 budget for the whole transfer, including redirects, proxy tunnels, the TLS
 handshake, the headers and the body. Every socket the request opens is
-watched, and when the budget passes they are shut down so a blocked read
-returns at once; reads after that raise :class:`TimeoutError` rather than
-handing back a truncated body.
+watched, and each body read is limited to the time remaining in that budget.
+The watchdog also shuts down watched sockets when the budget passes. A timed
+out read raises :class:`TimeoutError` rather than handing back a truncated
+body.
 """
 
 from __future__ import annotations
@@ -143,12 +144,91 @@ def _shutdown(watcher: socket.socket) -> None:
         pass
 
 
+class _DeadlineFile:
+    def __init__(self, file, sock: socket.socket, deadline: _Deadline):
+        self._file = file
+        self._socket = sock
+        self._deadline = deadline
+        self._pending = bytearray()
+
+    def _read_from_file(self, amount: int) -> bytes:
+        self._socket.settimeout(self._deadline.remaining())
+        try:
+            data = self._file.read1(amount)
+        except OSError as exc:
+            if self._deadline.expired:
+                raise TimeoutError("download deadline passed") from exc
+            raise
+        self._deadline.remaining()
+        return data
+
+    def read1(self, amount: int = -1) -> bytes:
+        self._deadline.remaining()
+        if amount == 0:
+            return b""
+        if self._pending:
+            count = len(self._pending) if amount is None or amount < 0 else amount
+            data = bytes(self._pending[:count])
+            del self._pending[:count]
+            return data
+        if amount is None:
+            amount = -1
+        return self._read_from_file(amount)
+
+    def read(self, amount: int = -1) -> bytes:
+        if amount == 0:
+            return b""
+        if amount is not None and amount < 0:
+            amount = None
+        data = bytearray()
+        while amount is None or len(data) < amount:
+            size = 64 * 1024 if amount is None else min(64 * 1024, amount - len(data))
+            chunk = self.read1(size)
+            if not chunk:
+                break
+            data.extend(chunk)
+        return bytes(data)
+
+    def readline(self, size: int = -1) -> bytes:
+        if size == 0:
+            return b""
+        if size is not None and size < 0:
+            size = None
+        line = bytearray()
+        while True:
+            self._deadline.remaining()
+            newline = self._pending.find(b"\n")
+            take = newline + 1 if newline >= 0 else len(self._pending)
+            if size is not None:
+                take = min(take, size - len(line))
+            if take:
+                line.extend(self._pending[:take])
+                del self._pending[:take]
+            if size is not None and len(line) >= size:
+                return bytes(line)
+            if newline >= 0 and take == newline + 1:
+                return bytes(line)
+            chunk = self._read_from_file(8192)
+            if not chunk:
+                return bytes(line)
+            self._pending.extend(chunk)
+
+    def close(self) -> None:
+        self._pending.clear()
+        self._file.close()
+
+    def __getattr__(self, name):
+        return getattr(self._file, name)
+
+
 class _WatchedConnection:
     _deadline: _Deadline
 
     def _configure_deadline(self, deadline: _Deadline) -> None:
         self._deadline = deadline
         self._watcher = None
+        self._tunneling = False
+        self._active_response = None
         self.response_class = self._deadline_response
         self._create_connection = self._watched_socket
 
@@ -184,8 +264,35 @@ class _WatchedConnection:
         raise failures[-1]
 
     def _deadline_response(self, sock, *args, **kwargs):
-        return _DeadlineHTTPResponse(sock, *args, deadline=self._deadline,
-                                     watcher=self._watcher, **kwargs)
+        is_tunnel_response = self._tunneling
+        watcher = None if is_tunnel_response else self._watcher
+        connection = None if is_tunnel_response else self
+        response = _DeadlineHTTPResponse(
+            sock, *args, deadline=self._deadline, watcher=watcher,
+            connection=connection, **kwargs)
+        if connection is not None:
+            self._active_response = response
+        return response
+
+    def close(self) -> None:
+        if self._active_response is not None:
+            return
+        super().close()
+
+    def _response_closed(self, response) -> None:
+        if self._active_response is not response:
+            return
+        self._active_response = None
+        if getattr(self, "_HTTPConnection__response", None) is response:
+            self._HTTPConnection__response = None
+        super().close()
+
+    def _tunnel(self):
+        self._tunneling = True
+        try:
+            return super()._tunnel()
+        finally:
+            self._tunneling = False
 
     def connect(self):
         self.timeout = self._deadline.remaining()
@@ -203,19 +310,43 @@ class _DeadlineHTTPSConnection(_WatchedConnection, http.client.HTTPSConnection):
         super().__init__(*args, **kwargs)
         self._configure_deadline(deadline)
 
+    def connect(self):
+        self.timeout = self._deadline.remaining()
+        http.client.HTTPConnection.connect(self)
+        self.timeout = self._deadline.remaining()
+        self.sock.settimeout(self.timeout)
+        server_hostname = self._tunnel_host or self.host
+        self.sock = self._context.wrap_socket(
+            self.sock, server_hostname=server_hostname)
+        self._deadline.remaining()
+
 
 class _DeadlineHTTPResponse(http.client.HTTPResponse):
     def __init__(self, *args, deadline: _Deadline, watcher: socket.socket | None,
+                 connection: _WatchedConnection | None,
                  **kwargs):
+        sock = args[0] if args else kwargs.get("sock")
         super().__init__(*args, **kwargs)
         self._deadline = deadline
         self._watcher = watcher
+        self._connection = connection
+        if self.fp is not None and sock is not None:
+            self.fp = _DeadlineFile(self.fp, sock, deadline)
+
+    def read1(self, n=-1):
+        self._deadline.remaining()
+        data = super().read1(n)
+        self._deadline.remaining()
+        return data
 
     def close(self) -> None:
         try:
             super().close()
         finally:
             self._deadline.unwatch(self._watcher)
+            connection, self._connection = self._connection, None
+            if connection is not None:
+                connection._response_closed(self)
 
 
 class _DeadlineHandlerMixin:
@@ -253,13 +384,46 @@ class DeadlineResponse:
         self._response = response
         self._deadline = deadline
 
-    def read(self, *args, **kwargs) -> bytes:
-        if self._deadline.expired:
-            raise TimeoutError("download deadline passed")
-        data = self._response.read(*args, **kwargs)
-        if self._deadline.expired:
-            raise TimeoutError("download deadline passed")
-        return data
+    def read(self, amt=None) -> bytes:
+        if amt == 0:
+            return b""
+        if amt is not None and amt < 0:
+            amt = None
+
+        expected_length = getattr(self._response, "length", None)
+        target = amt
+        if expected_length is not None:
+            target = expected_length if amt is None else min(amt, expected_length)
+        data = bytearray()
+        while target is None or len(data) < target:
+            self._deadline.remaining()
+            chunk_size = 64 * 1024
+            if target is not None:
+                chunk_size = min(chunk_size, target - len(data))
+            chunk = self._response.read1(chunk_size)
+            if not chunk:
+                if expected_length is not None and len(data) < target:
+                    raise http.client.IncompleteRead(
+                        bytes(data), target - len(data))
+                break
+            data.extend(chunk)
+        self._deadline.remaining()
+        return bytes(data)
+
+    def readinto(self, buffer) -> int:
+        view = memoryview(buffer)
+        if view.readonly:
+            raise TypeError("readinto() argument must be read-write bytes-like object")
+        if view.ndim != 1 or view.format != "B":
+            view = view.cast("B")
+        if not view:
+            return 0
+        data = self._response.read1(len(view))
+        view[:len(data)] = data
+        return len(data)
+
+    def readinto1(self, buffer) -> int:
+        return self.readinto(buffer)
 
     def close(self) -> None:
         try:
@@ -292,6 +456,12 @@ def urlopen(request: urllib.request.Request | str, *, timeout: float,
         response = opener.open(request, timeout=deadline.remaining())
     except Exception as exc:
         expired = deadline.expired
+        error_response = getattr(exc, "fp", None)
+        if error_response is not None:
+            try:
+                error_response.close()
+            except Exception:
+                pass
         deadline.finish()
         if expired and not isinstance(exc, TimeoutError):
             raise TimeoutError("download deadline passed") from exc
