@@ -1663,10 +1663,38 @@ class RevisionStatusProjection(ApprovedAncestryCase):
         os.chmod(revisions, 0o700)  # created under UMask=0077
         R.backfill_revision_status(self.catalogue_dir)
         self.assertEqual(revisions.stat().st_mode & 0o777, R.REVISIONS_DIR_MODE,
-                         "the observer must be able to stat a record by name")
-        self.assertGreaterEqual(revisions.stat().st_mode & 0o111, 0o001)
+                         "the observer must be able to enumerate and stat records")
+        # glob() needs read as well as execute; 0711 returned no names at all
+        # for the unprivileged observer and made every approval unprovable.
+        self.assertEqual(revisions.stat().st_mode & 0o555, 0o555,
+                         "the observer must be able to list record names")
         self.assertEqual(self.record_path(revision).stat().st_mode & 0o777, 0o600,
                          "record contents stay private")
+
+    def test_backfill_repairs_a_search_only_revisions_directory(self):
+        """0711 gives execute but not the read that glob() needs to enumerate."""
+        if os.name != "posix":
+            return
+        revision = self.stage("demo-change")
+        R.backfill_revision_status(self.catalogue_dir)  # settle both records
+        revisions = self.catalogue_dir / "revisions"
+        os.chmod(revisions, 0o711)
+
+        checked = R.backfill_revision_status(self.catalogue_dir, check=True)
+        self.assertGreater(checked["would_write"], 0,
+                           "--check must notice the unlistable directory")
+        self.assertEqual(revisions.stat().st_mode & 0o777, 0o711,
+                         "--check must not change the mode")
+
+        result = R.backfill_revision_status(self.catalogue_dir)
+        self.assertGreater(result["written"], 0)
+        self.assertEqual(revisions.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(revisions.stat().st_mode & 0o555, 0o555,
+                         "the observer can enumerate and stat")
+        self.assertEqual(self.record_path(revision).stat().st_mode & 0o777, 0o600,
+                         "record contents stay private")
+        settled = R.backfill_revision_status(self.catalogue_dir)
+        self.assertEqual(settled["written"], 0, "and is idempotent afterwards")
 
     def test_cli_backfill_checks_without_writing(self):
         revision = self.stage("demo-change")
