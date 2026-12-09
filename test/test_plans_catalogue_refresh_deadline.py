@@ -35,6 +35,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from wolfmark_ledger import deadline_http
 from wolfmark_ledger import membership_live as live
 from wolfmark_ledger import membership_store as store
 from wolfmark_ledger import news as news_mod
@@ -289,6 +290,70 @@ class PlansRefreshDeadlineTests(unittest.TestCase):
                 thread.join(timeout=2)
             if finished:
                 self.assertFalse(thread.is_alive(), "refresh thread still blocked after the feed closed")
+
+    def test_stalled_dns_deadline_bounds_retries_and_discards_late_results(self):
+        server = self.drip(length=8)
+        old_book = {"catalogue_version": "2026-12-01.1", "plans": [{"id": "cached"}]}
+        old_fetched_at = "2026-12-01T00:00:00+00:00"
+        live._atomic_write_json(live.cache_path(self.data), {
+            "version": live.PLANS_FEED_VERSION,
+            "book": old_book,
+            "fetched_at": old_fetched_at,
+            "state": "ok",
+        })
+        release_resolvers = threading.Event()
+        resolver_calls = []
+        resolver_lock = threading.Lock()
+
+        def stalled_resolver(*_args, **_kwargs):
+            with resolver_lock:
+                resolver_calls.append(True)
+            release_resolvers.wait(3)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 0, "",
+                     ("127.0.0.1", server.port))]
+
+        proxy_environment = {
+            "http_proxy": "", "https_proxy": "", "all_proxy": "", "ftp_proxy": "",
+            "HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "", "FTP_PROXY": "",
+            "no_proxy": "*", "NO_PROXY": "*",
+        }
+        try:
+            with (mock.patch.dict(os.environ, proxy_environment),
+                  mock.patch.multiple(live, FEED_URL=f"http://slow-feed.test:{server.port}/plans.json",
+                                      FEED_TIMEOUT=0.4),
+                  mock.patch.object(deadline_http.socket, "getaddrinfo",
+                                    side_effect=stalled_resolver)):
+                for attempt in range(deadline_http._MAX_PENDING_DNS + 1):
+                    started = time.monotonic()
+                    result = live.fetch_central(
+                        data_dir=self.data, settings={"live_updates": True}, force=True)
+                    elapsed = time.monotonic() - started
+                    self.assertIn(result["state"], {"stale", "error"})
+                    self.assertEqual(result.get("book"), old_book)
+                    self.assertLess(elapsed, 0.7)
+                    if attempt < deadline_http._MAX_PENDING_DNS:
+                        self.assertGreater(elapsed, 0.2)
+                    else:
+                        self.assertLess(elapsed, 0.3)
+                    workers = [thread for thread in threading.enumerate()
+                               if thread.name == "spendsense-feed-dns" and thread.is_alive()]
+                    self.assertLessEqual(len(workers), deadline_http._MAX_PENDING_DNS)
+                    self.assertFalse(server.got_request.is_set())
+                with resolver_lock:
+                    self.assertEqual(len(resolver_calls), deadline_http._MAX_PENDING_DNS)
+                self.assertEqual(len(workers), deadline_http._MAX_PENDING_DNS)
+        finally:
+            release_resolvers.set()
+
+        deadline = time.monotonic() + 2
+        while (time.monotonic() < deadline and any(
+                thread.name == "spendsense-feed-dns" and thread.is_alive()
+                for thread in threading.enumerate())):
+            time.sleep(0.01)
+        self.assertFalse(server.got_request.wait(0.2), "a timed-out lookup connected late")
+        cached = live.load_cache(live.cache_path(self.data))
+        self.assertEqual(cached["book"], old_book)
+        self.assertEqual(cached["fetched_at"], old_fetched_at)
 
     @unittest.skipUnless(membership_plans is not None, "FastAPI is not installed")
     def test_plans_page_refresh_is_not_pinned_by_a_background_drip(self):

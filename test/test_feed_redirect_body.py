@@ -421,12 +421,49 @@ class FeedRedirectBodyTests(unittest.TestCase):
         self.feed.httpd.routes["/feed/v1/plans-final.json"] = _json_response(PLANS_FEED)
         self._enable_live_updates()
         with mock.patch.object(plans_live, "FEED_URL", self.feed.root() + "/feed/v1/plans.json"):
-            self._start(lambda: self.client.post("/api/plugins/spend-sense/membership/plans/refresh"))
+            self._start(lambda: self.client.post(
+                "/api/plugins/spend-sense/membership/plans/refresh"))
             hits = self._assert_finished_without_redirect_body(self.feed, wait=2)
         self.assertEqual(hits, ["/feed/v1/plans.json", "/feed/v1/plans-final.json"])
         response = self.box["result"]
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["central"]["state"], "ok")
+        self.assertEqual(self.feed.httpd.bytes_sent, 0)
+
+    def test_plans_refresh_follows_a_relative_same_host_redirect(self):
+        final_path = "/feed/v1/plans-final.json"
+        self.feed.httpd.routes["/feed/v1/plans.json"] = _withhold_redirect("plans-final.json")
+        self.feed.httpd.routes[final_path] = _json_response(PLANS_FEED)
+        self._enable_live_updates()
+        with mock.patch.object(plans_live, "FEED_URL", self.feed.root() + "/feed/v1/plans.json"):
+            self._start(lambda: self.client.post(
+                "/api/plugins/spend-sense/membership/plans/refresh"))
+            hits = self._assert_finished_without_redirect_body(self.feed, wait=2)
+        self.assertEqual(hits, ["/feed/v1/plans.json", final_path])
+        self.assertEqual(self.box["result"].json()["central"]["state"], "ok")
+        self.assertEqual(self.feed.httpd.bytes_sent, 0)
+
+    def test_membership_plans_page_refresh_discards_a_redirect_body(self):
+        final_path = "/feed/v1/plans-final.json"
+        self.feed.httpd.routes["/feed/v1/plans.json"] = _withhold_redirect(
+            self.feed.root() + final_path)
+        self.feed.httpd.routes[final_path] = _json_response(PLANS_FEED)
+        self._enable_live_updates()
+        data_dir = os.path.join(self.home, "plugin-data", "spend-sense")
+        with mock.patch.object(plans_live, "FEED_URL", self.feed.root() + "/feed/v1/plans.json"):
+            response = self.client.get("/api/plugins/spend-sense/membership/plans")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(self.feed.httpd.headers_sent.wait(30), self.feed.httpd.hits)
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and plans_live.refresh_pending(data_dir):
+                time.sleep(0.01)
+        self.assertFalse(plans_live.refresh_pending(data_dir))
+        with self.feed.httpd.lock:
+            hits = list(self.feed.httpd.hits)
+        self.assertEqual(hits, ["/feed/v1/plans.json", final_path])
+        cached = plans_live.load_cache(plans_live.cache_path(data_dir))
+        self.assertEqual(cached["state"], "ok")
+        self.assertEqual(cached["book"]["plans"][0]["id"], "redirect-plan")
         self.assertEqual(self.feed.httpd.bytes_sent, 0)
 
     def test_plans_refresh_does_not_buffer_a_chunked_redirect_body(self):

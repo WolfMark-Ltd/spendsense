@@ -20,6 +20,45 @@ import urllib.request
 from typing import Any, Iterable
 
 
+# The two live feeds may resolve concurrently. A resolver call can outlive its
+# caller on platforms where getaddrinfo cannot be interrupted, so admit only a
+# fixed number and fail fast while all slots are occupied.
+_MAX_PENDING_DNS = 2
+_PENDING_DNS = threading.BoundedSemaphore(_MAX_PENDING_DNS)
+
+
+def _resolve_addresses(host: str, port: int, deadline: "_Deadline"):
+    if not _PENDING_DNS.acquire(blocking=False):
+        raise TimeoutError("DNS resolution capacity is exhausted")
+
+    completed = threading.Event()
+    result: list[tuple[Any, BaseException | None]] = []
+
+    def resolve() -> None:
+        try:
+            result.append((socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM), None))
+        except Exception as exc:
+            result.append((None, exc))
+        finally:
+            _PENDING_DNS.release()
+            completed.set()
+
+    worker = threading.Thread(target=resolve, name="spendsense-feed-dns", daemon=True)
+    try:
+        worker.start()
+    except BaseException:
+        _PENDING_DNS.release()
+        raise
+
+    if not completed.wait(deadline.remaining()):
+        raise TimeoutError("download deadline passed during DNS resolution")
+    deadline.remaining()
+    addresses, error = result[0]
+    if error is not None:
+        raise error
+    return addresses
+
+
 class _Deadline:
     def __init__(self, timeout: float):
         self._expires = time.monotonic() + max(0.0, float(timeout))
@@ -27,9 +66,7 @@ class _Deadline:
         self._watched: list[socket.socket] = []
         self._expired = False
         self._finished = False
-        self._timer = threading.Timer(max(0.0, float(timeout)), self._expire)
-        self._timer.daemon = True
-        self._timer.start()
+        self._timer: threading.Timer | None = None
 
     @property
     def expired(self) -> bool:
@@ -41,29 +78,53 @@ class _Deadline:
             raise TimeoutError("download deadline passed")
         return left
 
-    def watch(self, sock: socket.socket) -> None:
+    def watch(self, sock: socket.socket) -> socket.socket:
         # A duplicate handle shuts down the same connection after TLS wrapping
         # has detached the original socket object.
         watcher = sock.dup()
         with self._lock:
-            if not (self._expired or self._finished):
+            if self._expired or self._finished or time.monotonic() >= self._expires:
+                self._expired = not self._finished
+            else:
                 self._watched.append(watcher)
-                return
+                if self._timer is None:
+                    self._timer = threading.Timer(self._expires - time.monotonic(), self._expire)
+                    self._timer.daemon = True
+                    self._timer.start()
+                    return watcher
+                return watcher
         _shutdown(watcher)
         raise TimeoutError("download deadline passed")
 
+    def unwatch(self, watcher: socket.socket | None) -> None:
+        if watcher is None:
+            return
+        with self._lock:
+            try:
+                self._watched.remove(watcher)
+            except ValueError:
+                return
+        try:
+            watcher.close()
+        except OSError:
+            pass
+
     def _expire(self) -> None:
         with self._lock:
+            if self._finished:
+                return
             self._expired = True
             watched, self._watched = self._watched, []
         for watcher in watched:
             _shutdown(watcher)
 
     def finish(self) -> None:
-        self._timer.cancel()
         with self._lock:
             self._finished = True
+            timer, self._timer = self._timer, None
             watched, self._watched = self._watched, []
+        if timer is not None:
+            timer.cancel()
         for watcher in watched:
             try:
                 watcher.close()
@@ -87,14 +148,38 @@ class _WatchedConnection:
 
     def _watched_socket(self, address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
                         source_address=None, *args, **kwargs):
-        sock = socket.create_connection(address, self._deadline.remaining(),
-                                        source_address, *args, **kwargs)
-        try:
-            self._deadline.watch(sock)
-        except BaseException:
-            sock.close()
-            raise
-        return sock
+        host, port = address
+        addresses = _resolve_addresses(host, port, self._deadline)
+        failures = []
+        for family, socktype, proto, _canonname, sockaddr in addresses:
+            sock = None
+            watcher = None
+            try:
+                sock = socket.socket(family, socktype, proto)
+                if source_address is not None:
+                    sock.bind(source_address)
+                sock.settimeout(self._deadline.remaining())
+                watcher = self._deadline.watch(sock)
+                sock.connect(sockaddr)
+                self._watcher = watcher
+                return sock
+            except BaseException as exc:
+                if watcher is not None:
+                    self._deadline.unwatch(watcher)
+                if sock is not None:
+                    sock.close()
+                if not isinstance(exc, OSError):
+                    raise
+                if self._deadline.expired:
+                    raise TimeoutError("download deadline passed") from exc
+                failures.append(exc)
+        if not failures:
+            raise OSError("getaddrinfo returns an empty list")
+        raise failures[-1]
+
+    def _deadline_response(self, sock, *args, **kwargs):
+        return _DeadlineHTTPResponse(sock, *args, deadline=self._deadline,
+                                     watcher=self._watcher, **kwargs)
 
     def connect(self):
         self.timeout = self._deadline.remaining()
@@ -105,6 +190,8 @@ class _DeadlineHTTPConnection(_WatchedConnection, http.client.HTTPConnection):
     def __init__(self, *args, deadline: _Deadline, **kwargs):
         super().__init__(*args, **kwargs)
         self._deadline = deadline
+        self._watcher = None
+        self.response_class = self._deadline_response
         self._create_connection = self._watched_socket
 
 
@@ -112,7 +199,23 @@ class _DeadlineHTTPSConnection(_WatchedConnection, http.client.HTTPSConnection):
     def __init__(self, *args, deadline: _Deadline, **kwargs):
         super().__init__(*args, **kwargs)
         self._deadline = deadline
+        self._watcher = None
+        self.response_class = self._deadline_response
         self._create_connection = self._watched_socket
+
+
+class _DeadlineHTTPResponse(http.client.HTTPResponse):
+    def __init__(self, *args, deadline: _Deadline, watcher: socket.socket | None,
+                 **kwargs):
+        super().__init__(*args, **kwargs)
+        self._deadline = deadline
+        self._watcher = watcher
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            self._deadline.unwatch(self._watcher)
 
 
 class _DeadlineHandlerMixin:
