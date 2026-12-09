@@ -34,6 +34,29 @@ ACTIVATED = {"planted": "activated-payload", "revision_id": REVISION_ID,
              "status": "activated", "applied_version": "v2"}
 
 
+def _symlink_supported() -> bool:
+    """True only when this interpreter/account can create a symlink.
+
+    Windows without Developer Mode or the symlink privilege raises ``OSError``
+    (WinError 1314). The capability is probed once in a disposable directory so
+    the symlink fixtures skip instead of failing the whole module.
+    """
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "target"
+            target.write_text("x", encoding="utf-8")
+            link = Path(folder) / "link"
+            link.symlink_to(target)
+            return link.is_symlink()
+    except (OSError, NotImplementedError):
+        return False
+
+
+SYMLINK_SUPPORTED = _symlink_supported()
+SYMLINK_REQUIRED = unittest.skipUnless(SYMLINK_SUPPORTED,
+                                       "symlink creation is unavailable")
+
+
 def _catalogue_bytes() -> bytes:
     return json.dumps({
         "catalogue_version": "v1",
@@ -165,6 +188,7 @@ class JournalRevisionPathTests(unittest.TestCase):
         self.assert_refused_without_writes(
             lambda: R.activate(self.catalogue, REVISION_ID, by="maintainer"))
 
+    @SYMLINK_REQUIRED
     def test_activate_refuses_a_rev_token_that_resolves_outside(self):
         """A rev- token whose file is a symlink must not be opened again to write.
 
@@ -181,6 +205,7 @@ class JournalRevisionPathTests(unittest.TestCase):
         self.assertTrue(link.is_symlink())
         self.assertEqual(os.path.realpath(link), os.path.realpath(self.marker))
 
+    @SYMLINK_REQUIRED
     def test_rollback_refuses_a_rev_token_that_resolves_outside(self):
         link = self.revisions / "rev-out.json"
         link.symlink_to(self.marker)
@@ -190,6 +215,7 @@ class JournalRevisionPathTests(unittest.TestCase):
         self.assertTrue(link.is_symlink())
         self.assertEqual(os.path.realpath(link), os.path.realpath(self.marker))
 
+    @SYMLINK_REQUIRED
     def test_activate_symlink_component_is_not_followed(self):
         link = self.revisions / "escape"
         link.symlink_to(self.outside, target_is_directory=True)
@@ -211,6 +237,12 @@ class JournalRevisionPathTests(unittest.TestCase):
             lambda: R.activate(self.catalogue, REVISION_ID, by="maintainer"))
         self.assertFalse(created.exists())
 
+    def test_activate_rejects_an_invalid_revision_id_before_locking(self):
+        """A traversal id must not become a record path or a lock sidecar."""
+        self._plant(REVISION_ID)
+        self.assert_refused_without_writes(
+            lambda: R.activate(self.catalogue, "../outside/marker", by="maintainer"))
+
     def test_rollback_restore_does_not_replace_an_outside_file(self):
         self._plant("../../outside/marker",
                     activated={"revision_id": REVISION_ID})
@@ -223,12 +255,60 @@ class JournalRevisionPathTests(unittest.TestCase):
         self.assert_refused_without_writes(
             lambda: R.rollback(self.catalogue, "v0", by="maintainer"))
 
+    @SYMLINK_REQUIRED
     def test_rollback_symlink_component_is_not_followed(self):
         link = self.revisions / "escape"
         link.symlink_to(self.outside, target_is_directory=True)
         self._plant("escape/marker", activated={"revision_id": REVISION_ID})
         self.assert_refused_without_writes(
             lambda: R.rollback(self.catalogue, "v0", by="maintainer"))
+
+    @SYMLINK_REQUIRED
+    def test_activate_refuses_a_journal_record_that_is_a_symlink(self):
+        """Recovery must validate the journal record before any load.
+
+        The initial load used the caller's id, so a journal naming the same
+        id opened the record before containment ran. A directory symlink makes
+        that load fail with the wrong exception; the recovery guard must be the
+        one that refuses, before the target is opened or written.
+        """
+        link = self.revisions / "rev-out.json"
+        link.symlink_to(self.outside, target_is_directory=True)
+        self._plant("rev-out", activated={"revision_id": "rev-out"})
+        self.assert_refused_without_writes(
+            lambda: R.activate(self.catalogue, "rev-out", by="maintainer"))
+
+    @SYMLINK_REQUIRED
+    def test_activate_refuses_a_symlinked_revision_lock(self):
+        """A planted ``rev-*.json.lock`` must not be opened through its link."""
+        lock = self.revisions / f"{REVISION_ID}.json.lock"
+        lock.symlink_to(self.marker)
+        self._plant(REVISION_ID)
+        self.assert_refused_without_writes(
+            lambda: R.activate(self.catalogue, REVISION_ID, by="maintainer"))
+        self.assertTrue(lock.is_symlink())
+        self.assertEqual(self.marker.read_bytes(), OUTSIDE_BYTES)
+
+    @SYMLINK_REQUIRED
+    def test_activate_refuses_a_symlinked_catalogue_lock(self):
+        """The catalogue's own lock sidecar is checked before it is opened."""
+        lock = self.catalogue / "plans.json.lock"
+        lock.symlink_to(self.marker)
+        self._plant(REVISION_ID)
+        self.assert_refused_without_writes(
+            lambda: R.activate(self.catalogue, REVISION_ID, by="maintainer"))
+        self.assertTrue(lock.is_symlink())
+        self.assertEqual(self.marker.read_bytes(), OUTSIDE_BYTES)
+
+    @SYMLINK_REQUIRED
+    def test_rollback_refuses_a_symlinked_catalogue_lock(self):
+        lock = self.catalogue / "plans.json.lock"
+        lock.symlink_to(self.marker)
+        self._plant(REVISION_ID)
+        self.assert_refused_without_writes(
+            lambda: R.rollback(self.catalogue, "v0", by="maintainer"))
+        self.assertTrue(lock.is_symlink())
+        self.assertEqual(self.marker.read_bytes(), OUTSIDE_BYTES)
 
     def test_cli_activate_does_not_write_the_journal_path(self):
         self._plant("../../outside/marker", catalogue_sha256=self._digest(),
@@ -246,28 +326,25 @@ class JournalRevisionPathTests(unittest.TestCase):
         self.revisions.symlink_to(real, target_is_directory=True)
         return real
 
+    @SYMLINK_REQUIRED
     def test_activate_refuses_a_symlinked_revisions_directory(self):
         """A symlinked revisions/ escapes every name check; refuse the directory."""
-        if os.name != "posix":
-            return
         self._swap_revisions_for_symlink()
         self._plant("../catalogue/dummy")  # content is irrelevant: the dir is refused
         self.assert_refused_without_writes(
             lambda: R.activate(self.catalogue, REVISION_ID, by="maintainer"))
         self.assertTrue(self.revisions.is_symlink())
 
+    @SYMLINK_REQUIRED
     def test_rollback_refuses_a_symlinked_revisions_directory(self):
-        if os.name != "posix":
-            return
         self._swap_revisions_for_symlink()
         self._plant("../catalogue/dummy")
         self.assert_refused_without_writes(
             lambda: R.rollback(self.catalogue, "v0", by="maintainer"))
         self.assertTrue(self.revisions.is_symlink())
 
+    @SYMLINK_REQUIRED
     def test_activate_refuses_a_symlinked_revision_status_directory(self):
-        if os.name != "posix":
-            return
         target = self.root / "outside-status"
         target.mkdir()
         (self.catalogue / "revision-status").symlink_to(target, target_is_directory=True)
@@ -276,9 +353,8 @@ class JournalRevisionPathTests(unittest.TestCase):
             lambda: R.activate(self.catalogue, REVISION_ID, by="maintainer"))
         self.assertEqual(list(target.iterdir()), [])
 
+    @SYMLINK_REQUIRED
     def test_activate_refuses_a_symlinked_history_directory(self):
-        if os.name != "posix":
-            return
         real = self.root / "real-history"
         (self.catalogue / "history").rename(real)
         (self.catalogue / "history").symlink_to(real, target_is_directory=True)
@@ -286,9 +362,8 @@ class JournalRevisionPathTests(unittest.TestCase):
         self.assert_refused_without_writes(
             lambda: R.activate(self.catalogue, REVISION_ID, by="maintainer"))
 
+    @SYMLINK_REQUIRED
     def test_activate_refuses_a_symlinked_journal(self):
-        if os.name != "posix":
-            return
         self._plant(REVISION_ID)
         target = self.root / "outside-journal.json"
         self.journal.rename(target)
