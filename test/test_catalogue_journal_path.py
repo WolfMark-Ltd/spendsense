@@ -100,12 +100,14 @@ class JournalRevisionPathTests(unittest.TestCase):
 
     def _significant(self, snap: dict[str, object]) -> dict[str, object]:
         # The catalogue lock is taken before recovery reads the journal. A
-        # refusal inside recovery still leaves these empty lock files.
+        # refusal inside recovery still leaves these empty lock files. Paths are
+        # normalised: Windows renders relative paths with backslashes.
         allowed = {
             "catalogue/plans.json.lock",
             f"catalogue/revisions/{REVISION_ID}.json.lock",
         }
-        return {key: value for key, value in snap.items() if key not in allowed}
+        return {key: value for key, value in snap.items()
+                if key.replace("\\", "/") not in allowed}
 
     def assert_refused_without_writes(self, call) -> None:
         before = self._significant(_snapshot(self.root))
