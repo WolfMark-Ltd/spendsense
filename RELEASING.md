@@ -199,11 +199,17 @@ Before touching either host:
 1. Confirm CI is green on `$CANDIDATE` and `hermes plugins validate` was
    reviewed on that exact tree (warnings are expected — see step 5 above;
    do not treat them as admission).
-2. **VPS backend backup.** Identify the process serving Desktop's API (a
-   gateway restart does not restart a separate API service — see
+2. **VPS backend backup.** Identify every process that can write to this
+   profile's SpendSense stores — the process serving Desktop's API, the
+   gateway/agent running the collector hooks for the profile, and any CLI
+   `serve` sharing the same Hermes home/profile (a gateway restart does not
+   restart a separate API service — see
    [troubleshooting](docs/troubleshooting.md#identify-and-restart-the-api-process)).
-   Stop that service, copy the whole profile `plugin-data/spend-sense/`
-   directory, then restart it. Note a pre-upgrade spot baseline for the
+   Stop **all** of them before copying: stopping only the API service leaves
+   a running gateway or agent writing `usage.db` during the copy, which can
+   leave the copied database and its WAL sidecars inconsistent. Copy the
+   whole profile `plugin-data/spend-sense/` directory, then restart every
+   process you stopped. Afterwards, note a pre-upgrade spot baseline for the
    active profile and a fixed period (for example 30-day calls, tokens and
    API-equivalent total from Usage) so preservation can be compared like for
    like afterwards.
