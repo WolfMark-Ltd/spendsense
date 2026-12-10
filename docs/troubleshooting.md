@@ -62,8 +62,12 @@ same limits are summarised in the in-app Help & FAQ (About & Support).
   cache savings for those calls stay unavailable while cache-read benefit can
   still be shown.
 - **The optional native Codex runtime (`/codex-runtime on`) is incomplete.**
-  Ordinary Codex subscription usage through the standard connection is fully
-  supported and recorded call by call. The optional native runtime hands
+  Ordinary Codex subscription usage through the standard connection is
+  supported through the normal hooks, but do not treat it as complete
+  per-call evidence: upstream telemetry can still miss, summarise or share
+  identifiers across some attempts (see the auxiliary/shared-logical-ID
+  limits below), so Codex figures are recorded-call evidence, not a complete
+  billed-attempt census. The optional native runtime hands
   whole turns to a Codex subprocess that bypasses the observer hooks
   SpendSense needs for per-call period accounting; that usage can appear in
   reconciliation totals without per-call detail. Upstream Hermes PRs
@@ -120,10 +124,11 @@ same limits are summarised in the in-app Help & FAQ (About & Support).
   it recurs, report the exact error with your Hermes version. Maintainers can
   use the self-clone-plus-adopt path in
   [release verification](release-verification.md#stage-7--failed-and-interrupted-installation).
-- **Unauthenticated `/health` returns 401.** `GET /api/plugins/spend-sense/health`
-  sits behind Hermes' normal authentication. Use Settings diagnostics, or an
-  authenticated request, to read the pairing triple; never expose an
-  unauthenticated copy of the endpoint to make the check pass.
+- **Unauthenticated `/health` is authentication-gated.** `GET /api/plugins/spend-sense/health`
+  sits behind Hermes' normal authentication and may return `401 Unauthorized`
+  or redirect to login, depending on host configuration. Use Settings
+  diagnostics, or an authenticated request, to read the pairing triple; never
+  expose an unauthenticated copy of the endpoint to make the check pass.
 
 ## Check the repair before calling it complete
 

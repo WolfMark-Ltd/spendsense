@@ -1,9 +1,10 @@
 # Release and update checklist
 
-Current source declares `0.6.85`, which has **not** been published as a formal
-GitHub release: the latest published release is `v0.6.51` (marked pre-release
-on GitHub). Do not describe the current source version as released until a
-matching GitHub release is actually cut. A release, catalogue submission and
+Current source declares `0.6.85`. Whether any given version has actually
+been published is determined by [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases):
+the declared source version may be newer than the latest published release.
+Do not describe a source version as released unless a matching release
+exists there. A release, catalogue submission and
 any production installation require separate authorisation. SpendSense is an
 independent WolfMark Ltd community plugin, not an official Nous Research
 product, and it is not yet admitted to the Hermes Plugin Catalog — do not
@@ -43,17 +44,25 @@ admission is confirmed.
    not advertise catalogue installation until admission is confirmed. Note the
    validator currently reports `ok: true` with a catalogue Rule 9 warning about
    private Hermes imports (`agent.account_usage._USAGE_FETCHERS` and
-   `hermes_cli.models_pricing` in `discovery.py` / `provider_native.py`):
-   resolving those through supported Hermes APIs is upstream-dependent work
-   and blocks any claim of catalogue readiness, independent of documentation.
+   `hermes_cli.models_pricing` in `discovery.py` / `provider_native.py`).
+   Rule 11 is the second blocker: `discovery.py` parses Hermes' local
+   `auth.json` directly in memory to derive credential-slot counts (only
+   provider families, route slugs and counts/presence leave that function;
+   credential values are never returned, logged, or written to any
+   SpendSense store), but catalogue rules prohibit direct credential-store
+   file access, so a supported secret-free slot-count interface is required.
+   Resolving both blockers through supported Hermes APIs is upstream-dependent
+   work and blocks any claim of catalogue readiness, independent of
+   documentation. This disclosure must stay until the code no longer needs it.
    Review every validator warning on the exact commit; a warning-free run on
    one Hermes build does not prove admission.
 
 At release cut (separate from merging source): publish the GitHub release for
-the exact declared version, then update the status lines that describe
-publication state — the README banner and Requirements section, the quick-start
-introduction, and this checklist's opening — so no document claims a published
-release that does not exist or repeats a stale "latest release" line. Add
+the exact declared version. Publication-state wording in these documents
+deliberately points to the GitHub Releases page instead of hard-coding a
+latest-release version, so no follow-up documentation commit should be needed
+for that wording alone — still re-check that no line claims a release that
+does not exist. Add
 native screenshots of the validated build only after redaction review; any
 synthetic-data screenshots already in the tree must stay labelled as synthetic
 demo data, never presented as a live account. Re-run the

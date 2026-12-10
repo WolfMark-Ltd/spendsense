@@ -2,7 +2,7 @@
 
 Get from zero to your first usage reading in about fifteen minutes. This guide covers installing SpendSense from Hermes Desktop, confirming it works, reading your first figures, and keeping your data safe.
 
-SpendSense is an independent open-source plugin by WolfMark Ltd (not an official Nous Research product). Current source is version `0.6.85` and is installable from [GitHub](https://github.com/WolfMark-Ltd/spendsense); it has not yet been published as a formal GitHub release, and it is not yet listed in the Hermes Plugin Catalog. Back up your Hermes profile data before installing or upgrading, and report problems as [GitHub issues](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose).
+SpendSense is an independent open-source plugin by WolfMark Ltd (not an official Nous Research product). Current source is version `0.6.85` and is installable from [GitHub](https://github.com/WolfMark-Ltd/spendsense); what has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) (the declared source version may be newer than the latest published release), and it is not yet listed in the Hermes Plugin Catalog. Back up your Hermes profile data before installing or upgrading, and report problems as [GitHub issues](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose).
 
 ## Before you install
 
@@ -46,7 +46,7 @@ If you see **"The SpendSense backend is not reachable"** or **"Backend usage cou
 
 To prove recording works, use Hermes for a genuine task on this profile, then return to Overview → Most-used models. That ranking counts recorded backend calls only: model rows with call counts mean the collector is writing. Still empty after real usage means recording is not happening — check you are on the installed profile, then report it.
 
-Settings → Diagnostics also reports the live backend revision, contract and expected Desktop digest. An unauthenticated request to `/api/plugins/spend-sense/health` returns `401 Unauthorized` — that is Hermes' normal authentication gate, not a SpendSense fault. Pairing details are covered in [Troubleshooting](troubleshooting.md#advanced-verification-and-repair).
+Settings → Diagnostics also reports the live backend revision, contract and expected Desktop digest. An unauthenticated request to `/api/plugins/spend-sense/health` returns `401 Unauthorized` or redirects to login, depending on host configuration — either is Hermes' normal authentication gate, not a SpendSense fault. Pairing details are covered in [Troubleshooting](troubleshooting.md#advanced-verification-and-repair).
 
 Note: the dashboard web view intentionally shows only "Open SpendSense in Hermes Desktop to view your usage." The full interface is the Desktop plugin.
 
@@ -163,7 +163,7 @@ There are two stores to back up, separately. Neither syncs to the other, and nei
 1. Quit Hermes Desktop fully (Command-Q on macOS; Quit/Exit, including any tray instance, on Windows/Linux). Confirm the app has exited — do not copy while it is running.
 2. Copy the **whole** Local Storage LevelDB directory for the Hermes app user-data location your build uses (find it from the app's diagnostics/logs; on macOS it is typically under `~/Library/Application Support/Hermes/Local Storage/leveldb/`). Copy all files together, including `.log` files; a partial copy is not a backup.
 3. Keep the copy private: that directory holds the Desktop app's other local data as well as SpendSense history. Note the date, Hermes Desktop version and SpendSense version next to the copy.
-4. To restore, quit Desktop fully again, replace that whole directory with the cold copy in the same user-data location, then reopen and check Settings diagnostics (recording active, writes enabled) and your Desktop history before changing anything. Restoring to a different OS user, app build or user-data location may not be recognised.
+4. To restore, quit Desktop fully again, replace that whole directory with the cold copy in the same user-data location, then reopen and check Settings diagnostics (recording active, writes enabled) and your Desktop history before changing anything. Restoring to a different OS user, app build or user-data location may not be recognised. **Warning:** replacing the whole directory rolls back *all* app-local data in it to the backup moment — including Hermes Desktop local data unrelated to SpendSense — not just the SpendSense ledger. Immediately before replacing it, take a fresh cold copy of the current directory (steps 1–2 above, while Desktop is fully quit) and keep both copies, so you can return to the pre-restore state if the older copy was the wrong one.
 
 This cold-copy procedure was exercised in isolated recovery testing (snapshot → restore → history visible after restart). CSV exports are reports — nothing imports them back into either store.
 
