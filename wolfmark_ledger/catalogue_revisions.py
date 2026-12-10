@@ -526,9 +526,73 @@ def record_identity(path: Path | str) -> dict[str, Any]:
     disk. The fields are serialised with ``mtime_ns`` as a string because the
     value exceeds the exact integer range of some JSON readers.
     """
-    stat = Path(path).stat()
+    return _stat_identity(os.stat(path, follow_symlinks=False))
+
+
+def _stat_identity(stat: os.stat_result) -> dict[str, Any]:
     return {"dev": int(stat.st_dev), "ino": int(stat.st_ino),
             "size": int(stat.st_size), "mtime_ns": str(stat.st_mtime_ns)}
+
+
+class _NotARegularRecord(OSError):
+    """A ``rev-*.json`` name that is a symlink, FIFO, directory or device."""
+
+
+_RECORD_OPEN_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                      | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+                      | getattr(os, "O_BINARY", 0))
+
+
+@contextmanager
+def _open_record(path: Path | str) -> Iterator[tuple[int, os.stat_result]]:
+    """Open a revision record without following a link; yield ``(fd, fstat)``.
+
+    A checkout can plant any ``rev-*.json`` name, including a symlink to a FIFO,
+    ``/dev/zero`` or a file the operator owns elsewhere. Every read, stat and
+    mode change of a record must act on this one descriptor: a check by path
+    followed by a second use of the path can be raced by swapping the name for a
+    link in between. ``O_NONBLOCK`` keeps a FIFO planted directly under the name
+    from blocking the open; it is then refused as not regular. The descriptor
+    must be the same file the ``lstat`` saw, which also covers platforms
+    without ``O_NOFOLLOW``.
+    """
+    expected = os.lstat(path)
+    if not S_ISREG(expected.st_mode):
+        raise _NotARegularRecord(f"{path} is not a regular file")
+    try:
+        fd = os.open(path, _RECORD_OPEN_FLAGS)
+    except OSError as exc:
+        # O_NOFOLLOW reports a link as ELOOP (EMLINK or EFTYPE on some BSDs).
+        # The lstat only classifies the failure; nothing is done to the object.
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            raise exc from None
+        if not S_ISREG(mode):
+            raise _NotARegularRecord(f"{path} is not a regular file") from None
+        raise
+    try:
+        stat = os.fstat(fd)
+        if not S_ISREG(stat.st_mode) or (
+                (stat.st_dev, stat.st_ino) != (expected.st_dev, expected.st_ino)):
+            raise _NotARegularRecord(f"{path} is not a regular file")
+        yield fd, stat
+    finally:
+        os.close(fd)
+
+
+def _read_fd(fd: int) -> bytes:
+    chunks = []
+    while True:
+        chunk = os.read(fd, 1 << 16)
+        if not chunk:
+            return b"".join(chunks)
+        chunks.append(chunk)
+
+
+def _read_record_bytes(path: Path | str) -> bytes:
+    with _open_record(path) as (fd, _):
+        return _read_fd(fd)
 
 
 def revision_status(revision: Mapping[str, Any], *,
@@ -715,10 +779,12 @@ def _read_record_with_identity(path: Path,
     abandon the rest of the batch.
     """
     for _ in range(attempts):
-        before = record_identity(path)
-        payload = json.loads(path.read_text(encoding="utf-8-sig"))
-        after = record_identity(path)
+        with _open_record(path) as (fd, stat):
+            before = _stat_identity(stat)
+            data = _read_fd(fd)
+            after = _stat_identity(os.fstat(fd))
         if before == after:
+            payload = json.loads(data.decode("utf-8-sig"))
             if not isinstance(payload, dict):
                 raise ValueError(f"record is a {type(payload).__name__}, not an object")
             return payload, after
@@ -807,6 +873,8 @@ def backfill_revision_status(catalogue_dir: Path | str, *,
         try:
             payload, identity = _read_record_with_identity(path)
             expected = revision_status(payload, identity=identity)
+        except _NotARegularRecord:
+            continue
         except (OSError, ValueError) as exc:
             result["failed"] += 1
             result["failures"].append(f"{path.name}: {exc}")
@@ -848,9 +916,9 @@ def backfill_revision_status(catalogue_dir: Path | str, *,
 
 def list_revisions(catalogue_dir: Path | str) -> list[dict[str, Any]]:
     out = []
-    for path in sorted(revisions_dir(catalogue_dir).glob("rev-*.json")):
+    for path in _record_candidates(catalogue_dir):
         try:
-            out.append(json.loads(path.read_text()))
+            out.append(json.loads(_read_record_bytes(path).decode("utf-8-sig")))
         except (OSError, ValueError):
             continue
     return sorted(out, key=lambda r: str(r.get("created_at")), reverse=True)
@@ -858,9 +926,13 @@ def list_revisions(catalogue_dir: Path | str) -> list[dict[str, Any]]:
 
 def load_revision(catalogue_dir: Path | str, revision_id: str) -> dict[str, Any]:
     path = _revision_record_path(catalogue_dir, revision_id)
-    if not path.exists():
-        raise KeyError(revision_id)
-    return json.loads(path.read_text())
+    try:
+        data = _read_record_bytes(path)
+    except FileNotFoundError:
+        raise KeyError(revision_id) from None
+    except _NotARegularRecord:
+        raise ValueError("revision record is not a regular file; refusing to use it") from None
+    return json.loads(data.decode("utf-8-sig"))
 
 
 def _read_raw(path: Path | str) -> tuple[bytes, dict[str, Any]]:
@@ -1613,29 +1685,62 @@ def _legacy_record_modes(catalogue_dir: Path | str) -> list[Path]:
     that rule, and granting directory search permission only hides it while the
     directory stays 0700. Found by mode rather than by a maintained list, so a
     record created by any writer is covered.
+
+    A name that is not a regular file is not a record and is skipped, so a
+    planted link neither has its target reported nor blocks the real records.
     """
     if os.name != "posix":
         return []
     exposed = []
-    try:
-        candidates = sorted(revisions_dir(catalogue_dir).glob("rev-*.json"))
-    except OSError:
-        return []
-    for path in candidates:
+    for path in _record_candidates(catalogue_dir):
         try:
-            if path.stat().st_mode & 0o077:
-                exposed.append(path)
-        except OSError:
+            with _open_record(path) as (_, stat):
+                if stat.st_mode & 0o077:
+                    exposed.append(path)
+        except (_NotARegularRecord, FileNotFoundError):
             continue
+        except OSError:
+            # Unopenable by this process, e.g. group-readable but not by us:
+            # report it from lstat so a check run still counts it as exposed.
+            try:
+                stat = os.stat(path, follow_symlinks=False)
+            except OSError:
+                continue
+            if S_ISREG(stat.st_mode) and stat.st_mode & 0o077:
+                exposed.append(path)
     return exposed
 
 
+def _record_candidates(catalogue_dir: Path | str) -> list[Path]:
+    """Every ``rev-*.json`` name, or none when ``revisions/`` is not a real directory."""
+    revisions = revisions_dir(catalogue_dir)
+    try:
+        if not S_ISDIR(os.lstat(revisions).st_mode):
+            return []
+        return sorted(revisions.glob("rev-*.json"))
+    except OSError:
+        return []
+
+
 def _repair_legacy_record_modes(catalogue_dir: Path | str) -> int:
-    """Narrow every non-private revision record to 0600; return how many changed."""
+    """Narrow every non-private revision record to 0600; return how many changed.
+
+    The mode is checked and changed through one descriptor opened without
+    following links, so a symlink is never narrowed in place of a record, even
+    if the name is swapped after the glob. A regular record that cannot be
+    opened raises: privacy is unproven, so no traversal may be granted.
+    """
+    if os.name != "posix":
+        return 0
     repaired = 0
-    for path in _legacy_record_modes(catalogue_dir):
-        path.chmod(RECORD_MODE)
-        repaired += 1
+    for path in _record_candidates(catalogue_dir):
+        try:
+            with _open_record(path) as (fd, stat):
+                if stat.st_mode & 0o077:
+                    os.fchmod(fd, RECORD_MODE)
+                    repaired += 1
+        except (_NotARegularRecord, FileNotFoundError):
+            continue
     return repaired
 
 
