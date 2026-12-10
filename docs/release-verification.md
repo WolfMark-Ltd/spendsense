@@ -427,7 +427,10 @@ EOF
    python3 scripts/migrate-identity.py --home "$LEGACY_HOME"
    python3 scripts/migrate-identity.py --home "$LEGACY_HOME" --apply
    diff -r "$LEGACY_HOME/plugin-data/spend-sense" "$LEGACY_HOME/plugin-data/spendsense"
+   ls -ld "$LEGACY_HOME/plugin-data/spendsense"  # drwx------ on POSIX
    ```
+   On POSIX the migrated directories are owner-only (0700) and copied
+   files owner-only (0600); on Windows permissions are left to ACLs.
 2. A second `--apply` must refuse (non-empty destination) and change
    nothing. Planting a sentinel file in the destination and re-running
    must also refuse without touching it.
@@ -445,12 +448,19 @@ EOF
    remain; seed a conflicting `hermes.plugin.spendsense.*` key first in a
    second case and confirm nothing is overwritten. A legacy
    `#/spend-sense` hash must land on `/spendsense`.
-5. Rollback: reinstall `$PREV` as `spend-sense` (Stage 8 shape); backend
-   data reads from the untouched legacy directory with no restore step,
-   and Desktop data resumes from the retained legacy keys.
+5. Rollback: rollback returns both stores to their pre-migration state.
+   First preserve the new stores (copy `plugin-data/spendsense/` aside;
+   fresh cold Desktop copy), then reinstall `$PREV` as `spend-sense`
+   (Stage 8 shape); backend data reads from the untouched legacy directory
+   with no restore step, and Desktop data resumes from the retained legacy
+   keys. Records made under `spendsense` after migration remain only in
+   the preserved new stores and are not carried back automatically —
+   confirm one such record exists in the preserved copy and is absent
+   from the legacy store after rollback.
 
 Pass criteria: copy verified equivalent, refusals change nothing, no
-duplicate collectors at any point, rollback needs no data restore.
+duplicate collectors at any point, rollback needs no data restore and
+returns both stores to their pre-migration state.
 
 ## Stage 9 — Captured-data deletion scope
 

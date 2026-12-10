@@ -156,6 +156,13 @@ the old data. Consequences and recovery:
   With Desktop fully quit, restore the cold LevelDB backup taken before
   the upgrade, then reopen Desktop once so the copy can run, before doing
   anything else.
+- **Rolling back a migration:** rollback returns both stores to their
+  pre-migration state. Preserve the new stores first (`plugin-data/spendsense/`
+  copied aside; fresh cold Desktop LevelDB copy), then reinstall the
+  previous `spend-sense` release. Records made under `spendsense` after
+  migration stay only in those preserved copies and are not carried back
+  into the legacy stores automatically. See
+  [Upgrading a pre-unification install](quickstart.md#upgrading-a-pre-unification-install-spend-sense-id).
 
 ## Check the repair before calling it complete
 

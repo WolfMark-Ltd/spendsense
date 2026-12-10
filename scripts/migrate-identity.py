@@ -12,7 +12,10 @@ one Hermes home (`<home>/plugin-data/<name>/`):
 * refuses when the destination already holds files — an accidental
   overwrite or a second run can never clobber live data;
 * verifies each copied file by SHA-256 and, for SQLite stores, by
-  `PRAGMA quick_check` plus per-table row counts against the source.
+  `PRAGMA quick_check` plus per-table row counts against the source;
+* on POSIX creates migrated directories owner-only (0700) and copied
+  files owner-only (0600), matching the store's own permissions; on
+  Windows permissions are left to ACLs and copies proceed unchanged.
 
 Preconditions (also in docs/quickstart.md): stop the backend serving this
 profile first so `usage.db` and its WAL sidecars are consistent, and make
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import shutil
 import sqlite3
 import sys
@@ -34,6 +38,23 @@ from pathlib import Path
 
 LEGACY_NAME = "spend-sense"
 CURRENT_NAME = "spendsense"
+
+_POSIX = os.name != "nt"
+
+
+def _mkdir_owner_only(path: Path, *, root: Path) -> None:
+    """Create ``path`` (under ``root``) and, on POSIX, force every directory
+    from ``root`` down to it to owner-only 0700 — including a pre-existing
+    empty destination, which `mkdir(mode=...)` alone would leave as-is.
+    Windows has no POSIX mode bits; ACLs apply and this is a plain mkdir."""
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not _POSIX:
+        return
+    current = root
+    os.chmod(current, 0o700)
+    for part in path.relative_to(root).parts:
+        current = current / part
+        os.chmod(current, 0o700)
 
 
 def _sha256(path: Path) -> str:
@@ -100,11 +121,15 @@ def migrate(home: Path, apply: bool, out) -> int:
                   "and the cold backup is verified.\n")
         return 0
 
-    destination.mkdir(parents=True, exist_ok=True)
+    _mkdir_owner_only(destination, root=destination)
     for path in files:
         target = destination / path.relative_to(source)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        _mkdir_owner_only(target.parent, root=destination)
         shutil.copy2(path, target)
+        if _POSIX:
+            # copy2 preserves the source mode; pinning 0600 matches the
+            # store's own _secure_paths and heals any looser legacy mode.
+            os.chmod(target, 0o600)
 
     failures = []
     for path in files:
@@ -132,6 +157,10 @@ def migrate(home: Path, apply: bool, out) -> int:
     out.write("\ncopy complete and verified. The legacy directory is retained for rollback.\n")
     out.write("Next: install/enable the spendsense release (never run it alongside the old "
               "spend-sense plugin), then confirm history in the UI.\n")
+    out.write("Rollback returns both stores to their pre-migration state: preserve this "
+              "spendsense directory (and take a fresh cold Desktop backup) before rolling "
+              "back — records made under spendsense after migration stay only in the "
+              "preserved copy and are not carried back automatically.\n")
     return 0
 
 

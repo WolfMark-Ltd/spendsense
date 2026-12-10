@@ -10,7 +10,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -251,6 +253,24 @@ class MigrateIdentityTests(unittest.TestCase):
             conn = sqlite3.connect(current / "usage.db")
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 5)
             conn.close()
+
+    @unittest.skipIf(os.name == "nt", "POSIX permission bits do not apply on Windows")
+    def test_migrated_directories_and_files_are_owner_only_on_posix(self):
+        nested = self.legacy / "sub"
+        nested.mkdir()
+        (nested / "note.json").write_text('{"fixture": true}', encoding="utf-8")
+        self.current.mkdir(parents=True)
+        os.chmod(self.current, 0o755)  # pre-existing empty destination is healed too
+        # A looser legacy file mode must not survive the copy.
+        os.chmod(self.legacy / "memberships.json", 0o644)
+        code, _ = self._run(apply=True)
+        self.assertEqual(code, 0)
+        mode = lambda p: stat.S_IMODE(p.stat().st_mode)  # noqa: E731
+        self.assertEqual(mode(self.current), 0o700)
+        self.assertEqual(mode(self.current / "sub"), 0o700)
+        self.assertEqual(mode(self.current / "usage.db"), 0o600)
+        self.assertEqual(mode(self.current / "memberships.json"), 0o600)
+        self.assertEqual(mode(self.current / "sub" / "note.json"), 0o600)
 
     def test_cli_exit_codes(self):
         script = str(ROOT / "scripts" / "migrate-identity.py")

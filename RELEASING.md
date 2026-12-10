@@ -1,6 +1,6 @@
 # Release and update checklist
 
-Current source declares `0.7.0`. Whether any given version has actually
+Current source declares `0.7.1`. Whether any given version has actually
 been published is determined by [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases):
 the declared source version may be newer than the latest published release.
 Do not describe a source version as released unless a matching release
@@ -76,7 +76,7 @@ assets have separate terms in BRANDING.md.
 
 ## Release identity and the pairing contract
 
-The current source declares `0.7.0` in `plugin.yaml`, `PLUGIN_VERSION`,
+The current source declares `0.7.1` in `plugin.yaml`, `PLUGIN_VERSION`,
 `dashboard/manifest.json`, `plugin_api.VERSION` and the README version badge.
 PR #125 merged as `0.6.45`; PR #126 was cut from `0.6.44` main before that
 merge and reused the number, so the release identity advanced to `0.6.46`
@@ -121,6 +121,11 @@ documentation references and version-pinned tests only — `API_CONTRACT` and
 or data format changes. No GitHub release is published by the alignment
 itself; check [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases)
 for publication state.
+The WP70 identity-unification PR (#208) is the sole final alignment PR for
+`0.7.1` (+1 patch over the published `0.7.0`, by explicit owner approval):
+it lands the version declarations, badges, documentation references and
+version-pinned tests together, with `API_CONTRACT` and
+`REQUIRED_BACKEND_CONTRACT` unchanged at 5.
 
 To verify installed file identity and runtime compatibility, check the three facts
 below alongside the version labels. Earlier builds shared `0.6.0`.
@@ -197,7 +202,8 @@ double-record). Maintainer procedure for a pre-unification install:
 3. On the gateway host, with the backend still stopped, run
    `python3 scripts/migrate-identity.py --home <hermes-home>` (dry-run), then
    again with `--apply`. It copies `plugin-data/spend-sense/` to
-   `plugin-data/spendsense/`, refuses any non-empty destination, verifies
+   `plugin-data/spendsense/` (owner-only 0700 directories / 0600 files on
+   POSIX), refuses any non-empty destination, verifies
    hashes and SQLite equivalence, and leaves the legacy copy in place.
    `.install-metadata.json` keeps one entry per identity; the installer
    manages the new `spendsense` entry on fresh install.
@@ -207,9 +213,13 @@ double-record). Maintainer procedure for a pre-unification install:
    legacy `/spend-sense` hashes redirect to `/spendsense`.
 5. Verify the pairing triple, history and settings (checks below), then
    keep the legacy directory and backups until acceptance passes.
-   Rollback is reinstalling the `spend-sense` release — backend data was
-   never moved — plus a cold LevelDB restore only if exact Desktop-local
-   state must be recovered.
+   Rollback returns both stores to their pre-migration state: with
+   everything stopped, first preserve the new stores (`plugin-data/spendsense/`
+   copied aside, plus a fresh cold LevelDB copy), then reinstall the
+   `spend-sense` release — backend data was never moved, and Desktop
+   history resumes from the retained legacy keys. Records made under
+   `spendsense` after migration stay only in the preserved new stores and
+   are not carried back automatically.
 
 The user-facing version of this procedure lives in
 [quick start](docs/quickstart.md#upgrading-a-pre-unification-install-spend-sense-id);
