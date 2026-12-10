@@ -32,6 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from wolfmark_ledger import source_check as source_check
+from wolfmark_ledger import terminal_text
 from wolfmark_ledger.catalogue_money import slug
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -98,6 +99,44 @@ def assert_review_text(testcase: unittest.TestCase, text: str, marker: str) -> N
     testcase.assertEqual(_raw_controls(text), [])
     testcase.assertRegex(text, r"\\x1[bB]")
     testcase.assertRegex(text, r"\\x08")
+
+
+ALL_CONTROLS = (
+    "".join(chr(code) for code in range(0x00, 0x20))
+    + "\x7f"
+    + "".join(chr(code) for code in range(0x80, 0xA0))
+)
+
+
+def _strict_controls(text: str) -> list[str]:
+    """Every C0/C1 control and DEL, tab and newline included."""
+    return [hex(ord(char)) for char in text
+            if ord(char) < 32 or ord(char) == 127 or 0x80 <= ord(char) <= 0x9F]
+
+
+class TerminalTextTests(unittest.TestCase):
+    """Field escaping covers every control; assembled output keeps layout only."""
+
+    def test_escape_controls_escapes_every_c0_c1_and_del(self):
+        escaped = terminal_text.escape_controls(f"a{ALL_CONTROLS}b")
+        self.assertEqual(_strict_controls(escaped), [])
+        self.assertTrue(escaped.startswith("a"))
+        self.assertTrue(escaped.endswith("b"))
+        self.assertEqual(escaped.count("\\x"), len(ALL_CONTROLS))
+        for code in (*range(0x20), 0x7F, *range(0x80, 0xA0)):
+            self.assertIn("\\x%02x" % code, escaped)
+
+    def test_escape_output_preserves_only_newline_and_tab(self):
+        escaped = terminal_text.escape_output(ALL_CONTROLS)
+        self.assertIn("\t", escaped)
+        self.assertIn("\n", escaped)
+        self.assertNotIn("\\x09", escaped)
+        self.assertNotIn("\\x0a", escaped)
+        for code in (*range(0x20), 0x7F, *range(0x80, 0xA0)):
+            if code in (9, 10):
+                continue
+            self.assertIn("\\x%02x" % code, escaped)
+        self.assertEqual(_raw_controls(escaped), [])
 
 
 def workflow_summary_source() -> str:
@@ -302,6 +341,41 @@ class TerminalInjectionTests(unittest.TestCase):
         self.assertIn("plan_added:kilocode.carried", text)
         self.assertIn("[carried forward]", text)
         assert_review_text(self, text, "CARRY")
+
+    def test_a_carried_summary_cannot_forge_a_review_line(self):
+        """Tab, CR, LF, DEL and C1 controls in a field stay inline and visible."""
+        prior = {
+            "changes": [{
+                "key": "plan_added:kilocode.carried",
+                "plan_id": "kilocode.carried",
+                "family": "kilocode",
+                "action": "plan_added",
+                "materiality": "review",
+                "summary": "New plan carried\tline\r\nFORGED owner line\x7f\x85\x9b\x1bCARRY",
+                "evidence": {"source_id": "kilocode-pricing"},
+            }],
+        }
+        prior_path = Path(self.tmp.name) / "prior-forge.json"
+        prior_path.write_text(json.dumps(prior), encoding="utf-8")
+        empty = Path(self.tmp.name) / "empty-forge"
+        empty.mkdir()
+        completed = _run(SOURCE_CHECK, [
+            "--catalogue-dir", str(self.dir),
+            "--fixtures", str(empty),
+            "--sources", "kilocode-pricing",
+            "--prior", str(prior_path),
+        ])
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        text = completed.stdout + completed.stderr
+        self.assertIn("CARRY", text)
+        self.assertEqual(_raw_controls(text), [])
+        self.assertNotIn("\nFORGED", text)
+        self.assertNotIn("\rFORGED", text)
+        for escape in (r"\x09", r"\x0d", r"\x0a", r"\x7f", r"\x85", r"\x9b"):
+            self.assertIn(escape, text)
+        forged_lines = [line for line in text.splitlines() if "FORGED" in line]
+        self.assertTrue(forged_lines)
+        self.assertTrue(all("New plan carried" in line for line in forged_lines))
 
     def test_actions_job_summary_rewrites_the_parsed_name_without_raw_controls(self):
         report = source_check.check(
