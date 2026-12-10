@@ -82,11 +82,18 @@ same limits are summarised in the in-app Help & FAQ (About & Support).
   attempt carries explicit zero-usage evidence or an included/free billing
   rule covers it. Historical rows recorded before usage-presence evidence
   existed likewise stay unmeasured where that evidence is absent.
-- **No rate is ever borrowed across providers.** Usage stays unpriced when no
-  catalogue rate matches its model and route — usually a new model the
-  catalogue has not picked up yet. Refreshing the Hermes models data in
-  Settings pulls the latest rates; anything still unmatched stays reported as
-  unpriced, never priced at another route's rate or at zero.
+- **Backend pricing never borrows across providers; Desktop fallback is labelled.**
+  In backend analytics, usage stays unpriced when no catalogue rate matches
+  its model and route — usually a new model the catalogue has not picked up
+  yet. Refreshing the Hermes models data in Settings pulls the latest rates;
+  anything still unmatched stays reported as unpriced in backend figures,
+  never priced at another route's rate or at zero. The Desktop-recorded
+  ledger and live pane price differently: when Desktop cannot find a rate
+  for the serving provider, it may fall back to a clearly labelled
+  models.dev equivalent from another provider (deterministic source order,
+  with the fallback source named in the pane's rate/source label). Those
+  Desktop figures are estimates with a named fallback source; do not compare
+  them with backend unpriced totals as if they shared one pricing basis.
 - **Cache-write retention pricing can be unknown.** Where a route publishes
   several cache-write retention prices (or none), theoretical net savings are
   shown as a range or withheld with the reason named. Cache-read benefit
