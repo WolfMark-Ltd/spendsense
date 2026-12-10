@@ -35,7 +35,11 @@ from __future__ import annotations
 
 import argparse
 import copy
+import errno
 import json
+import os
+import secrets
+import stat
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -328,26 +332,219 @@ def check(catalogue_dir, *, offline_dir=None, families=None, source_ids=None,
     }
 
 
+# Output paths can sit inside a checkout, where a pull request controls which
+# entries are symlinks. On POSIX every output directory is opened once without
+# following a final symlink and all later work is relative to that descriptor,
+# so a link swapped in after the open is never reached. Windows has no dir_fd,
+# so there each directory and file is refused by lstat when it is a link or
+# junction and the file is still published with os.replace.
+_FD_OUTPUT = (all(call in os.supports_dir_fd
+                  for call in (os.open, os.mkdir, os.rename, os.stat, os.unlink))
+              and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY"))
+_DIR_FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+              | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+_TEMP_FLAGS = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+               | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
+
+
+def _refused(path) -> ValueError:
+    return ValueError(f"refusing to write through a symlink or non-regular "
+                      f"path: {os.fspath(path)}")
+
+
+def _open_dir_at(parent_fd: int, name: str, shown) -> int:
+    """Open (creating if missing) one directory entry without following it."""
+    try:
+        return os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
+            raise _refused(shown) from None
+        raise
+    try:
+        os.mkdir(name, dir_fd=parent_fd)
+    except FileExistsError:
+        pass
+    try:
+        return os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
+            raise _refused(shown) from None
+        raise
+
+
+def _open_output_dir(path) -> int:
+    """Open ``path`` as a directory, creating missing ones, refusing symlinks.
+
+    The final component of ``path``, every directory created for it, and the
+    nearest existing ancestor are opened without following a symlink.
+    """
+    path = os.path.abspath(os.fspath(path))
+    try:
+        return os.open(path, _DIR_FLAGS)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
+            raise _refused(path) from None
+        raise
+    parent, name = os.path.split(path)
+    if not name or parent == path:
+        raise FileNotFoundError(errno.ENOENT, "output directory is missing", path)
+    parent_fd = _open_output_dir(parent)
+    try:
+        return _open_dir_at(parent_fd, name, path)
+    finally:
+        os.close(parent_fd)
+
+
+def _replace_at(dir_fd: int, name: str, data: bytes, shown) -> None:
+    """Publish ``data`` as ``name`` in the open directory, never via a link."""
+    try:
+        mode = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+    except FileNotFoundError:
+        mode = None
+    if mode is not None and not stat.S_ISREG(mode):
+        raise _refused(shown)
+    for _ in range(100):
+        temp = f".{name}.{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(temp, _TEMP_FLAGS, 0o666, dir_fd=dir_fd)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise FileExistsError(errno.EEXIST, "no free temporary name", os.fspath(shown))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(temp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        try:
+            os.unlink(temp, dir_fd=dir_fd)
+        except OSError:
+            pass
+        raise
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    attrs = getattr(st, "st_file_attributes", 0)
+    return stat.S_ISLNK(st.st_mode) or bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def _plain_output_dir(path) -> Path:
+    """Fallback without dir_fd: create ``path``, refusing links at each level."""
+    path = Path(os.path.abspath(os.fspath(path)))
+    missing = []
+    probe = path
+    while not os.path.lexists(probe):
+        missing.append(probe)
+        if probe.parent == probe:
+            break
+        probe = probe.parent
+    for candidate in [probe] + list(reversed(missing)):
+        if _is_link_or_junction(candidate):
+            raise _refused(candidate)
+        if candidate in missing:
+            try:
+                os.mkdir(candidate)
+            except FileExistsError:
+                pass
+            if _is_link_or_junction(candidate):
+                raise _refused(candidate)
+        if not candidate.is_dir():
+            raise _refused(candidate)
+    return path
+
+
+def _plain_replace(path: Path, data: bytes) -> None:
+    if _is_link_or_junction(path) or (os.path.lexists(path) and not path.is_file()):
+        raise _refused(path)
+    for _ in range(100):
+        temp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+        try:
+            fd = os.open(temp, _TEMP_FLAGS, 0o666)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise FileExistsError(errno.EEXIST, "no free temporary name", os.fspath(path))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def _json_bytes(doc) -> bytes:
+    return (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _write_report(report: dict, out: Path):
+    """Write the report; return an open descriptor of its directory, or None."""
+    data = _json_bytes(report)
+    if not _FD_OUTPUT:
+        _plain_replace(_plain_output_dir(out.parent) / out.name, data)
+        return None
+    dir_fd = _open_output_dir(out.parent)
+    try:
+        _replace_at(dir_fd, out.name, data, out)
+    except BaseException:
+        os.close(dir_fd)
+        raise
+    return dir_fd
+
+
+def _write_candidates(report: dict, target: Path, parent_fd=None) -> list:
+    written = []
+    if not report.get("candidates"):
+        return written
+    names = {}
+    for sid in sorted(report["candidates"]):
+        path = target / f"{sid}.json"
+        if path.name != f"{sid}.json" or path.parent != target:
+            raise ValueError(f"candidate source id is not a plain file name: {sid!r}")
+        names[sid] = path
+    if not _FD_OUTPUT:
+        target = _plain_output_dir(target)
+        for sid, path in names.items():
+            _plain_replace(target / path.name, _json_bytes(report["candidates"][sid]))
+            written.append(path)
+        return written
+    if parent_fd is not None:
+        dir_fd = _open_dir_at(parent_fd, target.name, target)
+    else:
+        dir_fd = _open_output_dir(target)
+    try:
+        for sid, path in names.items():
+            _replace_at(dir_fd, path.name, _json_bytes(report["candidates"][sid]), path)
+            written.append(path)
+    finally:
+        os.close(dir_fd)
+    return written
+
+
 def write_report(report: dict, out_path) -> Path:
     out = Path(out_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    dir_fd = _write_report(report, out)
+    if dir_fd is not None:
+        os.close(dir_fd)
     return out
 
 
 def write_candidates(report: dict, candidates_dir) -> list:
     """Write each candidate baseline as a reviewable file. Returns paths."""
-    written = []
-    if not report.get("candidates"):
-        return written
-    target = Path(candidates_dir)
-    target.mkdir(parents=True, exist_ok=True)
-    for sid in sorted(report["candidates"]):
-        path = target / f"{sid}.json"
-        path.write_text(json.dumps(report["candidates"][sid], indent=2, sort_keys=True)
-                        + "\n", encoding="utf-8")
-        written.append(path)
-    return written
+    return _write_candidates(report, Path(candidates_dir))
 
 
 def _summary(report: dict) -> str:
@@ -430,11 +627,18 @@ def main(argv=None) -> int:
             prior=prior,
         )
         if args.out:
-            out = write_report(report, args.out)
-            if not args.no_candidates:
-                where = (Path(args.candidates_dir) if args.candidates_dir
-                         else out.parent / "candidates")
-                write_candidates(report, where)
+            out = Path(args.out)
+            out_fd = _write_report(report, out)
+            try:
+                if not args.no_candidates:
+                    if args.candidates_dir:
+                        _write_candidates(report, Path(args.candidates_dir))
+                    else:
+                        _write_candidates(report, out.parent / "candidates",
+                                          parent_fd=out_fd)
+            finally:
+                if out_fd is not None:
+                    os.close(out_fd)
     except (OSError, ValueError) as exc:
         print(_console_text(f"source-check: {exc}"), file=sys.stderr)
         return 2
