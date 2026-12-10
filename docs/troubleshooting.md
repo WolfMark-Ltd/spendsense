@@ -47,6 +47,89 @@ does not itself migrate or rewrite data.
 If the warning remains, collect the [support information](#what-to-include-in-a-support-report)
 below instead of repeatedly reinstalling or resetting data.
 
+## Upstream and provider limits
+
+Some gaps are limits of the evidence Hermes and providers supply, not faults
+you can repair locally. SpendSense keeps those gaps visible — unpriced,
+unclassified or unmeasured, with the reason named — instead of guessing. The
+same limits are summarised in the in-app Help & FAQ (About & Support).
+
+- **Codex subscription cache writes read as zero.** SpendSense records what
+  the provider reports. Through API routes, positive cache-write counts do
+  arrive and are recorded; on the Codex subscription connection, responses
+  currently report cache reads alongside zero cache writes. That is a
+  provider-reporting limitation: nothing is inferred or filled in, so net
+  cache savings for those calls stay unavailable while cache-read benefit can
+  still be shown.
+- **The optional native Codex runtime (`/codex-runtime on`) is incomplete.**
+  Ordinary Codex subscription usage through the standard connection is
+  supported through the normal hooks, but do not treat it as complete
+  per-call evidence: upstream telemetry can still miss, summarise or share
+  identifiers across some attempts (see the auxiliary/shared-logical-ID
+  limits below), so Codex figures are recorded-call evidence, not a complete
+  billed-attempt census. The optional native runtime hands
+  whole turns to a Codex subprocess that bypasses the observer hooks
+  SpendSense needs for per-call period accounting; that usage can appear in
+  reconciliation totals without per-call detail. Upstream Hermes PRs
+  [#123978](https://github.com/NousResearch/hermes-agent/pull/123978) (app-server
+  hook parity) and [#130353](https://github.com/NousResearch/hermes-agent/pull/130353)
+  (count every app-server model request) track the fix; both were still open
+  when this guide was written — an open PR is not shipped behaviour.
+- **Background and helper (auxiliary) calls.** Captured auxiliary calls —
+  titling, compression, delegated subagent work and similar — are included
+  alongside main calls, and filters can separate main, auxiliary and combined
+  totals. Where a call's classification was never recorded, it stays
+  unclassified rather than being assumed main. Where Hermes reports related
+  calls under one shared logical request, SpendSense matches at most one
+  summary to one delivered auxiliary call; failed attempts that deliver no
+  usage remain unmeasured, never treated as measured zero, unless the whole
+  attempt carries explicit zero-usage evidence or an included/free billing
+  rule covers it. Historical rows recorded before usage-presence evidence
+  existed likewise stay unmeasured where that evidence is absent.
+- **Backend pricing never borrows across providers; Desktop fallback is labelled.**
+  In backend analytics, usage stays unpriced when no catalogue rate matches
+  its model and route — usually a new model the catalogue has not picked up
+  yet. Refreshing the Hermes models data in Settings pulls the latest rates;
+  anything still unmatched stays reported as unpriced in backend figures,
+  never priced at another route's rate or at zero. The Desktop-recorded
+  ledger and live pane price differently: when Desktop cannot find a rate
+  for the serving provider, it may fall back to a clearly labelled
+  models.dev equivalent from another provider (deterministic source order,
+  with the fallback source named in the pane's rate/source label). Those
+  Desktop figures are estimates with a named fallback source; do not compare
+  them with backend unpriced totals as if they shared one pricing basis.
+- **Cache-write retention pricing can be unknown.** Where a route publishes
+  several cache-write retention prices (or none), theoretical net savings are
+  shown as a range or withheld with the reason named. Cache-read benefit
+  (before write costs) remains a separate figure and is not a net saving.
+- **Backend retention on hosts without idle maintenance.** Expired backend
+  rows (past 180 days) are pruned at startup, when calls are recorded, and —
+  only on hosts exposing Hermes idle maintenance — every six hours while
+  idle. On older hosts without that API, expired rows can remain on disk
+  until the next startup or recorded call; reads and reports never prune.
+  Erasing captured backend usage in Settings removes them immediately.
+- **Malformed Desktop ledger freezes writes.** If the stored `ledger.v2`
+  fails validation, Desktop recording pauses (Settings diagnostics shows
+  recording paused / writes blocked) and the existing history is preserved
+  rather than overwritten. Restore your cold LevelDB copy (see the
+  [quick start](quickstart.md#backup-upgrade-and-recovery)) or report the
+  diagnostics text, redacted. Do not clear Desktop storage to make the
+  warning disappear.
+- **Installer clone race on older pins.** Moving to an older pin can fail
+  with `Installed file .git/objects/bitmap-ref-tips_* is not readable` (or a
+  similar `maintenance.lock` message), misclassified as a permissions error.
+  The failure is atomic — the previous install stays intact — but retrying
+  the identical command may keep failing. Confirm no other install is
+  running, retry once, and do not loosen permissions to force it through; if
+  it recurs, report the exact error with your Hermes version. Maintainers can
+  use the self-clone-plus-adopt path in
+  [release verification](release-verification.md#stage-7--failed-and-interrupted-installation).
+- **Unauthenticated `/health` is authentication-gated.** `GET /api/plugins/spend-sense/health`
+  sits behind Hermes' normal authentication and may return `401 Unauthorized`
+  or redirect to login, depending on host configuration. Use Settings
+  diagnostics, or an authenticated request, to read the pairing triple; never
+  expose an unauthenticated copy of the endpoint to make the check pass.
+
 ## Check the repair before calling it complete
 
 Use the same connection, profile, date range and filters as before the repair:
@@ -59,8 +142,10 @@ Use the same connection, profile, date range and filters as before the repair:
   history: it is a separate app-level ledger, not the backend usage database.
 - Saved memberships, fees, budgets and settings are still present. Inspect them
   without changing or resaving them.
-- Overview, Usage, Costs, Memberships, Reports, Model News and Settings open;
-  returning between tabs produces no compatibility or backend-read errors.
+- Overview, Usage, Costs, Projects, Memberships, Reports, Model News, Settings
+  and About & Support open (nine tabs, plus the sidebar entry, status-bar chip
+  and live session pane); returning between tabs produces no compatibility or
+  backend-read errors.
 
 An empty view is not proof of data loss. Recheck the connection, profile and
 filters before taking further action. Totals can also change with date ranges
@@ -81,8 +166,9 @@ Include only the minimum needed to reproduce the problem:
   with timestamps and timezone.
 - Which history, settings and navigation checks passed or failed.
 
-Redact usernames, home paths, hostnames, IP addresses, process IDs, profile and
-account identifiers, session content and financial figures. Never post tokens,
+Redact usernames, home paths, workspace or repository paths, hostnames, IP
+addresses, process IDs, profile and account identifiers, session content and
+financial figures. Never post tokens,
 cookies, authorization headers, SSH keys, complete connection configuration,
 databases, recovery exports or raw browser network archives. Review screenshots
 and logs before sharing; service status and process command lines can contain

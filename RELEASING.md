@@ -1,7 +1,15 @@
 # Release and update checklist
 
-This candidate is not yet a formal release. A release, catalogue submission and any
-production installation require separate authorisation.
+Current source declares `0.6.85`. Whether any given version has actually
+been published is determined by [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases):
+the declared source version may be newer than the latest published release.
+Do not describe a source version as released unless a matching release
+exists there. A release, catalogue submission and
+any production installation require separate authorisation. SpendSense is an
+independent WolfMark Ltd community plugin, not an official Nous Research
+product, and it is not yet admitted to the Hermes Plugin Catalog — do not
+advertise catalogue installation (`hermes plugins install spend-sense`) until
+admission is confirmed.
 
 1. Review the exact commit, its dependencies, licences, privacy disclosures and
    changes to persistent data. Keep the existing plugin ID and route unless a
@@ -12,6 +20,15 @@ production installation require separate authorisation.
    install, restart, upgrade, rollback, network behaviour and account changes.
    Exercise multiple gateways, profile switches and return to the same gateway,
    including pending reads, writes and usage events. Keep test data synthetic.
+   Follow the repeatable procedure in
+   [release verification](docs/release-verification.md), and walk the public
+   install guidance in [README](README.md#installation) and the
+   [quick start](docs/quickstart.md#install-from-hermes-desktop) against the
+   exact commit — every command, tab name, retention claim and financial term
+   must match current source (nine tabs plus sidebar, status-bar chip and live
+   pane; dual backend/Desktop stores; 180-day backend retention with the
+   older-host idle caveat). Reviewer evidence belongs in the PR, not in public
+   docs.
 4. Document compatibility and back up relevant plugin data before an authorised
    upgrade. Confirm a tested recovery path before replacing an installation.
    Verify the actual installed Desktop bytes against the approved source and
@@ -23,7 +40,34 @@ production installation require separate authorisation.
    [troubleshooting acceptance checks](docs/troubleshooting.md#check-the-repair-before-calling-it-complete).
 5. For catalogue admission, follow the current Hermes submission documentation,
    including a full commit SHA, accurate disclosures and UI screenshots. Catalogue
-   updates require a newly reviewed pin. Do not submit until authorised.
+   updates require a newly reviewed pin. Do not submit until authorised, and do
+   not advertise catalogue installation until admission is confirmed. Note the
+   validator currently reports `ok: true` with a catalogue Rule 9 warning about
+   private Hermes imports (`agent.account_usage._USAGE_FETCHERS` and
+   `hermes_cli.models_pricing` in `discovery.py` / `provider_native.py`).
+   Rule 11 is the second blocker: `discovery.py` parses Hermes' local
+   `auth.json` directly in memory to derive credential-slot counts (only
+   provider families, route slugs and counts/presence leave that function;
+   credential values are never returned, logged, or written to any
+   SpendSense store), but catalogue rules prohibit direct credential-store
+   file access, so a supported secret-free slot-count interface is required.
+   Resolving both blockers through supported Hermes APIs is upstream-dependent
+   work and blocks any claim of catalogue readiness, independent of
+   documentation. This disclosure must stay until the code no longer needs it.
+   Review every validator warning on the exact commit; a warning-free run on
+   one Hermes build does not prove admission.
+
+At release cut (separate from merging source): publish the GitHub release for
+the exact declared version. Publication-state wording in these documents
+deliberately points to the GitHub Releases page instead of hard-coding a
+latest-release version, so no follow-up documentation commit should be needed
+for that wording alone — still re-check that no line claims a release that
+does not exist. Add
+native screenshots of the validated build only after redaction review; any
+synthetic-data screenshots already in the tree must stay labelled as synthetic
+demo data, never presented as a live account. Re-run the
+[link and claim checks](docs/release-verification.md#evidence-handling) on the
+final tree.
 
 Do not ship private diagnostics, personal usage exports, credentials, databases,
 local configuration or internal operational records. The logo and other brand
@@ -66,6 +110,9 @@ The preceding wave advanced from `0.6.22` by one patch for each
 of PR #94, PR #95 and the WP49 PR.
 The wave advances from `0.6.9` by one patch for each of PRs #72, #73 and #74.
 The preceding wave advanced from `0.6.7` to `0.6.9` for PRs #70 and #71.
+Documentation-only merges do not change the declared version in their own PR;
+the next alignment accounts for every PR merged since `0.6.85` (including this
+launch-documentation PR) before any version is declared published.
 
 To verify installed file identity and runtime compatibility, check the three facts
 below alongside the version labels. Earlier builds shared `0.6.0`.

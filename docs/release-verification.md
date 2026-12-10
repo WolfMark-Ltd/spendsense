@@ -5,10 +5,12 @@ release candidate. It is designed to run against **isolated** Hermes state —
 never the operator's live profile or Desktop storage — and to be reused for
 every future release, not just the build it was first exercised on.
 
-Worked example values in this document use the 0.6.54 candidate
+Worked example values in this document use the historical 0.6.54 candidate
 (`5ddfd574562c9b052c166d1eb3940e3409629303`, upgrading from `v0.6.51` /
 `1540dae21b2f85c885a0b3dfa13933f281981ca6`). Substitute the candidate's own
-values; the steps do not change.
+values; the steps do not change. The worked example predates the Projects tab
+and contract 5 — read its version, contract and digest values as example
+inputs only, never as current-source claims.
 
 ## Scope and authority
 
@@ -439,10 +441,11 @@ release, the owner (or a Mac with a display) runs once:
    (or the equivalent `open` of the `Hermes.app` built from the verified
    Hermes revision). Fresh isolated user-data has no connections: connect
    only to the isolated backend from Stage 1.
-2. Confirm the SpendSense sidebar entry, the pairing state in Settings
-   diagnostics (revision, contract, digest vs the Stage 1 record), and one
-   read pass over Overview, Usage, Costs, Memberships, Reports, Model
-   News and Settings without backend-read errors.
+2. Confirm the SpendSense sidebar entry, status-bar chip and live session
+   pane, the pairing state in Settings diagnostics (revision, contract,
+   digest vs the Stage 1 record), and one read pass over all nine tabs —
+   Overview, Usage, Costs, Projects, Memberships, Reports, Model News,
+   Settings and About & Support — without backend-read errors.
 3. Confirm the live `~/Library/Application Support/Hermes` tree is
    untouched (its LevelDB mtimes predate the session).
 4. For mismatch: repeat against the Stage 5 backend and observe the
