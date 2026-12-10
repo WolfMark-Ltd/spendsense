@@ -526,6 +526,48 @@ class PerCallTierForecastRegressions(unittest.TestCase):
         result = F.build_report(path=self.path, event_db_path=self.events, now=NOW, catalogue=book)
         return result['statuses'][0], legacy
 
+    def test_actual_metered_coverage_requires_usage_evidence_for_failed_zero(self):
+        doc = B.load(self.path)
+        B.mutate('actual', if_rev=doc['rev'],
+                 budget=budget(id='actual', amount=100, measurement='actual_metered'),
+                 path=self.path)
+        with closing(sqlite3.connect(self.events)) as conn, conn:
+            conn.executescript(store._SCHEMA)
+            conn.execute('INSERT OR REPLACE INTO baseline VALUES (1, ?, 0, 0, 0)', (START,))
+            rows_to_insert = [
+                (f'ok-{i}', START + (i + 1) * 86400, 'ok', 1_000_000, 1)
+                for i in range(4)
+            ] + [
+                ('explicit-zero', START + 5 * 86400, 'error', 0, 1),
+                ('missing-usage', START + 6 * 86400, 'error', 0, 0),
+                ('legacy-unknown', START + 7 * 86400, 'error', 0, None),
+                ('failed-positive-usage', START + 8 * 86400, 'error', 10, 1),
+            ]
+            conn.executemany(
+                'INSERT INTO calls(event_id, ts, model, provider, outcome, input_tokens, '
+                'output_tokens, cache_read_tokens, cache_write_tokens, prompt_tokens, '
+                'total_tokens, usage_reported, recorded_at) '
+                'VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?)',
+                ((event_id, ts, 'm', 'fixture', outcome, input_tokens,
+                  input_tokens, input_tokens, usage_reported, NOW)
+                 for event_id, ts, outcome, input_tokens, usage_reported in rows_to_insert),
+            )
+
+        book = Catalogue({'fixture': {'m': Rate(2, 4, 0, 0)}},
+                         'fixture', 'test', '', '1')
+        with patch('wolfmark_ledger.provider_native.lookup', return_value=None):
+            report = F.build_report(
+                path=self.path, event_db_path=self.events, now=NOW, catalogue=book,
+                state_db_path=self.path.with_name('absent-state.db'),
+            )
+            status = next(item for item in report['statuses'] if item['id'] == 'actual')
+
+        self.assertEqual(status['measurement'], 'actual_metered')
+        self.assertEqual(status['coverage']['calls'], 8)
+        self.assertEqual(status['coverage']['measured_calls'], 5)
+        self.assertFalse(status['complete'])
+        self.assertEqual(status['spend'], 8.0)
+
     def test_provisional_cache_prices_are_unpriced_only_when_the_cache_bucket_is_used(self):
         """Refuse provisional cache-read rates while preserving calls with no cache reads."""
         from wolfmark_ledger.pricing import Tier

@@ -376,13 +376,31 @@ class ExpenditureTests(unittest.TestCase):
                                          native_effective_usd=3, catalogue_usd=4), (0.0, "included"))
         self.assertEqual(call_expenditure(reported_usd=2, native_effective_usd=3,
                                          catalogue_usd=4), (2, "reported"))
+        self.assertEqual(call_expenditure(reported_usd=0, native_effective_usd=3,
+                                         catalogue_usd=4), (0, "reported"))
         self.assertEqual(call_expenditure(native_effective_usd=0, catalogue_usd=4), (0, "effective"))
         self.assertEqual(call_expenditure(catalogue_usd=4), (4, "catalogue"))
+        self.assertEqual(call_expenditure(failed=True, tokens=0, usage_reported=1),
+                         (0.0, "zero_usage"))
+        self.assertEqual(call_expenditure(failed=True, tokens=0, usage_reported=0),
+                         (None, "unpriced"))
+        self.assertEqual(call_expenditure(failed=True, tokens=10, usage_reported=1),
+                         (None, "unpriced"))
+        self.assertEqual(call_expenditure(failed=True, tokens=0, usage_reported=0,
+                                          reported_usd=0.0), (0.0, "reported"))
+        self.assertEqual(call_expenditure(billing_class="included", failed=True,
+                                          tokens=0, usage_reported=0), (0.0, "included"))
         self.assertEqual(call_expenditure(), (None, "unpriced"))
 
     def test_failed_zero_usage_requires_both_outcome_and_zero_tokens(self):
-        self.assertTrue(zero_usage_row({"outcome": "call_failed", "_tokens": 0}))
+        self.assertFalse(zero_usage_row({"outcome": "call_failed", "_tokens": 0}))
+        self.assertTrue(zero_usage_row({"outcome": "call_failed", "_tokens": 0,
+                                        "_usage_reported": 1}))
         self.assertFalse(zero_usage_row({"outcome": "call_failed", "_tokens": 1}))
+        self.assertFalse(zero_usage_row({"outcome": "call_failed", "_tokens": 1,
+                                         "_usage_reported": 1}))
+        self.assertFalse(zero_usage_row({"outcome": "call_failed", "_tokens": 0,
+                                         "_total": 10, "_usage_reported": 1}))
         self.assertFalse(zero_usage_row({"outcome": "missing_usage", "_tokens": 0}))
 
 

@@ -760,19 +760,26 @@ class CustomFixableTests(unittest.TestCase):
         report = self.report(days=1, profiles_path=profiles)
         self.assertEqual(report["totals"]["custom_fixable_tokens"], 100)
 
-    def test_a_failed_attempt_that_consumed_nothing_leaves_the_basis_exact(self):
-        # The aggregate publishes a measured zero for a failed attempt with no
-        # usage, so the expenditure subtotal still covers the whole recorded
-        # population. Missing usage is different: it may have been billed and
-        # must keep the figure qualified.
+    def test_failed_zero_is_covered_only_when_usage_was_reported(self):
+        self.create_events([
+            {"model": "m", "input_tokens": 1_000_000},
+            {"model": "zzz", "input_tokens": 0, "outcome": "error",
+             "usage_reported": 1},
+        ])
+        totals = self.report(days=1)["totals"]
+        self.assertAlmostEqual(totals["api_expenditure_usd"], 2.0, places=6)
+        self.assertEqual(totals["expenditure_calls"], 2)
+        self.assertEqual(totals["api_expenditure_basis"], "exact")
+
+        os.remove(self.events)
         self.create_events([
             {"model": "m", "input_tokens": 1_000_000},
             {"model": "zzz", "input_tokens": 0, "outcome": "error"},
         ])
         totals = self.report(days=1)["totals"]
         self.assertAlmostEqual(totals["api_expenditure_usd"], 2.0, places=6)
-        self.assertEqual(totals["expenditure_calls"], 2)
-        self.assertEqual(totals["api_expenditure_basis"], "exact")
+        self.assertEqual(totals["expenditure_calls"], 1)
+        self.assertEqual(totals["api_expenditure_basis"], "partial")
 
         os.remove(self.events)
         self.create_events([

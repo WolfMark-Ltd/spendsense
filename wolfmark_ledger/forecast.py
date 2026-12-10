@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from . import budgets, economics, membership, store
 from .aggregate import _billing_class, route_billing_status
 from .db import LedgerUnavailable
-from .expenditure import call_expenditure
+from .expenditure import FAILED_OUTCOMES, call_expenditure
 from .pricing import RateMemo, _amount as _per_mtok_amount, _effective_rate, load_catalogue, price, resolve_rate
 
 RANK = {'normal': 0, 'info': 1, 'warning': 2, 'exceeded': 3}
@@ -395,7 +395,15 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                     row_class = _billing_class(statuses, provider, model)
                     metered_usd, metered_basis = call_expenditure(
                         billing_class=row_class, native_effective_usd=effective_usd,
-                        catalogue_usd=list_usd)
+                        catalogue_usd=list_usd,
+                        failed=str(item.get('outcome') or '') in FAILED_OUTCOMES,
+                        tokens=max(
+                            sum(int(item.get(key) or 0) for key in (
+                                'input_tokens', 'output_tokens', 'cache_read_tokens',
+                                'cache_write_tokens')),
+                            *(int(item.get(key) or 0) for key in (
+                                'reasoning_tokens', 'prompt_tokens', 'total_tokens'))),
+                        usage_reported=item.get('usage_reported'))
                     rows.append({**item, 'list_usd': list_usd,
                                  'expenditure_usd': metered_usd,
                                  'expenditure_basis': metered_basis,
