@@ -124,11 +124,38 @@ same limits are summarised in the in-app Help & FAQ (About & Support).
   it recurs, report the exact error with your Hermes version. Maintainers can
   use the self-clone-plus-adopt path in
   [release verification](release-verification.md#stage-7--failed-and-interrupted-installation).
-- **Unauthenticated `/health` is authentication-gated.** `GET /api/plugins/spend-sense/health`
+- **Unauthenticated `/health` is authentication-gated.** `GET /api/plugins/spendsense/health`
   sits behind Hermes' normal authentication and may return `401 Unauthorized`
   or redirect to login, depending on host configuration. Use Settings
   diagnostics, or an authenticated request, to read the pairing triple; never
   expose an unauthenticated copy of the endpoint to make the check pass.
+
+## Upgrading from a pre-unification (`spend-sense`) install
+
+Installs from before the identity unification appear as plugin `spend-sense`
+with route `/spend-sense`; current installs are `spendsense` at `/spendsense`.
+Symptoms of a half-finished upgrade: two SpendSense entries in the plugin
+inventory, duplicate sidebar entries, usage recorded twice, or a new install
+that starts with empty history while `plugin-data/spend-sense/` still holds
+the old data. Consequences and recovery:
+
+- **Never run both identities enabled at once.** Two backend collectors
+  record each call into two different stores. Disable/remove one before
+  enabling the other.
+- **New install shows empty history:** the backend data was not copied.
+  Stop the backend, keep the new (empty) directory aside, and follow
+  [Upgrading a pre-unification install](quickstart.md#upgrading-a-pre-unification-install-spend-sense-id)
+  — the copy helper refuses to overwrite a non-empty destination, including
+  a freshly started empty store that has already recorded calls; reconcile
+  those separately-recorded calls by hand before deleting anything.
+- **Old bookmarks/hashes (`#/spend-sense`)** redirect to `/spendsense`
+  automatically in current builds; no action needed.
+- **Desktop history/preferences missing after upgrade:** the first-load
+  storage copy only runs while the new namespace is empty. If the new
+  plugin already wrote its own storage, the copy is (deliberately) skipped.
+  With Desktop fully quit, restore the cold LevelDB backup taken before
+  the upgrade, then reopen Desktop once so the copy can run, before doing
+  anything else.
 
 ## Check the repair before calling it complete
 
@@ -187,7 +214,7 @@ to force a file replacement.
 
 Identify the loaded Desktop plugins root from Hermes' Desktop diagnostics/logs
 and installation configuration. A common layout is
-`<Desktop Hermes home>/desktop-plugins/spend-sense/plugin.js`, but custom homes,
+`<Desktop Hermes home>/desktop-plugins/spendsense/plugin.js`, but custom homes,
 packaged applications and linked development installs can differ. Do not hash
 only a source checkout or the backend's copy and call it the installed UI.
 The installed folder's `.hermes-package.json` marker, when present, can help
@@ -208,7 +235,7 @@ They are different values and should not be compared directly. A header comment,
 package card or version label is not a file identity check.
 
 Use Settings diagnostics, or inspect the authenticated response to
-`GET /api/plugins/spend-sense/health` through Hermes' developer tools, if available.
+`GET /api/plugins/spendsense/health` through Hermes' developer tools, if available.
 Keep the existing authentication gate; do not expose an unauthenticated endpoint
 or copy authorization headers into a support report.
 
@@ -232,7 +259,7 @@ as described in the [quick start](quickstart.md#backup-upgrade-and-recovery):
 hermes plugins install https://github.com/WolfMark-Ltd/spendsense.git --force --ref FULL_40_CHARACTER_COMMIT_SHA
 ```
 
-A pinned plugin may refuse `hermes plugins update spend-sense`. That refusal
+A pinned plugin may refuse `hermes plugins update spendsense`. That refusal
 protects its pin; it does not verify installed bytes or a running process.
 `hermes plugins check-updates` likewise reports a pinned plugin as up to date
 with no Latest version: pin moves are always manual, via the force-ref

@@ -185,7 +185,7 @@ class SeatStorageCompatibilityTests(unittest.TestCase):
         """Expose an uncertain outcome if a failed deletion cannot be rolled back."""
         self.append(3, '2026-11-06T00:00:00Z', 'three')
         app = FastAPI()
-        app.include_router(plugin_api.router, prefix='/api/plugins/spend-sense')
+        app.include_router(plugin_api.router, prefix='/api/plugins/spendsense')
         original_write = store._write
         def fail_rollback(records, target):
             """Permit the first write and reject the compensating write."""
@@ -195,7 +195,7 @@ class SeatStorageCompatibilityTests(unittest.TestCase):
         with patch.object(store, 'store_path', return_value=self.path), \
                 patch.object(store, '_write', side_effect=fail_rollback) as write, \
                 patch.object(store, '_write_seat_store', side_effect=OSError('seat write failed')), TestClient(app) as client:
-            response = client.delete('/api/plugins/spend-sense/membership/accounts/openai-codex:default')
+            response = client.delete('/api/plugins/spendsense/membership/accounts/openai-codex:default')
         self.assertEqual(response.status_code, 503)
         self.assertIn('seat_write_uncertain', response.json()['detail'])
 
@@ -484,10 +484,10 @@ class SeatStorageCompatibilityTests(unittest.TestCase):
     def test_sync_failure_api_reports_ambiguous_save_and_stale_retry(self):
         """Verify sync failure api reports ambiguous save and stale retry."""
         app = FastAPI()
-        app.include_router(plugin_api.router, prefix='/api/plugins/spend-sense')
+        app.include_router(plugin_api.router, prefix='/api/plugins/spendsense')
         with patch.object(store, 'store_path', return_value=self.path), \
                 patch.object(api, 'active_catalogue', return_value=(self.book, 'bundled')), TestClient(app) as client:
-            root = '/api/plugins/spend-sense/membership/accounts'
+            root = '/api/plugins/spendsense/membership/accounts'
             card = client.get(root).json()['accounts'][0]
             request = {'revision': revision('r1', 3, '2026-11-06T00:00:00Z'),
                        'rev': card['rev'], 'seat_rev': card['seat_rev']}
@@ -530,10 +530,10 @@ class SeatStorageCompatibilityTests(unittest.TestCase):
     def test_http_updates_are_separate_and_stale_edits_conflict(self):
         """Verify http updates are separate and stale edits conflict."""
         app = FastAPI()
-        app.include_router(plugin_api.router, prefix='/api/plugins/spend-sense')
+        app.include_router(plugin_api.router, prefix='/api/plugins/spendsense')
         with patch.object(store, 'store_path', return_value=self.path), \
                 patch.object(api, 'active_catalogue', return_value=(self.book, 'bundled')), TestClient(app) as client:
-            root = '/api/plugins/spend-sense/membership/accounts'
+            root = '/api/plugins/spendsense/membership/accounts'
             response = client.get(root)
             self.assertEqual(response.status_code, 200)
             card = response.json()['accounts'][0]

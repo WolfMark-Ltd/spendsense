@@ -168,7 +168,7 @@ test('failed refresh keeps content and neutralises session and monthly warning c
   const el = await mount(T.Chip)
   assert.equal(el.querySelector('[data-budget-monthly]').dataset.budgetMonthly, 'exceeded')
   requestError = new Error('offline')
-  await React.act(async () => { await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'budget-status'] }) }); await flush()
+  await React.act(async () => { await queryClient.invalidateQueries({ queryKey: ['spendsense', 'budget-status'] }) }); await flush()
   assert.equal(el.querySelector('[data-session-budget]').dataset.sessionBudget, 'unavailable')
   assert.equal(el.querySelector('[data-budget-monthly]').dataset.budgetMonthly, 'unavailable')
   assert.match(el.textContent, /Budget/)

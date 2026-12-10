@@ -43,7 +43,7 @@ const S = (await import(pathToFileURL(stubFile).href)).__test
 
 test('digestQuery keys by identity, window and language', () => {
   const query = S.digestQuery('id-a', 7, 'en')
-  assert.deepEqual(query.queryKey, ['spend-sense', 'digest-report', 'id-a', 7, 'en'])
+  assert.deepEqual(query.queryKey, ['spendsense', 'digest-report', 'id-a', 7, 'en'])
   assert.notDeepEqual(S.digestQuery('id-a', 7, 'en').queryKey, S.digestQuery('id-a', 30, 'en').queryKey)
   assert.notDeepEqual(S.digestQuery('id-a', 30, 'en').queryKey, S.digestQuery('id-a', 30, 'zh').queryKey)
   assert.notDeepEqual(S.digestQuery('id-a', 30, 'en').queryKey, S.digestQuery('id-b', 30, 'en').queryKey)

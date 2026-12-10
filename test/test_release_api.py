@@ -32,9 +32,9 @@ class BillingSaveContract(unittest.TestCase):
         self.addCleanup(self.patch.stop)
         importlib.reload(api)
         app = FastAPI()
-        app.include_router(api.router, prefix="/api/plugins/spend-sense")
+        app.include_router(api.router, prefix="/api/plugins/spendsense")
         self.client = TestClient(app)
-        self.url = "/api/plugins/spend-sense/billing/profiles/goat"
+        self.url = "/api/plugins/spendsense/billing/profiles/goat"
 
     def test_object_body_is_accepted(self):
         response = self.client.put(self.url, json={"provider": "commandcode", "kind": "prepaid"})
@@ -52,7 +52,7 @@ class BillingSaveContract(unittest.TestCase):
         self.assertEqual(first.status_code, 200)
         stale = self.client.put(self.url, json={"provider": "commandcode", "kind": "api"})
         self.assertEqual(stale.status_code, 409, stale.text)
-        invalid = self.client.put("/api/plugins/spend-sense/billing/profiles/bad",
+        invalid = self.client.put("/api/plugins/spendsense/billing/profiles/bad",
                                   json={"provider": "commandcode", "kind": "nonsense"})
         self.assertEqual(invalid.status_code, 422)
 
@@ -62,7 +62,7 @@ class BillingSaveContract(unittest.TestCase):
 class MembershipBillingSummaryContract(unittest.TestCase):
     def setUp(self):
         app = FastAPI()
-        app.include_router(api.router, prefix="/api/plugins/spend-sense")
+        app.include_router(api.router, prefix="/api/plugins/spendsense")
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
 
@@ -98,7 +98,7 @@ class MembershipBillingSummaryContract(unittest.TestCase):
              mock.patch.object(api.members, "route_kinds_payload",
                                return_value={"codex": "subscription_included"}), \
              mock.patch.object(api.members, "fee_summary_payload", return_value=membership_fees):
-            response = self.client.get("/api/plugins/spend-sense/billing/summary")
+            response = self.client.get("/api/plugins/spendsense/billing/summary")
 
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()

@@ -755,25 +755,25 @@ test('daysAgoKey is DST-safe local calendar math', () => {
 test('close returns to the route the ledger was opened from', () => {
   window.location.hash = '#/session/abc'
   T.openLedger()
-  assert.equal(window.location.hash, '#/spend-sense')
+  assert.equal(window.location.hash, '#/spendsense')
   T.closeLedger()
   assert.equal(__nav.at(-1), '/session/abc')
 })
 
 test('close works when the page was reached via sidebar nav (hashchange)', () => {
-  window.location.hash = '#/spend-sense'
+  window.location.hash = '#/spendsense'
   T.onHashChange({ oldURL: 'app://x/index.html#/settings?tab=a' })
   T.closeLedger()
   assert.equal(__nav.at(-1), '/settings?tab=a')
 })
 
 test('close never loops back onto the ledger; falls back to new chat', () => {
-  assert.equal(T.isLedgerRoute('/spend-sense?x=1'), true)
-  assert.equal(T.isLedgerRoute('/spend-senses'), false)
-  window.location.hash = '#/spend-sense'
-  T.onHashChange({ oldURL: 'app://x/#/spend-sense' })
+  assert.equal(T.isLedgerRoute('/spendsense?x=1'), true)
+  assert.equal(T.isLedgerRoute('/spendsenses'), false)
+  window.location.hash = '#/spendsense'
+  T.onHashChange({ oldURL: 'app://x/#/spendsense' })
   T.closeLedger()
-  assert.notEqual(__nav.at(-1), '/spend-sense')
+  assert.notEqual(__nav.at(-1), '/spendsense')
 })
 
 test('settings-section hashes select Settings, never Costs', () => {
@@ -1146,7 +1146,7 @@ test('side pane docks as a tab beside Files (shares the right-sidebar toggle)', 
   assert.equal(T.PANE_DATA.placement, 'right')
 })
 
-test('registers the All Hermes page on /spend-sense and keeps the live chip', () => {
+test('registers the All Hermes page on /spendsense and keeps the live chip', () => {
   const registered = []
   const ctx = {
     storage: { get: (k, d) => d, set() {}, remove() {} },
@@ -1161,7 +1161,7 @@ test('registers the All Hermes page on /spend-sense and keeps the live chip', ()
   plugin.register(ctx)
   const page = registered.find(c => c.id === 'page')
   const nav = registered.find(c => c.id === 'nav')
-  assert.equal(page.data.path, '/spend-sense')
+  assert.equal(page.data.path, '/spendsense')
   assert.equal(nav.data.label, 'SpendSense')
   assert.ok(registered.some(c => c.id === 'chip'))
   assert.ok(registered.some(c => c.id === 'pane'))

@@ -106,7 +106,7 @@
               "provider": "google",
               "model": "gemini-3-flash",
               "observed_at": "2026-11-10T07:59:50Z",
-              "source_url": "https://announcements.spend-sense.example/feed/gemini-3-flash-cut-b",
+              "source_url": "https://announcements.spendsense.example/feed/gemini-3-flash-cut-b",
               "provenance": "SpendSense announcements",
               "confidence": "curated",
               "event_ids": [
@@ -129,7 +129,7 @@
               "provider": "google",
               "model": "gemini-3-flash",
               "observed_at": "2026-11-10T07:59:50Z",
-              "source_url": "https://announcements.spend-sense.example/feed/gemini-3-flash-cut-a",
+              "source_url": "https://announcements.spendsense.example/feed/gemini-3-flash-cut-a",
               "provenance": "Hermes models.dev cache",
               "confidence": "observed",
               "event_ids": [
@@ -237,7 +237,7 @@
               "provider": "moonshotai",
               "model": "kimi-k2.5",
               "observed_at": "2026-11-10T09:15:00Z",
-              "source_url": "https://announcements.spend-sense.example/feed/moonshotai-kimi-k2-5-rate-cut",
+              "source_url": "https://announcements.spendsense.example/feed/moonshotai-kimi-k2-5-rate-cut",
               "provenance": "SpendSense announcements",
               "confidence": "curated",
               "event_ids": [
@@ -455,7 +455,7 @@
               "provider": "mistral",
               "model": "mistral-large-3",
               "observed_at": "2026-11-06T12:00:00Z",
-              "source_url": "https://announcements.spend-sense.example/feed/mistral-large-3-pricing-update",
+              "source_url": "https://announcements.spendsense.example/feed/mistral-large-3-pricing-update",
               "provenance": "SpendSense announcements",
               "confidence": "curated",
               "event_ids": [
@@ -477,7 +477,7 @@
               "provider": "mistral",
               "model": "mistral-large-3",
               "observed_at": "2026-11-06T12:00:30Z",
-              "source_url": "https://announcements.spend-sense.example/feed/mistral-large-3-pricing-update-2",
+              "source_url": "https://announcements.spendsense.example/feed/mistral-large-3-pricing-update-2",
               "provenance": "SpendSense announcements",
               "confidence": "curated",
               "event_ids": [
@@ -535,7 +535,7 @@
               "provider": "anthropic",
               "model": "claude-opus-4-1-20250805-thinking",
               "observed_at": "2026-11-09T16:05:00Z",
-              "source_url": "https://announcements.spend-sense.example/feed/claude-opus-4-1-20250805-thinking",
+              "source_url": "https://announcements.spendsense.example/feed/claude-opus-4-1-20250805-thinking",
               "provenance": "SpendSense announcements",
               "confidence": "verified",
               "event_ids": [
@@ -629,7 +629,7 @@
               "provider": "openrouter",
               "model": "openrouter/anthropic/claude-sonnet-4.5",
               "observed_at": "2026-11-09T21:30:00Z",
-              "source_url": "https://announcements.spend-sense.example/feed/openrouter-claude-sonnet-4-5",
+              "source_url": "https://announcements.spendsense.example/feed/openrouter-claude-sonnet-4-5",
               "provenance": "SpendSense announcements",
               "confidence": "curated",
               "event_ids": [
@@ -676,7 +676,7 @@
               "provider": "deepseek",
               "model": "deepseek-v4",
               "observed_at": "2026-11-10T09:15:00Z",
-              "source_url": "https://announcements.spend-sense.example/feed/deepseek-v4-listing",
+              "source_url": "https://announcements.spendsense.example/feed/deepseek-v4-listing",
               "provenance": "SpendSense announcements",
               "confidence": "curated",
               "event_ids": [
@@ -742,7 +742,7 @@
               "provider": "deepinfra",
               "model": "deepseek-ai/deepseek-v4-pro",
               "observed_at": "2026-11-09T18:00:00Z",
-              "source_url": "https://announcements.spend-sense.example/feed/deepseek-v4-pro",
+              "source_url": "https://announcements.spendsense.example/feed/deepseek-v4-pro",
               "provenance": "SpendSense announcements",
               "confidence": "curated",
               "event_ids": [
@@ -961,7 +961,7 @@
               "provider": "anthropic",
               "model": "",
               "observed_at": "2026-11-10T09:15:00Z",
-              "source_url": "https://announcements.spend-sense.example/plans/claude-max-20x",
+              "source_url": "https://announcements.spendsense.example/plans/claude-max-20x",
               "provenance": "bundled membership catalogue",
               "confidence": "observed",
               "event_ids": [
@@ -1004,7 +1004,7 @@
               "provider": "google",
               "model": "",
               "observed_at": "2026-11-10T09:15:00Z",
-              "source_url": "https://announcements.spend-sense.example/plans/gemini-code-assist-pro",
+              "source_url": "https://announcements.spendsense.example/plans/gemini-code-assist-pro",
               "provenance": "bundled membership catalogue",
               "confidence": "observed",
               "event_ids": [

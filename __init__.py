@@ -1,4 +1,4 @@
-"""Spend Sense — Hermes plugin package.
+"""SpendSense — Hermes plugin package.
 
 The desktop UI lives in ``desktop/plugin.js``; the read-only backend is the
 dashboard router in ``dashboard/plugin_api.py`` with the aggregation package in
@@ -34,4 +34,4 @@ def register(ctx: Any) -> None:
 
         install(ctx)
     except Exception:
-        log.warning("spend-sense: collector registration failed; continuing", exc_info=True)
+        log.warning("spendsense: collector registration failed; continuing", exc_info=True)

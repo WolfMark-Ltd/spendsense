@@ -73,7 +73,7 @@ const report = {
       notes: [locale === 'zh' ? '完整证据保留在 Markdown 导出中。' : 'Full evidence remains in the Markdown export.'] },
   ],
   markdown: '# Synthetic report\n\nFull evidence and caveats.\n',
-  filename: `spend-sense-digest-2026-11-11-${days}d-${locale}.md`, empty: false,
+  filename: `spendsense-digest-2026-11-11-${days}d-${locale}.md`, empty: false,
 }
 
 plugin.register({

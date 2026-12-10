@@ -6,7 +6,7 @@ the test build must be a different plugin as far as the app is concerned: its
 own id, its own contribution ids, its own backend namespace. Nothing here edits
 the installed release; it reads the current tree and writes a copy.
 
-    python3 scripts/build-test-plugin.py --out /path/to/spend-sense-test
+    python3 scripts/build-test-plugin.py --out /path/to/spendsense-test
 
 The backend namespace follows the plugin id (``ctx.rest`` -> `/api/plugins/<id>`),
 so the API is mounted under the test name wherever this copy is installed.
@@ -24,8 +24,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-SOURCE_ID = "spend-sense"
-TEST_ID = "spend-sense-test"
+SOURCE_ID = "spendsense"
+TEST_ID = "spendsense-test"
 TEST_VERSION = "0.6.12-test.1"
 
 #: Local contribution ids. The host namespaces them as `<pluginId>:<id>` anyway,
@@ -34,7 +34,7 @@ CONTRIBUTIONS = ("pane", "chip", "page", "nav")
 
 #: Identity that the *user* sees and the app routes on. The id alone is not
 #: enough: `contributedRoutes()` resolves a path with `.find()`, first match
-#: wins, so two plugins claiming `/spend-sense` means the production page keeps
+#: wins, so two plugins claiming `/spendsense` means the production page keeps
 #: the route and the test page is unreachable — and the production page then
 #: calls its own namespace against the test backend and gets 404. Name, route,
 #: page title, nav label and pane title must all differ.
@@ -111,12 +111,29 @@ def main() -> int:
     # different ids never claim the same path (first match wins in
     # contributedRoutes(), stranding the other page).
     test_route = f"/{args.test_id}"
-    route_before = "const LEDGER_ROUTE = '/spend-sense'"
+    route_before = "const LEDGER_ROUTE = '/spendsense'"
     if source.count(route_before) != 1:
         raise SystemExit(f"expected 1 occurrence of {route_before!r} in plugin.js")
     source = source.replace(route_before, f"const LEDGER_ROUTE = '{test_route}'", 1)
     report.append({"file": "desktop/plugin.js",
                    "change": f"{route_before} -> const LEDGER_ROUTE = '{test_route}'", "count": 1})
+
+    # 2b-bis. compatibility constants must not point a test build at the
+    # production legacy route/storage: scope both to the test identity.
+    legacy_route_before = "const LEGACY_LEDGER_ROUTE = '/spend-sense'"
+    legacy_route_after = f"const LEGACY_LEDGER_ROUTE = '{test_route}-legacy'"
+    if source.count(legacy_route_before) != 1:
+        raise SystemExit(f"expected 1 occurrence of {legacy_route_before!r} in plugin.js")
+    source = source.replace(legacy_route_before, legacy_route_after, 1)
+    report.append({"file": "desktop/plugin.js",
+                   "change": f"{legacy_route_before} -> {legacy_route_after}", "count": 1})
+    legacy_storage_before = "const LEGACY_STORAGE_ID = 'spend-sense'"
+    legacy_storage_after = f"const LEGACY_STORAGE_ID = '{args.test_id}-legacy'"
+    if source.count(legacy_storage_before) != 1:
+        raise SystemExit(f"expected 1 occurrence of {legacy_storage_before!r} in plugin.js")
+    source = source.replace(legacy_storage_before, legacy_storage_after, 1)
+    report.append({"file": "desktop/plugin.js",
+                   "change": f"{legacy_storage_before} -> {legacy_storage_after}", "count": 1})
 
     # 2c. the identity the user reads
     for index, (before, after) in enumerate(IDENTITY):
@@ -138,7 +155,7 @@ def main() -> int:
     manifest["description"] = ("Phase A test build — isolated backend, synthetic data. "
                                "Not the installed release.")
     tab = manifest.get("tab")
-    if not isinstance(tab, dict) or tab.get("path") != "/spend-sense":
+    if not isinstance(tab, dict) or tab.get("path") != "/spendsense":
         raise SystemExit("dashboard manifest does not declare the expected production tab route")
     tab["path"] = test_route
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -160,10 +177,12 @@ def main() -> int:
 
     # Namespace every copied backend store as well as the Desktop and routes.
     # Refuse to produce a misleading build if the source layout has changed.
+    # news.py counts 3: the two storage paths plus the feed host, which the
+    # test build deliberately repoints at its own (non-live) host name.
     for relative, expected in (("wolfmark_ledger/store.py", 4),
                                ("wolfmark_ledger/membership_store.py", 2),
                                ("wolfmark_ledger/billing.py", 2),
-                               ("wolfmark_ledger/news.py", 2)):
+                               ("wolfmark_ledger/news.py", 3)):
         target = out / relative
         content = target.read_text(encoding="utf-8")
         count = content.count(args.source_id)

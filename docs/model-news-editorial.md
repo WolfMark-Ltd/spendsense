@@ -1,6 +1,6 @@
 # Model News: editorial layer and curation
 
-This page documents how Spend Sense turns verified catalogue events into a
+This page documents how SpendSense turns verified catalogue events into a
 shared news briefing, what it can and cannot claim, and how the optional
 model-assisted curator was evaluated. It is the contract the Model News UI is
 built against.

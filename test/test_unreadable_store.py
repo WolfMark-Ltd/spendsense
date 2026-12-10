@@ -265,7 +265,7 @@ if FastAPI is not None:
 class UnreadableStoreApiTests(unittest.TestCase):
     def setUp(self) -> None:
         app = FastAPI()
-        app.include_router(plugin_api.router, prefix="/api/plugins/spend-sense")
+        app.include_router(plugin_api.router, prefix="/api/plugins/spendsense")
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.tmp = tempfile.TemporaryDirectory()
@@ -291,7 +291,7 @@ class UnreadableStoreApiTests(unittest.TestCase):
 
     def test_health_missing_store_is_empty_not_broken(self) -> None:
         with patch.object(store, "event_db_path", return_value=self.dir / "usage.db"):
-            response = self.client.get("/api/plugins/spend-sense/health")
+            response = self.client.get("/api/plugins/spendsense/health")
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertFalse(body["event_db_present"])
@@ -300,7 +300,7 @@ class UnreadableStoreApiTests(unittest.TestCase):
     def test_health_healthy_store_is_ready(self) -> None:
         target = self._healthy()
         with patch.object(store, "event_db_path", return_value=target):
-            response = self.client.get("/api/plugins/spend-sense/health")
+            response = self.client.get("/api/plugins/spendsense/health")
         body = response.json()
         self.assertTrue(body["event_db_present"])
         self.assertEqual(body["event_db_status"], "ready")
@@ -308,7 +308,7 @@ class UnreadableStoreApiTests(unittest.TestCase):
     def test_health_unreadable_store_is_reported(self) -> None:
         target = self._garbage()
         with patch.object(store, "event_db_path", return_value=target):
-            response = self.client.get("/api/plugins/spend-sense/health")
+            response = self.client.get("/api/plugins/spendsense/health")
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertTrue(body["event_db_present"])
@@ -317,26 +317,26 @@ class UnreadableStoreApiTests(unittest.TestCase):
     def test_analytics_endpoint_unreadable_is_503(self) -> None:
         target = self._garbage()
         with patch.object(store, "event_db_path", return_value=target):
-            response = self.client.get("/api/plugins/spend-sense/analytics", params={"days": 7})
+            response = self.client.get("/api/plugins/spendsense/analytics", params={"days": 7})
         self.assertEqual(response.status_code, 503)
 
     def test_digest_endpoint_unreadable_is_503(self) -> None:
         target = self._garbage()
         with patch.object(store, "event_db_path", return_value=target):
-            response = self.client.get("/api/plugins/spend-sense/reports/digest",
+            response = self.client.get("/api/plugins/spendsense/reports/digest",
                                        params={"days": 7, "lang": "en"})
         self.assertEqual(response.status_code, 503)
 
     def test_weather_endpoint_unreadable_is_503(self) -> None:
         target = self._garbage()
         with patch.object(store, "event_db_path", return_value=target):
-            response = self.client.get("/api/plugins/spend-sense/allowance/weather")
+            response = self.client.get("/api/plugins/spendsense/allowance/weather")
         self.assertEqual(response.status_code, 503)
 
     def test_billing_endpoint_unreadable_is_503_with_fixed_detail(self) -> None:
         target = self._garbage()
         with patch.object(store, "event_db_path", return_value=target):
-            response = self.client.get("/api/plugins/spend-sense/billing/summary",
+            response = self.client.get("/api/plugins/spendsense/billing/summary",
                                        params={"days": 7})
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["detail"], "billing call store unavailable")
@@ -349,7 +349,7 @@ class UnreadableStoreApiTests(unittest.TestCase):
         vault.chmod(0o000)
         try:
             with patch.object(store, "event_db_path", return_value=target):
-                response = self.client.get("/api/plugins/spend-sense/health")
+                response = self.client.get("/api/plugins/spendsense/health")
         finally:
             vault.chmod(0o700)
         self.assertEqual(response.status_code, 200)
@@ -362,7 +362,7 @@ class UnreadableStoreApiTests(unittest.TestCase):
         conn.commit()
         conn.close()
         with patch.object(store, "event_db_path", return_value=target):
-            response = self.client.get("/api/plugins/spend-sense/health")
+            response = self.client.get("/api/plugins/spendsense/health")
         body = response.json()
         self.assertTrue(body["event_db_present"])
         self.assertEqual(body["event_db_status"], "unreadable")
@@ -371,7 +371,7 @@ class UnreadableStoreApiTests(unittest.TestCase):
         target = self.dir / "usage.db"
         _partial_schema_db(target)
         with patch.object(store, "event_db_path", return_value=target):
-            response = self.client.get("/api/plugins/spend-sense/health")
+            response = self.client.get("/api/plugins/spendsense/health")
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertTrue(body["event_db_present"])
@@ -381,7 +381,7 @@ class UnreadableStoreApiTests(unittest.TestCase):
         target = self.dir / "usage.db"
         _partial_schema_db(target)
         with patch.object(store, "event_db_path", return_value=target):
-            response = self.client.get("/api/plugins/spend-sense/billing/summary",
+            response = self.client.get("/api/plugins/spendsense/billing/summary",
                                        params={"days": 7})
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["detail"], "billing call store unavailable")

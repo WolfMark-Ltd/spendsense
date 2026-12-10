@@ -173,7 +173,7 @@ test('a background analytics refresh still finishes before economics refires', a
   // so it must not be awaited while the analytics refresh is gated.
   let invalidated
   await React.act(async () => {
-    invalidated = queryClient.invalidateQueries({ queryKey: ['spend-sense'] })
+    invalidated = queryClient.invalidateQueries({ queryKey: ['spendsense'] })
     invalidated.catch(() => {})
     await flush()
   })

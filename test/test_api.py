@@ -1,7 +1,7 @@
 """API contract tests.
 
 These exercise the FastAPI surface directly; the real mount point is
-``/api/plugins/spend-sense/`` and the dashboard supplies authentication.
+``/api/plugins/spendsense/`` and the dashboard supplies authentication.
 Skipped when FastAPI/httpx are not installed (the pure ledger tests still run).
 """
 
@@ -32,7 +32,7 @@ except Exception:  # pragma: no cover - depends on the test interpreter
 class ApiTests(unittest.TestCase):
     def setUp(self) -> None:
         app = FastAPI()
-        app.include_router(plugin_api.router, prefix="/api/plugins/spend-sense")
+        app.include_router(plugin_api.router, prefix="/api/plugins/spendsense")
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
 
@@ -42,8 +42,8 @@ class ApiTests(unittest.TestCase):
                                     "tiered": Rate(2, 4, .5, 3, tiers=(Tier(100, 4, 8, 1, 6),))}},
                          "fixture", "test", "", "1")
         with patch.object(plugin_api, "load_catalogue", return_value=book):
-            plain = self.client.get("/api/plugins/spend-sense/rates", params={"provider": "test", "model": "plain"})
-            tiered = self.client.get("/api/plugins/spend-sense/rates", params={"provider": "test", "model": "tiered"})
+            plain = self.client.get("/api/plugins/spendsense/rates", params={"provider": "test", "model": "plain"})
+            tiered = self.client.get("/api/plugins/spendsense/rates", params={"provider": "test", "model": "tiered"})
         self.assertEqual(plain.status_code, 200)
         self.assertFalse(plain.json()["rate"]["has_tiers"])
         self.assertEqual(plain.json()["rate"]["cache_write"], 3)
@@ -67,7 +67,7 @@ class ApiTests(unittest.TestCase):
                              return_value={"codex": "subscription_included"}), \
                 patch.object(plugin_api.members, "fee_summary_payload",
                              return_value={"fees": [], "totals_by_currency_period": {}}):
-            response = self.client.get("/api/plugins/spend-sense/billing/summary")
+            response = self.client.get("/api/plugins/spendsense/billing/summary")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(captured.get("route_arrangements"), {"codex": "included"})
@@ -76,7 +76,7 @@ class ApiTests(unittest.TestCase):
     def test_billing_cycle_rejects_invalid_days_and_repairs_a_stored_rule(self):
         import json
 
-        prefix = "/api/plugins/spend-sense/billing/profiles"
+        prefix = "/api/plugins/spendsense/billing/profiles"
         valid = {"id": "valid", "provider": "test", "kind": "api", "billing_cycle": {"day": 31}}
         invalid = {**valid, "id": "broken", "billing_cycle": {"day": float("inf")}}
         with tempfile.TemporaryDirectory() as tmp:
@@ -107,7 +107,7 @@ class ApiTests(unittest.TestCase):
     def test_billing_save_directory_sync_failure_reports_uncertain_write(self):
         import json
 
-        prefix = "/api/plugins/spend-sense/billing/profiles"
+        prefix = "/api/plugins/spendsense/billing/profiles"
         profile = {"id": "rule", "provider": "test", "kind": "api",
                    "billing_cycle": {"day": 15}}
         with tempfile.TemporaryDirectory() as tmp:
@@ -135,7 +135,7 @@ class ApiTests(unittest.TestCase):
         from wolfmark_ledger import membership as M
         from wolfmark_ledger import membership_store as member_store
 
-        prefix = "/api/plugins/spend-sense/membership/accounts"
+        prefix = "/api/plugins/spendsense/membership/accounts"
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "memberships.json"
             seed = member_store.save_account(
@@ -158,7 +158,7 @@ class ApiTests(unittest.TestCase):
 
     def test_ledger_unexpected_failure_hides_exception_details(self):
         with patch.object(plugin_api, "build_ledger_report", side_effect=RuntimeError("private sentinel")):
-            response = self.client.get("/api/plugins/spend-sense/ledger")
+            response = self.client.get("/api/plugins/spendsense/ledger")
         self.assertEqual(response.status_code, 500)
         self.assertNotIn("private sentinel", response.text)
 
@@ -171,20 +171,20 @@ class ApiTests(unittest.TestCase):
             "limits": [],
         }
         with patch.object(plugin_api, "build_ledger_report", return_value=fixture):
-            response = self.client.get("/api/plugins/spend-sense/ledger",
+            response = self.client.get("/api/plugins/spendsense/ledger",
                                        params={"days": 7, "basis": "list"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["window"]["basis"], "list")
 
     def test_invalid_basis_is_rejected_by_the_contract(self):
-        response = self.client.get("/api/plugins/spend-sense/ledger",
+        response = self.client.get("/api/plugins/spendsense/ledger",
                                    params={"days": 7, "basis": "made-up"})
         self.assertEqual(response.status_code, 422)
 
     def test_unreadable_database_is_503_not_a_stack_trace(self):
         with patch.object(plugin_api, "build_ledger_report",
                           side_effect=LedgerUnavailable("no database")):
-            response = self.client.get("/api/plugins/spend-sense/ledger")
+            response = self.client.get("/api/plugins/spendsense/ledger")
         self.assertEqual(response.status_code, 503)
         self.assertIn("no database", response.json()["detail"])
 
@@ -212,7 +212,7 @@ class ApiTests(unittest.TestCase):
             with patch.object(store, "event_db_path", return_value=events), \
                  patch("wolfmark_ledger.aggregate.default_db_path", return_value=state), \
                  patch("wolfmark_ledger.analytics.load_catalogue", return_value=book):
-                response = self.client.get("/api/plugins/spend-sense/analytics", params={
+                response = self.client.get("/api/plugins/spendsense/analytics", params={
                     "days": 30, "model": "m", "provider": "test", "surface": "desktop", "task": "title",
                 })
             self.assertEqual(response.status_code, 200, response.text)
@@ -233,7 +233,7 @@ class ApiTests(unittest.TestCase):
     def test_analytics_window_bounds_are_validated(self):
         for days in (0, 366, "not-a-number"):
             with self.subTest(days=days):
-                response = self.client.get("/api/plugins/spend-sense/analytics", params={"days": days})
+                response = self.client.get("/api/plugins/spendsense/analytics", params={"days": days})
                 self.assertEqual(response.status_code, 422)
 
     def test_analytics_failures_return_safe_error_responses(self):
@@ -243,7 +243,7 @@ class ApiTests(unittest.TestCase):
                 with self.subTest(status=status), \
                      patch.object(plugin_api, "build_analytics_report", side_effect=error), \
                      (self.assertLogs(plugin_api.log, level="ERROR") if status == 500 else nullcontext()):
-                    response = client.get("/api/plugins/spend-sense/analytics")
+                    response = client.get("/api/plugins/spendsense/analytics")
                     self.assertEqual(response.status_code, status)
                     self.assertNotIn("private implementation detail", response.text)
                     self.assertNotIn("Traceback", response.text)
@@ -254,7 +254,7 @@ class ApiTests(unittest.TestCase):
                    "unlinked_rules": []}
         with patch.object(plugin_api.allowance_weather, "build_weather_report",
                           return_value=fixture) as builder:
-            response = self.client.get("/api/plugins/spend-sense/allowance/weather")
+            response = self.client.get("/api/plugins/spendsense/allowance/weather")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["accounts"][0]["rollup"]["state"], "behind")
         builder.assert_called_once_with(native=False)
@@ -262,7 +262,7 @@ class ApiTests(unittest.TestCase):
     def test_weather_native_flag_is_forwarded(self):
         with patch.object(plugin_api.allowance_weather, "build_weather_report",
                           return_value={"ok": True}) as builder:
-            response = self.client.get("/api/plugins/spend-sense/allowance/weather",
+            response = self.client.get("/api/plugins/spendsense/allowance/weather",
                                        params={"native": True})
         self.assertEqual(response.status_code, 200)
         builder.assert_called_once_with(native=True)
@@ -273,13 +273,13 @@ class ApiTests(unittest.TestCase):
         with TestClient(self.client.app, raise_server_exceptions=False) as client:
             with patch.object(plugin_api.allowance_weather, "build_weather_report",
                               side_effect=StoreUnreadable("membership store unreadable: boom")):
-                response = client.get("/api/plugins/spend-sense/allowance/weather")
+                response = client.get("/api/plugins/spendsense/allowance/weather")
                 self.assertEqual(response.status_code, 503)
                 self.assertIn("store_unreadable", response.json()["detail"])
             with patch.object(plugin_api.allowance_weather, "build_weather_report",
                               side_effect=RuntimeError("private implementation detail")), \
                  self.assertLogs(plugin_api.log, level="ERROR"):
-                response = client.get("/api/plugins/spend-sense/allowance/weather")
+                response = client.get("/api/plugins/spendsense/allowance/weather")
                 self.assertEqual(response.status_code, 500)
                 self.assertNotIn("private implementation detail", response.text)
                 self.assertNotIn("Traceback", response.text)
@@ -289,7 +289,7 @@ class ApiTests(unittest.TestCase):
                    "markdown": "# Digest\n", "filename": "digest.md"}
         with patch.object(plugin_api.digest, "build_digest",
                           return_value=fixture) as builder:
-            response = self.client.get("/api/plugins/spend-sense/reports/digest",
+            response = self.client.get("/api/plugins/spendsense/reports/digest",
                                        params={"days": 7, "lang": "en"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["markdown"], "# Digest\n")
@@ -298,20 +298,20 @@ class ApiTests(unittest.TestCase):
     def test_digest_validates_and_forwards_project_selection(self):
         project = "a" * 64
         with patch.object(plugin_api.digest, "build_digest", return_value={"ok": True}) as builder:
-            response = self.client.get("/api/plugins/spend-sense/reports/digest",
+            response = self.client.get("/api/plugins/spendsense/reports/digest",
                                        params={"selected": f"{project},unattributed"})
         self.assertEqual(response.status_code, 200)
         builder.assert_called_once_with(days=30, lang="en", project_ids={project, "unattributed"})
         for value in ("", "bad", f"{project},", "A" * 64):
-            self.assertEqual(self.client.get("/api/plugins/spend-sense/reports/digest",
+            self.assertEqual(self.client.get("/api/plugins/spendsense/reports/digest",
                                             params={"selected": value}).status_code, 422)
 
     def test_digest_rejects_other_windows_and_languages(self):
-        bad_days = self.client.get("/api/plugins/spend-sense/reports/digest",
+        bad_days = self.client.get("/api/plugins/spendsense/reports/digest",
                                    params={"days": 5})
         self.assertEqual(bad_days.status_code, 400)
         self.assertIn("7 or 30", bad_days.json()["detail"])
-        self.assertEqual(self.client.get("/api/plugins/spend-sense/reports/digest",
+        self.assertEqual(self.client.get("/api/plugins/spendsense/reports/digest",
                                          params={"lang": "fr"}).status_code, 422)
 
     def test_digest_failures_return_safe_error_responses(self):
@@ -320,26 +320,26 @@ class ApiTests(unittest.TestCase):
         with TestClient(self.client.app, raise_server_exceptions=False) as client:
             with patch.object(plugin_api.digest, "build_digest",
                               side_effect=StoreUnreadable("membership store unreadable: boom")):
-                response = client.get("/api/plugins/spend-sense/reports/digest")
+                response = client.get("/api/plugins/spendsense/reports/digest")
                 self.assertEqual(response.status_code, 503)
                 self.assertIn("store_unreadable", response.json()["detail"])
             with patch.object(plugin_api.digest, "build_digest",
                               side_effect=RuntimeError("private implementation detail")), \
                  self.assertLogs(plugin_api.log, level="ERROR"):
-                response = client.get("/api/plugins/spend-sense/reports/digest")
+                response = client.get("/api/plugins/spendsense/reports/digest")
                 self.assertEqual(response.status_code, 500)
                 self.assertNotIn("private implementation detail", response.text)
                 self.assertNotIn("Traceback", response.text)
 
     def test_health_never_raises(self):
-        response = self.client.get("/api/plugins/spend-sense/health")
+        response = self.client.get("/api/plugins/spendsense/health")
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertIn("ok", body)
         self.assertIn("rate_card", body)
 
     def test_health_reports_the_pair_identity(self):
-        body = self.client.get("/api/plugins/spend-sense/health").json()
+        body = self.client.get("/api/plugins/spendsense/health").json()
         build = body["build"]
         self.assertEqual(build["contract"], plugin_api.API_CONTRACT)
         root = Path(plugin_api.__file__).resolve().parent.parent
@@ -349,16 +349,16 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(build["desktop_sha256"], expected)
         self.assertTrue(build["revision"] is None or len(build["revision"]) == 40)
         self.assertRegex(body["store_id"], r"^[0-9a-f]{64}$")
-        again = self.client.get("/api/plugins/spend-sense/health").json()
+        again = self.client.get("/api/plugins/spendsense/health").json()
         self.assertEqual(again["store_id"], body["store_id"])
 
     def test_health_store_id_changes_with_the_store_paths(self):
-        first = self.client.get("/api/plugins/spend-sense/health").json()["store_id"]
+        first = self.client.get("/api/plugins/spendsense/health").json()["store_id"]
         other = Path("/tmp/spendsense-other-store")
         with patch.object(plugin_api, "default_db_path", return_value=other / "state.db"), \
              patch.object(plugin_api.store, "event_db_path", return_value=other / "events.db"), \
              patch("wolfmark_ledger.membership_store.store_path", return_value=other / "members.json"):
-            moved = self.client.get("/api/plugins/spend-sense/health").json()
+            moved = self.client.get("/api/plugins/spendsense/health").json()
         self.assertRegex(moved["store_id"], r"^[0-9a-f]{64}$")
         self.assertNotEqual(moved["store_id"], first)
         self.assertIn("ok", moved)
@@ -390,7 +390,7 @@ class ApiTests(unittest.TestCase):
             def current():
                 state_patch, usage_patch, members_patch = paths()
                 with state_patch, usage_patch, members_patch:
-                    return self.client.get("/api/plugins/spend-sense/health").json()["store_id"]
+                    return self.client.get("/api/plugins/spendsense/health").json()["store_id"]
 
             first = current()
             self.assertRegex(first, r"^[0-9a-f]{64}$")
@@ -463,7 +463,7 @@ class ApiTests(unittest.TestCase):
                     return real_report(event_db_path=event_db, state_db_path=state_db, **kwargs)
 
                 with patch.object(plugin_api, "build_ledger_report", side_effect=report):
-                    response = self.client.get("/api/plugins/spend-sense/ledger",
+                    response = self.client.get("/api/plugins/spendsense/ledger",
                                                params={"days": 30, "basis": "hybrid"})
             finally:
                 # bootstrap() opened the shared writer on the temp usage.db;
@@ -566,22 +566,22 @@ class BuildIdentityTests(unittest.TestCase):
     def test_an_installer_record_stands_in_for_missing_git_metadata(self):
         with tempfile.TemporaryDirectory() as scratch:
             parent = Path(scratch)
-            root = parent / "spend-sense"
+            root = parent / "spendsense"
             root.mkdir()
             (root / ".hermes-catalog.json").write_text(
-                '{"catalogName": "spend-sense", "sha": "%s"}' % self.REV, encoding="utf-8")
+                '{"catalogName": "spendsense", "sha": "%s"}' % self.REV, encoding="utf-8")
             self.assertEqual(self.api()._installer_revision(root), self.REV)
 
         with tempfile.TemporaryDirectory() as scratch:
             parent = Path(scratch)
-            root = parent / "spend-sense"
+            root = parent / "spendsense"
             root.mkdir()
             (parent / ".install-metadata.json").write_text(
-                '{"spend-sense": {"revision": "%s"}}' % self.REV, encoding="utf-8")
+                '{"spendsense": {"revision": "%s"}}' % self.REV, encoding="utf-8")
             self.assertEqual(self.api()._installer_revision(root), self.REV)
             # A registry that records a branch name or a short SHA is not an identity.
             (parent / ".install-metadata.json").write_text(
-                '{"spend-sense": {"revision": "main"}}', encoding="utf-8")
+                '{"spendsense": {"revision": "main"}}', encoding="utf-8")
             self.assertIsNone(self.api()._installer_revision(root))
 
     def test_a_tree_without_a_desktop_half_publishes_no_digest(self):
@@ -646,11 +646,11 @@ class VersionConsistencyTests(unittest.TestCase):
 class PricingParameterTests(unittest.TestCase):
     def setUp(self) -> None:
         app = FastAPI()
-        app.include_router(plugin_api.router, prefix="/api/plugins/spend-sense")
+        app.include_router(plugin_api.router, prefix="/api/plugins/spendsense")
         self.client = TestClient(app)
 
     def test_pricing_mode_and_presentation_are_forwarded(self):
-        response = self.client.get("/api/plugins/spend-sense/analytics",
+        response = self.client.get("/api/plugins/spendsense/analytics",
                                    params={"days": 7, "pricing": "approximate", "presentation": "spend"})
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
@@ -658,7 +658,7 @@ class PricingParameterTests(unittest.TestCase):
         self.assertEqual(body["billing"]["presentation"], "spend")
 
     def test_invalid_pricing_mode_is_rejected(self):
-        response = self.client.get("/api/plugins/spend-sense/analytics",
+        response = self.client.get("/api/plugins/spendsense/analytics",
                                    params={"pricing": "free-lunch"})
         self.assertEqual(response.status_code, 422)
 

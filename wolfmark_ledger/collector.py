@@ -31,7 +31,7 @@ def install(ctx: Any) -> None:
     """Register the hooks. Missing support or a storage error never blocks Hermes."""
     register = getattr(ctx, "register_hook", None)
     if not callable(register):
-        log.debug("spend-sense: ctx.register_hook unavailable; collector disabled")
+        log.debug("spendsense: ctx.register_hook unavailable; collector disabled")
         return
     # Capture the cumulative baseline before hooks can record events, so
     # reconciliation compares like with like. One small read; failure is
@@ -39,17 +39,17 @@ def install(ctx: Any) -> None:
     try:
         store.bootstrap()
     except Exception:
-        log.debug("spend-sense: baseline bootstrap failed")
+        log.debug("spendsense: baseline bootstrap failed")
     else:
         try:
             store.prune_existing(max_seconds=1.0)
         except Exception:
-            log.debug("spend-sense: startup retention maintenance failed")
+            log.debug("spendsense: startup retention maintenance failed")
     for name in _HOOKS:
         try:
             register(name, _HANDLERS[name])
         except Exception:
-            log.warning("spend-sense: could not register %s; continuing", name)
+            log.warning("spendsense: could not register %s; continuing", name)
     register_idle_task = getattr(ctx, "register_idle_task", None)
     if callable(register_idle_task):
         try:
@@ -61,14 +61,14 @@ def install(ctx: Any) -> None:
                 first_run="immediate",
             )
         except Exception:
-            log.debug("spend-sense: idle retention maintenance could not be registered")
+            log.debug("spendsense: idle retention maintenance could not be registered")
 
 
 def _run_idle_retention(_run: Any) -> str:
     try:
         deleted = store.prune_existing(max_seconds=3.0)
     except Exception:
-        log.warning("spend-sense: idle retention maintenance failed")
+        log.warning("spendsense: idle retention maintenance failed")
         raise RuntimeError("usage retention maintenance failed") from None
     return f"removed {deleted} expired usage rows" if deleted else "no expired usage rows"
 
@@ -451,7 +451,7 @@ def _reconcile_auxiliary_match(
                 str(physical.get("event_id") or ""), summary, aux_task,
             )
         except (sqlite3.Error, OSError, store.WriteContended, ValueError, KeyError):
-            log.debug("spend-sense: %s auxiliary reconciliation failed", hook)
+            log.debug("spendsense: %s auxiliary reconciliation failed", hook)
         if attempt < _STORE_WRITE_RETRIES - 1:
             time.sleep(_STORE_WRITE_RETRY_DELAY)
     return False
@@ -466,9 +466,9 @@ def _record_accounting_fallback(record: dict[str, Any], hook: str) -> None:
             if attempt < _STORE_WRITE_RETRIES - 1:
                 time.sleep(_STORE_WRITE_RETRY_DELAY)
         except (sqlite3.Error, OSError, ValueError, KeyError):
-            log.debug("spend-sense: %s accounting fallback failed", hook)
+            log.debug("spendsense: %s accounting fallback failed", hook)
             return
-    log.debug("spend-sense: %s accounting fallback remained contended", hook)
+    log.debug("spendsense: %s accounting fallback remained contended", hook)
 
 
 def _record_moa_advisors(parent: dict[str, Any], kwargs: dict[str, Any], hook: str) -> None:
@@ -736,7 +736,7 @@ def _post_api_request(**kwargs: Any) -> None:
             )
         _record_moa_advisors(record, kwargs, "post_api_request")
     except Exception:
-        log.debug("spend-sense: post_api_request record failed")
+        log.debug("spendsense: post_api_request record failed")
 
 
 def _post_auxiliary_call(**kwargs: Any) -> None:
@@ -751,7 +751,7 @@ def _post_auxiliary_call(**kwargs: Any) -> None:
         _record_accounting_fallback(record, "post_auxiliary_call")
         _reconcile_pending_auxiliary(record, "post_auxiliary_call")
     except Exception:
-        log.debug("spend-sense: post_auxiliary_call record failed")
+        log.debug("spendsense: post_auxiliary_call record failed")
 
 
 def _api_request_error(**kwargs: Any) -> None:
@@ -762,7 +762,7 @@ def _api_request_error(**kwargs: Any) -> None:
         # report counts it as unpriced rather than pretending it was free.
         store.record(record)
     except Exception:
-        log.debug("spend-sense: api_request_error record failed")
+        log.debug("spendsense: api_request_error record failed")
 
 
 _HANDLERS = {

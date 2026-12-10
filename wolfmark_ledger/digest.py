@@ -1137,7 +1137,7 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
         ts=datetime.fromtimestamp(moment, timezone.utc).strftime("%Y-%m-%d %H:%M"))
     cycle_label = S["cycle_as_of"].format(
         date=datetime.fromtimestamp(moment, timezone.utc).strftime("%Y-%m-%d"))
-    filename = (f"spend-sense-digest-"
+    filename = (f"spendsense-digest-"
                 f"{datetime.fromtimestamp(moment, timezone.utc).strftime('%Y-%m-%d')}"
                 f"-{days}d-{lang}.md")
 

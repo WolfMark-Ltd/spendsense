@@ -1,6 +1,6 @@
-"""Spend Sense backend API.
+"""SpendSense backend API.
 
-Mounted by Hermes at ``/api/plugins/spend-sense/`` through the
+Mounted by Hermes at ``/api/plugins/spendsense/`` through the
 supported dashboard plugin mechanism (``dashboard/manifest.json`` -> ``api``).
 The dashboard's own authentication gate covers these routes; this module adds
 no second credential.
@@ -8,7 +8,7 @@ no second credential.
 Analytics reads Hermes state and the call store read-only. Membership and billing
 endpoints can write plugin-owned user data; the collector writes the call store.
 Model News is local-first: the snapshot diff never touches the network. Only the
-opt-in "Spend Sense Live Updates" setting allows one unauthenticated HTTPS GET
+opt-in "SpendSense Live Updates" setting allows one unauthenticated HTTPS GET
 each of the public news and membership-plan feeds, with no user data sent;
 see ``wolfmark_ledger.news`` and ``wolfmark_ledger.membership_live``.
 """
@@ -333,7 +333,7 @@ def _event_db_status(event_db: Path) -> str:
     except LedgerUnavailable:
         return "unreadable"
     except Exception:  # noqa: BLE001 - health must never raise
-        log.error("spend-sense: usage store probe failed")
+        log.error("spendsense: usage store probe failed")
         return "unreadable"
     if conn is None:  # pragma: no cover - raced deletion between exists() and open
         return "missing"
@@ -378,7 +378,7 @@ def analytics(
     except LedgerUnavailable as exc:
         raise HTTPException(status_code=503, detail="analytics call store unavailable") from exc
     except Exception as exc:  # noqa: BLE001 - report errors must not expose internal details
-        log.error("spend-sense: analytics report failed")
+        log.error("spendsense: analytics report failed")
         raise HTTPException(status_code=500, detail="analytics report failed") from exc
 
 
@@ -405,7 +405,7 @@ def projects(days: int = Query(30, ge=1, le=365),
     except LedgerUnavailable as exc:
         raise HTTPException(status_code=503, detail="analytics call store unavailable") from exc
     except Exception as exc:
-        log.error("spend-sense: project report failed")
+        log.error("spendsense: project report failed")
         raise HTTPException(status_code=500, detail="project report failed") from exc
 
 
@@ -442,7 +442,7 @@ def session_summary(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - report errors must not expose internal details
-        log.error("spend-sense: session summary failed")
+        log.error("spendsense: session summary failed")
         raise HTTPException(status_code=500, detail="session summary failed") from exc
 
 
@@ -463,7 +463,7 @@ def ledger(
     except LedgerUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - a read-only report must fail closed
-        log.error("spend-sense: report failed")
+        log.error("spendsense: report failed")
         raise HTTPException(status_code=500, detail="ledger report failed") from exc
 
 
@@ -529,7 +529,7 @@ def news(scope: str = "foryou", category: str = "all") -> dict[str, Any]:
         return monitoring.personalise_payload(
             payload, scope=scope, category=category)
     except Exception as exc:  # noqa: BLE001 - report errors must not expose internal details
-        log.error("spend-sense: news payload failed")
+        log.error("spendsense: news payload failed")
         raise HTTPException(status_code=500, detail="news unavailable") from exc
 
 
@@ -538,7 +538,7 @@ def news_refresh(body: dict[str, Any] | None = None) -> dict[str, Any]:
     """User-triggered refresh: local snapshot diff, then the central fetch if due.
 
     The local diff never touches the network. The central feed is fetched only
-    when "Spend Sense Live Updates" is enabled and the cache is stale; any
+    when "SpendSense Live Updates" is enabled and the cache is stale; any
     fetch failure keeps the previous cache and is reported in the payload.
     The local diff is throttled to one check per interval unless the body
     passes ``{"force": true}`` for an explicit user refresh.
@@ -550,13 +550,13 @@ def news_refresh(body: dict[str, Any] | None = None) -> dict[str, Any]:
             force=bool(options.get("force", False)))
         return monitoring.personalise_payload(payload)
     except Exception as exc:  # noqa: BLE001 - report errors must not expose internal details
-        log.error("spend-sense: news refresh failed")
+        log.error("spendsense: news refresh failed")
         raise HTTPException(status_code=500, detail="news refresh failed") from exc
 
 
 @router.put("/news/settings")
 def news_settings(body: dict[str, Any]) -> dict[str, Any]:
-    """Opt the profile into or out of Spend Sense Live Updates (default off)."""
+    """Opt the profile into or out of SpendSense Live Updates (default off)."""
     try:
         result = news_mod.save_settings(body.get("live_updates"))
     except ValueError as exc:
@@ -581,7 +581,7 @@ def membership_plans() -> dict[str, Any]:
 def membership_plans_refresh() -> dict[str, Any]:
     """User-triggered plans refresh: central catalogue fetch if due.
 
-    The central plans feed is fetched only when "Spend Sense Live
+    The central plans feed is fetched only when "SpendSense Live
     Updates" is enabled and the cache is stale; any fetch failure keeps
     the previous cache and is reported in the payload. Stored
     memberships, fees and selections are never altered.
@@ -591,7 +591,7 @@ def membership_plans_refresh() -> dict[str, Any]:
     except CatalogueError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - report errors must not expose internal details
-        log.error("spend-sense: plans refresh failed")
+        log.error("spendsense: plans refresh failed")
         raise HTTPException(status_code=500, detail="plans refresh failed") from exc
 
 
@@ -632,7 +632,7 @@ def membership_discover(native: bool = Query(False, description="Also read accou
     except AtomicWriteUncertain as exc:
         raise HTTPException(status_code=503, detail="membership_write_uncertain: reload membership data before retrying") from exc
     except Exception as exc:  # noqa: BLE001 - discovery must fail closed, never 500 with internals
-        log.error("spend-sense: discovery failed")
+        log.error("spendsense: discovery failed")
         raise HTTPException(status_code=500, detail="discovery failed") from exc
 
 
@@ -762,7 +762,7 @@ def economics_summary(
     except LedgerUnavailable as exc:
         raise HTTPException(status_code=503, detail="economics call store unavailable") from exc
     except Exception as exc:  # noqa: BLE001 - report errors must not expose internal details
-        log.error("spend-sense: economics report failed")
+        log.error("spendsense: economics report failed")
         raise HTTPException(status_code=500, detail="economics report failed") from exc
 
 
@@ -787,7 +787,7 @@ def allowance_weather_report(
     except LedgerUnavailable as exc:
         raise HTTPException(status_code=503, detail="allowance call store unavailable") from exc
     except Exception as exc:  # noqa: BLE001 - report errors must not expose internal details
-        log.error("spend-sense: allowance weather failed")
+        log.error("spendsense: allowance weather failed")
         raise HTTPException(status_code=500, detail="allowance weather failed") from exc
 
 
@@ -815,7 +815,7 @@ def digest_report(
     except LedgerUnavailable as exc:
         raise HTTPException(status_code=503, detail="digest call store unavailable") from exc
     except Exception as exc:  # noqa: BLE001 - report errors must not expose internal details
-        log.error("spend-sense: digest failed")
+        log.error("spendsense: digest failed")
         raise HTTPException(status_code=500, detail="digest failed") from exc
 
 
@@ -1011,7 +1011,7 @@ def _budget_call(operation):
     except OSError as exc:
         raise HTTPException(status_code=503, detail='budget_store_unavailable') from exc
     except Exception as exc:
-        log.error('spend-sense: budget operation failed')
+        log.error('spendsense: budget operation failed')
         raise HTTPException(status_code=500, detail='budget_operation_failed') from exc
 
 

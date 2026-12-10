@@ -51,7 +51,7 @@ test('LEDGER_TABS contains Model News before Settings', () => {
 test('newsQuery keys by identity and refreshes through the backend', async () => {
   const id = S.membershipIdentityNow()
   const query = S.newsQuery(id)
-  assert.deepEqual(query.queryKey, ['spend-sense', 'model-news', S.membershipDataIdentity(id)])
+  assert.deepEqual(query.queryKey, ['spendsense', 'model-news', S.membershipDataIdentity(id)])
   assert.notDeepEqual(S.newsQuery('other').queryKey, query.queryKey)
   assert.equal(query.retry, false)
   S.setRest(async (path, options) => {
@@ -76,7 +76,7 @@ test('newsQuery fails closed without a backend bridge', async () => {
 test('newsSettingsQuery reads settings without refreshing', async () => {
   const id = S.membershipIdentityNow()
   const query = S.newsSettingsQuery(id)
-  assert.deepEqual(query.queryKey, ['spend-sense', 'news-settings', S.membershipDataIdentity(id)])
+  assert.deepEqual(query.queryKey, ['spendsense', 'news-settings', S.membershipDataIdentity(id)])
   assert.equal(query.retry, false)
   S.setRest(async path => {
     assert.equal(path, '/news')

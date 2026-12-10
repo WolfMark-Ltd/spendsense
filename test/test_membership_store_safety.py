@@ -273,7 +273,7 @@ class RouteFailureTest(unittest.TestCase):
         self.path = Path(self.dir.name) / "memberships.json"
         self.path.write_text('{"accounts": false}')
         app = FastAPI()
-        app.include_router(plugin_api.router, prefix="/api/plugins/spend-sense")
+        app.include_router(plugin_api.router, prefix="/api/plugins/spendsense")
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.addCleanup(self.dir.cleanup)
@@ -283,13 +283,13 @@ class RouteFailureTest(unittest.TestCase):
         self.addCleanup(self.patch.stop)
 
     def test_get_accounts_is_503_not_an_empty_list(self) -> None:
-        response = self.client.get("/api/plugins/spend-sense/membership/accounts")
+        response = self.client.get("/api/plugins/spendsense/membership/accounts")
         self.assertEqual(response.status_code, 503, response.text)
         self.assertIn("store_unreadable", response.text)
         self.assertEqual(self.path.read_text(), '{"accounts": false}')
 
     def test_put_is_503_and_does_not_write(self) -> None:
-        response = self.client.put("/api/plugins/spend-sense/membership/accounts/x",
+        response = self.client.put("/api/plugins/spendsense/membership/accounts/x",
                                    json={"id": "x", "family": "f", "label": "x"})
         self.assertEqual(response.status_code, 503, response.text)
         self.assertIn("store_unreadable", response.text)
@@ -308,7 +308,7 @@ class LockContentionTest(unittest.TestCase):
         except Exception as exc:  # pragma: no cover - interpreter dependent
             self.skipTest(f"FastAPI/test client unavailable: {exc}")
         app = FastAPI()
-        app.include_router(plugin_api.router, prefix="/api/plugins/spend-sense")
+        app.include_router(plugin_api.router, prefix="/api/plugins/spendsense")
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.plugin_api = plugin_api
@@ -318,7 +318,7 @@ class LockContentionTest(unittest.TestCase):
         with unittest.mock.patch.object(
                 self.plugin_api.members, "accounts_payload",
                 side_effect=self.flock.LockUnavailable("timed out")):
-            response = self.client.get("/api/plugins/spend-sense/membership/accounts")
+            response = self.client.get("/api/plugins/spendsense/membership/accounts")
         self.assertEqual(response.status_code, 503, response.text)
         self.assertIn("store_busy", response.text)
 
@@ -337,7 +337,7 @@ class NonFinitePutTest(unittest.TestCase):
         self.path = Path(self.dir.name) / "memberships.json"
         store.save_account(record("a", "A"), self.path)
         app = FastAPI()
-        app.include_router(plugin_api.router, prefix="/api/plugins/spend-sense")
+        app.include_router(plugin_api.router, prefix="/api/plugins/spendsense")
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.addCleanup(self.dir.cleanup)
@@ -355,7 +355,7 @@ class NonFinitePutTest(unittest.TestCase):
         # literal NaN token, which the server's parser accepts as a float.
         raw = json.dumps(body)
         self.assertIn("NaN", raw)
-        response = self.client.put("/api/plugins/spend-sense/membership/accounts/a", content=raw,
+        response = self.client.put("/api/plugins/spendsense/membership/accounts/a", content=raw,
                                    headers={"Content-Type": "application/json"})
         self.assertEqual(response.status_code, 422, response.text)
         self.assertIn("finite", response.text)
@@ -370,7 +370,7 @@ class NonFinitePutTest(unittest.TestCase):
              "effective_from": "2026-11-01T00:00:00Z"}]}
         raw = json.dumps(body)
         self.assertIn("Infinity", raw)
-        response = self.client.put("/api/plugins/spend-sense/membership/accounts/a", content=raw,
+        response = self.client.put("/api/plugins/spendsense/membership/accounts/a", content=raw,
                                    headers={"Content-Type": "application/json"})
         self.assertEqual(response.status_code, 422, response.text)
         self.assertIn("finite", response.text)

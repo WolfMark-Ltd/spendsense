@@ -591,7 +591,7 @@ test('copy and save write the escaped project report, not the workspace markup',
     dom.window.HTMLAnchorElement.prototype.click = originalClick
   }
   assert.ok(downloadedLink, 'download action clicked an anchor')
-  assert.equal(downloadedLink.download, 'spend-sense-projects-30d.md')
+  assert.equal(downloadedLink.download, 'spendsense-projects-30d.md')
   const downloaded = await blob.text()
   assert.equal(copied.length, 1)
   assert.equal(copied[0], expected)

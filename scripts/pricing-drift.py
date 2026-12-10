@@ -128,7 +128,7 @@ def _load_file(target: Path):
 def load(target: Path | None, url: str | None, timeout: float = 20):
     if target:
         return _load_file(target)
-    req = urllib.request.Request(url, headers={"User-Agent": "spend-sense-drift"})
+    req = urllib.request.Request(url, headers={"User-Agent": "spendsense-drift"})
     with open_pinned(req, timeout=timeout) as response:
         raw = read_limited(response, CATALOGUE_MAX_BYTES)
     return _decode_json(raw)

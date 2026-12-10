@@ -219,7 +219,7 @@ class DigestShapeTests(DigestCase):
         self.assertEqual(result["generated_at"], "2026-10-31T12:00:00Z")
         self.assertIn("SpendSense", result["title"])
         self.assertIn("7", result["period"]["label"])
-        self.assertRegex(result["filename"], r"^spend-sense-digest-2026-10-31-7d-en\.md$")
+        self.assertRegex(result["filename"], r"^spendsense-digest-2026-10-31-7d-en\.md$")
         self.assertFalse(result["empty"])
         self.assertEqual([s["id"] for s in result["sections"]],
                          ["report_coverage", "usage", "models", "providers", "projects",

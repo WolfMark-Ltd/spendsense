@@ -1,7 +1,7 @@
 """Plugin-owned per-call usage store.
 
 The collector writes one row per provider attempt into
-``<hermes home>/plugin-data/spend-sense/usage.db`` using Hermes'
+``<hermes home>/plugin-data/spendsense/usage.db`` using Hermes'
 supported ``plugin_db`` helper (WAL, profile-scoped, survives plugin updates).
 The dashboard opens the same file read-only.
 
@@ -30,7 +30,7 @@ except ImportError:  # isolated capability probe loads store as top-level
 
 log = logging.getLogger(__name__)
 
-PLUGIN_NAME = "spend-sense"
+PLUGIN_NAME = "spendsense"
 DB_FILENAME = "usage.db"
 RETENTION_DAYS = 180
 PRUNE_EVERY = 500
@@ -129,7 +129,7 @@ def _exclusive() -> Iterator[None]:
     collector already treats a failed write as fail-open.
     """
     if not _WRITE_LOCK.acquire(blocking=False):
-        log.debug("spend-sense: usage write dropped: store lock contended")
+        log.debug("spendsense: usage write dropped: store lock contended")
         raise WriteContended("store lock contended")
     try:
         yield
@@ -284,7 +284,7 @@ def _secure_paths(target: Path) -> None:
             if candidate.is_file():
                 os.chmod(candidate, 0o600)
     except OSError:
-        log.debug("spend-sense: could not restrict usage store permissions")
+        log.debug("spendsense: could not restrict usage store permissions")
 
 
 def _generation_path(target: Path) -> Path:

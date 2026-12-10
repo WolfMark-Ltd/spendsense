@@ -1180,7 +1180,7 @@ except Exception:  # pragma: no cover - depends on the test interpreter
 class EconomicsApiTests(unittest.TestCase):
     def setUp(self) -> None:
         app = FastAPI()
-        app.include_router(plugin_api.router, prefix="/api/plugins/spend-sense")
+        app.include_router(plugin_api.router, prefix="/api/plugins/spendsense")
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
 
@@ -1191,7 +1191,7 @@ class EconomicsApiTests(unittest.TestCase):
         before = time.time()
         with patch.object(plugin_api.economics, "build_economics_report",
                           return_value=fixture) as builder:
-            response = self.client.get("/api/plugins/spend-sense/economics/summary",
+            response = self.client.get("/api/plugins/spendsense/economics/summary",
                                        params={"days": 30, "trend_months": 3})
         after = time.time()
         self.assertEqual(response.status_code, 200)
@@ -1208,14 +1208,14 @@ class EconomicsApiTests(unittest.TestCase):
     def test_summary_failure_hides_exception_details(self):
         with patch.object(plugin_api.economics, "build_economics_report",
                           side_effect=RuntimeError("private sentinel")):
-            response = self.client.get("/api/plugins/spend-sense/economics/summary")
+            response = self.client.get("/api/plugins/spendsense/economics/summary")
         self.assertEqual(response.status_code, 500)
         self.assertNotIn("private sentinel", response.text)
 
     def test_fx_conflict_maps_to_409(self):
         with patch.object(plugin_api.economics, "save_fx",
                           side_effect=plugin_api.economics.FxConflict("conflict: stale")):
-            response = self.client.put("/api/plugins/spend-sense/membership/fx",
+            response = self.client.put("/api/plugins/spendsense/membership/fx",
                                        params={"if_rev": "stale"},
                                        json={"rates": []})
         self.assertEqual(response.status_code, 409)
@@ -1230,8 +1230,8 @@ class EconomicsApiTests(unittest.TestCase):
                 "wolfmark_ledger.atomic_file.sync_parent_directory",
                 side_effect=OSError("private directory error"),
             ):
-                response = self.client.put("/api/plugins/spend-sense/membership/fx", json={"rates": rates})
-                saved = self.client.get("/api/plugins/spend-sense/membership/fx")
+                response = self.client.put("/api/plugins/spendsense/membership/fx", json={"rates": rates})
+                saved = self.client.get("/api/plugins/spendsense/membership/fx")
             self.assertEqual(response.status_code, 503)
             self.assertIn("fx_write_uncertain", response.json()["detail"])
             self.assertNotIn("private directory error", response.text)
@@ -1240,7 +1240,7 @@ class EconomicsApiTests(unittest.TestCase):
     def test_fx_save_passes_if_rev_through(self):
         with patch.object(plugin_api.economics, "save_fx",
                           return_value={"rates": [], "rev": "new"}) as saver:
-            response = self.client.put("/api/plugins/spend-sense/membership/fx",
+            response = self.client.put("/api/plugins/spendsense/membership/fx",
                                        params={"if_rev": "abc123"},
                                        json={"rates": []})
         self.assertEqual(response.status_code, 200)
@@ -1251,11 +1251,11 @@ class EconomicsApiTests(unittest.TestCase):
         from wolfmark_ledger.membership_store import StoreUnreadable
         with patch.object(plugin_api.economics, "build_economics_report",
                           side_effect=StoreUnreadable("broken")):
-            response = self.client.get("/api/plugins/spend-sense/economics/summary")
+            response = self.client.get("/api/plugins/spendsense/economics/summary")
         self.assertEqual(response.status_code, 503)
         with patch.object(plugin_api.economics, "build_economics_report",
                           side_effect=CatalogueError("bad catalogue")):
-            response = self.client.get("/api/plugins/spend-sense/economics/summary")
+            response = self.client.get("/api/plugins/spendsense/economics/summary")
         self.assertEqual(response.status_code, 503)
 
     def test_fx_round_trip_through_the_api(self):
@@ -1263,12 +1263,12 @@ class EconomicsApiTests(unittest.TestCase):
                           "as_of": "2026-10-31", "source": "Example Bank"}],
                "loaded": True, "error": "", "path": "/tmp/fx.json"}
         with patch.object(plugin_api.economics, "load_fx", return_value=doc):
-            response = self.client.get("/api/plugins/spend-sense/membership/fx")
+            response = self.client.get("/api/plugins/spendsense/membership/fx")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["rates"][0]["currency"], "GBP")
         with patch.object(plugin_api.economics, "save_fx",
                           return_value={"rates": doc["rates"], "path": "/tmp/fx.json"}) as saver:
-            response = self.client.put("/api/plugins/spend-sense/membership/fx",
+            response = self.client.put("/api/plugins/spendsense/membership/fx",
                                        json={"rates": doc["rates"]})
         self.assertEqual(response.status_code, 200)
         saver.assert_called_once_with(doc["rates"], if_rev=None)
@@ -1276,7 +1276,7 @@ class EconomicsApiTests(unittest.TestCase):
     def test_fx_save_rejects_invalid_rates(self):
         with patch.object(plugin_api.economics, "save_fx",
                           side_effect=ValueError("unsupported currency: XX")):
-            response = self.client.put("/api/plugins/spend-sense/membership/fx",
+            response = self.client.put("/api/plugins/spendsense/membership/fx",
                                        json={"rates": [{"currency": "XX"}]})
         self.assertEqual(response.status_code, 422)
 

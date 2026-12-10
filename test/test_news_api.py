@@ -24,12 +24,12 @@ except Exception:  # pragma: no cover - depends on the test interpreter
 class NewsApiTests(unittest.TestCase):
     def setUp(self) -> None:
         app = FastAPI()
-        app.include_router(plugin_api.router, prefix="/api/plugins/spend-sense")
+        app.include_router(plugin_api.router, prefix="/api/plugins/spendsense")
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
 
     def base(self):
-        return "/api/plugins/spend-sense"
+        return "/api/plugins/spendsense"
 
     def test_get_news_returns_combined_payload(self):
         fixture = {"ok": True, "settings": {"live_updates": False},
