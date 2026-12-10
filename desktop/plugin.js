@@ -2265,30 +2265,62 @@ function rawKeysWithPrefix(store, prefix) {
  * One-time copy of Desktop-local storage from the pre-unification plugin id
  * (`spend-sense`) to this id (`spendsense`). Runs before anything reads or
  * writes the new namespace and only when that namespace is completely empty:
- * a non-empty current namespace is never overwritten, and a failed copy is
- * rolled back so a later launch can retry. Legacy keys are retained, so
+ * a non-empty current namespace is never overwritten, a failed copy is
+ * rolled back so a later launch can retry, and an interrupted copy (marker
+ * left behind) is recovered before retrying. Legacy keys are retained, so
  * rolling back to a `spend-sense` build still finds its ledger and
  * preferences; the preference-reset flow clears only its matching legacy
  * preference copies (see clearLegacyStorageCopies).
  */
+/** Suffix of the in-progress marker written into the current namespace
+ * before copying and removed only after verification. Its presence on a
+ * later launch means a previous copy was interrupted (process death, not
+ * merely an exception): the planned targets it lists are migration-owned
+ * and are removed before the copy is retried. Keys outside the plan are
+ * never touched. */
+const MIGRATION_MARKER_SUFFIX = 'migration-incomplete'
+
 function migrateLegacyStorage() {
   const store = rawStorage()
   if (!store || LEGACY_STORAGE_ID === ID) return { copied: 0, skipped: 'unavailable' }
   const legacyPrefix = storagePrefix(LEGACY_STORAGE_ID)
   const currentPrefix = storagePrefix(ID)
+  const markerKey = currentPrefix + MIGRATION_MARKER_SUFFIX
   const written = []
   try {
     const legacyKeys = rawKeysWithPrefix(store, legacyPrefix)
     if (!legacyKeys.length) return { copied: 0, skipped: 'no-legacy-data' }
+    // Recover an interrupted copy first: drop exactly the planned targets
+    // (and the marker), then fall through. Anything else already in the
+    // current namespace still blocks the copy below, untouched.
+    let planned = null
+    try {
+      const raw = store.getItem(markerKey)
+      if (raw !== null) {
+        const parsed = JSON.parse(raw)
+        planned = Array.isArray(parsed) ? parsed.filter(s => typeof s === 'string') : []
+      }
+    } catch { planned = [] }
+    if (planned !== null) {
+      for (const suffix of planned) {
+        try { store.removeItem(currentPrefix + suffix) } catch { /* best-effort recovery */ }
+      }
+      try { store.removeItem(markerKey) } catch { /* best-effort recovery */ }
+    }
     if (rawKeysWithPrefix(store, currentPrefix).length) return { copied: 0, skipped: 'current-nonempty' }
     const entries = legacyKeys.map(key => [key, store.getItem(key)])
+    // Record the plan before copying anything, so a process stopped
+    // mid-copy is distinguishable from a completed migration on restart.
+    store.setItem(markerKey, JSON.stringify(entries.map(([key]) => key.slice(legacyPrefix.length))))
+    written.push(markerKey)
     for (const [key, value] of entries) {
       const target = currentPrefix + key.slice(legacyPrefix.length)
       store.setItem(target, value)
       written.push(target)
       if (store.getItem(target) !== value) throw new Error(`storage copy verification failed for ${target}`)
     }
-    return { copied: written.length, skipped: null }
+    store.removeItem(markerKey)
+    return { copied: written.length - 1, skipped: null }
   } catch (err) {
     for (const target of written) {
       try { store.removeItem(target) } catch { /* best-effort rollback */ }

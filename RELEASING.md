@@ -219,7 +219,11 @@ double-record). Maintainer procedure for a pre-unification install:
    `spend-sense` release — backend data was never moved, and Desktop
    history resumes from the retained legacy keys. Records made under
    `spendsense` after migration stay only in the preserved new stores and
-   are not carried back automatically.
+   are not carried back automatically. Retained-copy rollback requires
+   the copies intact: erasing usage also erases the legacy backend copy,
+   and resetting preferences removes matching legacy preference keys, so
+   exact recovery after either needs the pre-upgrade backups and an
+   explicit restore decision.
 
 The user-facing version of this procedure lives in
 [quick start](docs/quickstart.md#upgrading-a-pre-unification-install-spend-sense-id);

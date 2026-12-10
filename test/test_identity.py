@@ -176,6 +176,49 @@ print('ok')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("ok", result.stdout)
 
+    @unittest.skipIf(os.name == "nt", "directory write bits are POSIX-specific")
+    def test_failed_legacy_deletion_still_invalidates_current_writer(self):
+        # If the retained legacy copy cannot be removed, EraseBusy must not
+        # be raised before the current generation bump: other processes
+        # holding the cached writer must reopen instead of appending to the
+        # unlinked current database.
+        program = r"""
+import os, sqlite3, sys
+from pathlib import Path
+root, home = map(Path, sys.argv[1:])
+sys.path.insert(0, str(root))
+from wolfmark_ledger import store
+current_dir = home / 'plugin-data' / 'spendsense'
+legacy_dir = home / 'plugin-data' / 'spend-sense'
+for directory in (current_dir, legacy_dir):
+    directory.mkdir(parents=True)
+    conn = sqlite3.connect(directory / 'usage.db')
+    conn.execute("CREATE TABLE calls (event_id TEXT PRIMARY KEY, ts REAL NOT NULL)")
+    conn.execute("INSERT INTO calls VALUES ('ev-0', 0)")
+    conn.commit(); conn.close()
+os.chmod(legacy_dir, 0o500)
+try:
+    store.erase_ledger(current_dir / 'usage.db')
+    raise AssertionError('erase unexpectedly succeeded')
+except store.EraseBusy:
+    pass
+finally:
+    os.chmod(legacy_dir, 0o700)
+assert not (current_dir / 'usage.db').exists()
+marker = current_dir / 'usage.db.generation'
+assert marker.is_file() and marker.read_text().strip() == '1', marker
+assert (legacy_dir / 'usage.db').exists()
+print('ok')
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "hermes-home"
+            result = subprocess.run(
+                [sys.executable, "-c", program, str(ROOT), str(home)],
+                capture_output=True, text=True, timeout=120, cwd=ROOT,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("ok", result.stdout)
+
 
 class MigrateIdentityTests(unittest.TestCase):
     def setUp(self):

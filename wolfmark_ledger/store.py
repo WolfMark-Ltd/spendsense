@@ -674,7 +674,8 @@ def erase_ledger(path: Optional[Path | str] = None) -> dict[str, Any]:
             _WRITER_PATH = None
             _WRITER_GENERATION = None
         removed: list[str] = []
-        for db_path in targets:
+
+        def _remove_all(db_path: Path) -> None:
             for victim in _files_for(db_path):
                 try:
                     victim.unlink()
@@ -684,13 +685,22 @@ def erase_ledger(path: Optional[Path | str] = None) -> dict[str, Any]:
                     raise EraseBusy(f"could not remove {victim.name}: {exc}") from exc
                 removed.append(victim.name if db_path == target
                                else f"{LEGACY_PLUGIN_NAME}/{victim.name}")
-        # Bumped even when nothing was removed: a process could still hold
-        # an unlinked handle from an earlier erase whose marker write failed.
-        # An OSError here propagates (→ erase_uncertain): claiming success
-        # while other processes cannot see the erasure would be a lie.
+
+        # Current store first, its generation bumped immediately after its
+        # files are gone (and even when nothing was removed: a process could
+        # still hold an unlinked handle from an earlier erase whose marker
+        # write failed). Other processes sharing the cached writer reopen on
+        # the generation mismatch instead of writing into the unlinked
+        # inode — including when erasing the legacy copy below then fails.
+        # An OSError from the marker write propagates (→ erase_uncertain):
+        # claiming success while other processes cannot see the erasure
+        # would be a lie.
+        _remove_all(target)
         _write_generation(target, _read_generation(target) + 1)
-        if legacy_target is not None and legacy_target.parent.is_dir():
-            _write_generation(legacy_target, _read_generation(legacy_target) + 1)
+        if legacy_target is not None:
+            _remove_all(legacy_target)
+            if legacy_target.parent.is_dir():
+                _write_generation(legacy_target, _read_generation(legacy_target) + 1)
         _INSERTS_SINCE_PRUNE = 0
     finally:
         _WRITE_LOCK.release()

@@ -86,8 +86,14 @@ export HERMES_DASHBOARD_SESSION_TOKEN=ssqa-<case>-token-001
 hermes serve --host 127.0.0.1 --port 0 --skip-build </dev/null
 # wait for: HERMES_BACKEND_READY port=<PORT>, then export PORT=<PORT>
 curl --fail -s -H "Authorization: Bearer $HERMES_DASHBOARD_SESSION_TOKEN" \
-  http://127.0.0.1:$PORT/api/plugins/spendsense/health
+  http://127.0.0.1:$PORT/api/plugins/${ID:-spendsense}/health
 ```
+(`$ID` is the plugin identity the tree under verification declares —
+`spendsense` for current candidates, `spend-sense` for a pre-unification
+`$PREV`; Stage 1 step 2 derives it. Everywhere below that names
+`plugin-data/spendsense/`, `plugins/spendsense` or
+`desktop-plugins/spendsense`, read `$ID` for the identity under
+verification.)
 
 `--port 0` auto-assigns a loopback port; `--skip-build` skips the web-UI
 build, which install verification does not need.
@@ -229,18 +235,26 @@ data; the isolated home starts with no credentials.
 5. Record several usage rows via the installed collector with distinct
    synthetic `api_request_ids` and catalogue-priced models; confirm via
    `GET /analytics?days=30` (calls, tokens, `list_usd`, full pricing).
-6. Snapshot: `shasum` of every `plugin-data/spendsense/*.json`, a logical
+6. Snapshot: `shasum` of every `plugin-data/$ID/*.json`, a logical
    dump of `usage.db` rows (event, provider, model, tokens, outcome —
    compare content, never raw database bytes, which legitimately change
    with WAL/checkpoint activity), and the `GET` payloads for accounts,
    budgets, billing, FX and analytics.
-7. Take a cold backup copy of `plugin-data/spendsense/` with the server
+7. Take a cold backup copy of `plugin-data/$ID/` with the server
    stopped. This is the restore point for every later stage.
 
 ## Stage 3 — Upgrade from the previous release
 
 Use a second isolated home installed at `$PREV` (Stage 1 with `$REF` set to `$PREV` and `$EXPECTED_DESKTOP_SHA` set to `$PREV_DESKTOP_SHA`; Stage 1's `$ID` follows the identity `$PREV` declares — `spend-sense` before the unification), seeded per
 Stage 2, then moved to `$REF`:
+
+**Identity crossing.** When `$PREV` declares `spend-sense` and `$REF`
+declares `spendsense`, steps 3–5 below do not apply directly: there is no
+in-place update across the rename. Route the move through Stage 8A
+instead (disable/remove the legacy plugin, copy `plugin-data/spend-sense/`
+to `plugin-data/spendsense/` with the migration helper, then install
+`$REF`), and only then continue with steps 4–5 against the new identity.
+The steps as written are for same-identity upgrades and rollbacks.
 
 1. `hermes plugins check-updates` (read-only). Note: a pinned plugin
    reports `up to date` with no Latest version — pin moves are always
@@ -456,7 +470,11 @@ EOF
    keys. Records made under `spendsense` after migration remain only in
    the preserved new stores and are not carried back automatically —
    confirm one such record exists in the preserved copy and is absent
-   from the legacy store after rollback.
+   from the legacy store after rollback. Retained-copy rollback requires
+   the copies intact: erasing usage also erases the legacy backend copy,
+   and resetting preferences removes matching legacy preference keys, so
+   exact recovery after either needs the pre-upgrade backups and an
+   explicit restore decision (verify that qualification in the docs).
 
 Pass criteria: copy verified equivalent, refusals change nothing, no
 duplicate collectors at any point, rollback needs no data restore and

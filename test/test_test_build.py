@@ -144,8 +144,11 @@ class TestBuildIdentity(unittest.TestCase):
 
     def test_production_identities_cannot_be_test_ids(self):
         # Claiming spend-sense as a test id would point the generated
-        # backend at the retained production legacy stores.
-        for reserved in ("spendsense", "spend-sense"):
+        # backend at the retained production legacy stores. A "-legacy"
+        # suffix is likewise reserved: "<id>-legacy" is every build's
+        # compatibility namespace, so it must never be another build's
+        # primary id (erase would cross-delete between shared profiles).
+        for reserved in ("spendsense", "spend-sense", "spendsense-phase-b-legacy"):
             with tempfile.TemporaryDirectory() as directory:
                 result = subprocess.run(
                     [sys.executable, str(BUILD), "--out", str(Path(directory) / "out"),

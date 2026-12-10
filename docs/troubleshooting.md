@@ -161,7 +161,11 @@ the old data. Consequences and recovery:
   copied aside; fresh cold Desktop LevelDB copy), then reinstall the
   previous `spend-sense` release. Records made under `spendsense` after
   migration stay only in those preserved copies and are not carried back
-  into the legacy stores automatically. See
+  into the legacy stores automatically. Retained-copy rollback requires
+  the copies intact: erasing usage also erases the legacy backend copy,
+  and resetting preferences removes matching legacy preference keys, so
+  exact recovery after either needs the pre-upgrade backups and an
+  explicit restore decision. See
   [Upgrading a pre-unification install](quickstart.md#upgrading-a-pre-unification-install-spend-sense-id).
 
 ## Check the repair before calling it complete

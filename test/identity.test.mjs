@@ -157,6 +157,37 @@ test('a failed storage copy rolls back its partial writes', () => {
   assert.equal(raw().getItem(LEGACY_PREFIX + 'ledger.v2'), '{"v":2}')
 })
 
+test('an interrupted copy is recovered from its marker on the next launch', () => {
+  resetState()
+  // Simulate process death mid-copy: marker + first planned key landed,
+  // the ledger did not. Restart must drop the partial target and complete.
+  raw().setItem(LEGACY_PREFIX + 'ledger.v2', '{"v":2}')
+  raw().setItem(LEGACY_PREFIX + 'range', '"month"')
+  raw().setItem(CURRENT_PREFIX + 'range', '"month"')
+  raw().setItem(CURRENT_PREFIX + 'migration-incomplete', JSON.stringify(['ledger.v2', 'range']))
+  const result = T.migrateLegacyStorage()
+  assert.equal(result.copied, 2)
+  assert.equal(raw().getItem(CURRENT_PREFIX + 'ledger.v2'), '{"v":2}')
+  assert.equal(raw().getItem(CURRENT_PREFIX + 'range'), '"month"')
+  assert.equal(raw().getItem(CURRENT_PREFIX + 'migration-incomplete'), null)
+})
+
+test('marker recovery never touches keys outside the migration plan', () => {
+  resetState()
+  raw().setItem(LEGACY_PREFIX + 'ledger.v2', '{"v":2,"origin":"legacy"}')
+  raw().setItem(CURRENT_PREFIX + 'ledger.v2', '{"v":2,"origin":"partial"}')
+  raw().setItem(CURRENT_PREFIX + 'independent', '"keep-me"')
+  raw().setItem(CURRENT_PREFIX + 'migration-incomplete', JSON.stringify(['ledger.v2']))
+  const result = T.migrateLegacyStorage()
+  // Planned partial target removed; independent key keeps the copy skipped.
+  assert.equal(result.copied, 0)
+  assert.equal(result.skipped, 'current-nonempty')
+  assert.equal(raw().getItem(CURRENT_PREFIX + 'ledger.v2'), null)
+  assert.equal(raw().getItem(CURRENT_PREFIX + 'independent'), '"keep-me"')
+  assert.equal(raw().getItem(CURRENT_PREFIX + 'migration-incomplete'), null)
+  assert.equal(raw().getItem(LEGACY_PREFIX + 'ledger.v2'), '{"v":2,"origin":"legacy"}')
+})
+
 test('clearLegacyStorageCopies honours the caller scope', () => {
   resetState()
   raw().setItem(LEGACY_PREFIX + 'ledger.v2', '{"v":2}')

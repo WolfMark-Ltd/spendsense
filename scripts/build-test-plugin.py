@@ -63,9 +63,14 @@ def main() -> int:
 
     # Both production identities are reserved: a test build must never claim
     # the current namespace or the retained pre-unification one (its erase
-    # path would otherwise reach production legacy data).
+    # path would otherwise reach production legacy data). Names ending in
+    # "-legacy" are reserved too: each build's compatibility namespace is
+    # "<test-id>-legacy", so no accepted primary id may equal another
+    # build's compatibility namespace (cross-build erase would delete the
+    # other build's store when both share a profile).
     reserved = {SOURCE_ID, "spend-sense"}
     if (args.test_id == args.source_id or args.test_id in reserved
+            or args.test_id.endswith("-legacy")
             or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", args.test_id)):
         raise SystemExit("Test identity must be a distinct safe plugin name.")
     out = Path(args.out).resolve()
