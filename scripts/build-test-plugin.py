@@ -61,7 +61,12 @@ def main() -> int:
     parser.add_argument("--test-id", default=TEST_ID)
     args = parser.parse_args()
 
-    if args.test_id == args.source_id or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", args.test_id):
+    # Both production identities are reserved: a test build must never claim
+    # the current namespace or the retained pre-unification one (its erase
+    # path would otherwise reach production legacy data).
+    reserved = {SOURCE_ID, "spend-sense"}
+    if (args.test_id == args.source_id or args.test_id in reserved
+            or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", args.test_id)):
         raise SystemExit("Test identity must be a distinct safe plugin name.")
     out = Path(args.out).resolve()
     if out == ROOT or ROOT in out.parents:
@@ -190,6 +195,18 @@ def main() -> int:
             raise SystemExit(f"unexpected storage identity count in {relative}: {count}")
         target.write_text(content.replace(args.source_id, args.test_id), encoding="utf-8")
         report.append({"file": relative, "change": "isolate backend storage", "count": count})
+
+    # The retained legacy namespace must also be test-scoped: erase_ledger
+    # targets it, so a test build must never point it at production data.
+    store_path = out / "wolfmark_ledger" / "store.py"
+    store_source = store_path.read_text(encoding="utf-8")
+    legacy_before = 'LEGACY_PLUGIN_NAME = "spend-sense"'
+    legacy_after = f'LEGACY_PLUGIN_NAME = "{args.test_id}-legacy"'
+    if store_source.count(legacy_before) != 1:
+        raise SystemExit("store.py legacy namespace declaration missing or ambiguous")
+    store_path.write_text(store_source.replace(legacy_before, legacy_after, 1), encoding="utf-8")
+    report.append({"file": "wolfmark_ledger/store.py",
+                   "change": f"{legacy_before} -> {legacy_after}", "count": 1})
 
     web_entry = out / "dashboard" / "entry.js"
     web_source = web_entry.read_text(encoding="utf-8")

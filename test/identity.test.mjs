@@ -157,11 +157,17 @@ test('a failed storage copy rolls back its partial writes', () => {
   assert.equal(raw().getItem(LEGACY_PREFIX + 'ledger.v2'), '{"v":2}')
 })
 
-test('clearLegacyStorageCopies removes only the legacy namespace', () => {
+test('clearLegacyStorageCopies honours the caller scope', () => {
   resetState()
   raw().setItem(LEGACY_PREFIX + 'ledger.v2', '{"v":2}')
+  raw().setItem(LEGACY_PREFIX + 'range', '"month"')
   raw().setItem(CURRENT_PREFIX + 'ledger.v2', '{"v":2}')
   raw().setItem('hermes.plugin.other.keep', '1')
+  // Preference-reset scope: matching preference copies only, ledger kept.
+  T.clearLegacyStorageCopies(['range', 'view', 'group', 'basis', 'automatic-model-options'])
+  assert.equal(raw().getItem(LEGACY_PREFIX + 'range'), null)
+  assert.equal(raw().getItem(LEGACY_PREFIX + 'ledger.v2'), '{"v":2}')
+  // Unscoped clear removes the rest of the legacy namespace only.
   T.clearLegacyStorageCopies()
   assert.equal(raw().getItem(LEGACY_PREFIX + 'ledger.v2'), null)
   assert.equal(raw().getItem(CURRENT_PREFIX + 'ledger.v2'), '{"v":2}')
@@ -198,4 +204,42 @@ test('register copies legacy storage before reading the ledger', () => {
   assert.deepEqual(store.get('ledger.v2', null), ledger)
   // Initial legacy hash redirected on load.
   assert.equal(globalThis.__nav.at(-1), '/spendsense')
+})
+
+// Runs last: a failed registration leaves module-level paused state set.
+test('register pauses writes when the legacy copy fails, keeping it retryable', () => {
+  resetState()
+  raw().setItem(LEGACY_PREFIX + 'ledger.v2', '{"v":2}')
+  raw().setItem(LEGACY_PREFIX + 'range', '"month"')
+  raw().failOnSet = CURRENT_PREFIX
+  const store = {
+    get: (k, fallback) => {
+      const value = raw().getItem(CURRENT_PREFIX + k)
+      return value === null ? fallback : JSON.parse(value)
+    },
+    set: (k, v) => raw().setItem(CURRENT_PREFIX + k, JSON.stringify(v)),
+    remove: k => raw().removeItem(CURRENT_PREFIX + k)
+  }
+  const ctx = {
+    storage: store,
+    os: null,
+    rest: async () => ({}),
+    i18n: { register() {}, t: k => k },
+    register: () => {},
+    onEvent() {},
+    setInterval: () => () => {},
+    onDispose() {}
+  }
+  globalThis.window.location.hash = ''
+  plugin.register(ctx)
+  // Nothing landed in the current namespace, so the copy can retry; the
+  // ledger write path is paused rather than silently starting fresh.
+  assert.equal(raw().getItem(CURRENT_PREFIX + 'ledger.v2'), null)
+  assert.equal(raw().getItem(CURRENT_PREFIX + 'range'), null)
+  assert.equal(T.saveLedger(T.emptyLedger()), false)
+  assert.equal(raw().getItem(LEGACY_PREFIX + 'ledger.v2'), '{"v":2}')
+  raw().failOnSet = null
+  const retry = T.migrateLegacyStorage()
+  assert.equal(retry.copied, 2)
+  assert.equal(raw().getItem(CURRENT_PREFIX + 'ledger.v2'), '{"v":2}')
 })

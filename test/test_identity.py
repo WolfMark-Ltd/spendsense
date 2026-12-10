@@ -70,6 +70,7 @@ class DeclaredIdentityTests(unittest.TestCase):
         # the deliberate legacy fixture, migration documentation, and tests.
         allowed = (
             "desktop/plugin.js",
+            "wolfmark_ledger/store.py",
             "scripts/migrate-identity.py",
             "scripts/build-test-plugin.py",
             "test/fixtures/legacy_060/membership_store.py",
@@ -127,6 +128,41 @@ assert membership_store.store_path().parent.name == 'spendsense'
 assert billing.profiles_path().parent.name == 'spendsense'
 assert news.settings_path().parent.name == 'spendsense'
 assert news.items_path().parent.name == 'spendsense'
+print('ok')
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "hermes-home"
+            result = subprocess.run(
+                [sys.executable, "-c", program, str(ROOT), str(home)],
+                capture_output=True, text=True, timeout=120, cwd=ROOT,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("ok", result.stdout)
+
+
+class EraseLegacyTests(unittest.TestCase):
+    def test_erase_ledger_also_erases_the_retained_legacy_copy(self):
+        program = r"""
+import sqlite3, sys
+from pathlib import Path
+root, home = map(Path, sys.argv[1:])
+sys.path.insert(0, str(root))
+from wolfmark_ledger import store
+current_dir = home / 'plugin-data' / 'spendsense'
+legacy_dir = home / 'plugin-data' / 'spend-sense'
+for directory, rows in ((current_dir, 2), (legacy_dir, 3)):
+    directory.mkdir(parents=True)
+    conn = sqlite3.connect(directory / 'usage.db')
+    conn.execute("CREATE TABLE calls (event_id TEXT PRIMARY KEY, ts REAL NOT NULL)")
+    conn.executemany("INSERT INTO calls VALUES (?, ?)", [(f"ev-{i}", float(i)) for i in range(rows)])
+    conn.commit(); conn.close()
+    (directory / 'usage.db-wal').write_text('residue')
+result = store.erase_ledger(current_dir / 'usage.db')
+assert result['calls_deleted'] == 5, result
+assert not (current_dir / 'usage.db').exists(), result
+assert not (legacy_dir / 'usage.db').exists(), result
+assert not (legacy_dir / 'usage.db-wal').exists(), result
+assert 'spend-sense/usage.db' in result['removed'], result
 print('ok')
 """
         with tempfile.TemporaryDirectory() as directory:
@@ -200,6 +236,19 @@ class MigrateIdentityTests(unittest.TestCase):
             out = io.StringIO()
             with self.assertRaises(SystemExit):
                 self.module.migrate(home, True, out)
+
+    def test_migration_verifies_databases_under_special_character_paths(self):
+        # A '#' or '?' in --home must not corrupt the SQLite URI used for
+        # verification (the copied database is fingerprinted, not skipped).
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "ho#me?x"
+            _seed_legacy_home(home)
+            out = io.StringIO()
+            self.assertEqual(self.module.migrate(home, True, out), 0, out.getvalue())
+            current = home / "plugin-data" / "spendsense"
+            conn = sqlite3.connect(current / "usage.db")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 5)
+            conn.close()
 
     def test_cli_exit_codes(self):
         script = str(ROOT / "scripts" / "migrate-identity.py")

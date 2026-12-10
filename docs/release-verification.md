@@ -135,13 +135,19 @@ Export the per-case environment first (see the isolation contract), with
    ```bash
    hermes plugins install WolfMark-Ltd/spendsense --ref $REF --yes-deps --enable </dev/null
    ```
-2. Verify the backend half:
+2. Verify the backend half. The install folder and metadata entry follow
+   the `name:` the tree under verification declares — `spendsense` for
+   current candidates, the legacy `spend-sense` when Stage 3 verifies a
+   pre-unification `$PREV`:
    ```bash
-   test "$(git -C "$HERMES_HOME/plugins/spendsense" rev-parse HEAD)" = "$REF"
-   test -z "$(git -C "$HERMES_HOME/plugins/spendsense" status --short)"
+   ID=spendsense; [ -d "$HERMES_HOME/plugins/$ID" ] || ID=spend-sense
+   test "$(git -C "$HERMES_HOME/plugins/$ID" rev-parse HEAD)" = "$REF"
+   test -z "$(git -C "$HERMES_HOME/plugins/$ID" status --short)"
+   grep -q "^name: $ID" "$HERMES_HOME/plugins/$ID/plugin.yaml"
    ```
-   plus `plugin.yaml` declares the candidate and `.install-metadata.json`
-   names `spendsense` pinned at `$REF` with the expected source URL.
+   When verifying `$REF` itself (not a Stage 3 `$PREV`), additionally assert
+   `ID` resolved to `spendsense`. Plus `.install-metadata.json` names `$ID`
+   pinned at `$REF` with the expected source URL.
 3. Set the expected digest for this fresh install, then reconcile the
    Desktop half by invoking Hermes' own reconciler directly — the same
    `reconcile_desktop_halves_report` function the backend's
@@ -172,7 +178,7 @@ Export the per-case environment first (see the isolation contract), with
    if not os.path.isfile(py):
        print('no venv python at %s' % py); sys.exit(1)
    print(py)")
-   "$VENV_PY" - "$HERMES_SRC" "$HERMES_HOME" <<'EOF'
+   "$VENV_PY" - "$HERMES_SRC" "$HERMES_HOME" "$ID" <<'EOF'
    import hashlib, json, sys
    from pathlib import Path
    sys.path.insert(0, sys.argv[1])
@@ -182,13 +188,13 @@ Export the per-case environment first (see the isolation contract), with
    if report.get("refused"):
        print("REFUSED:", json.dumps(report["refused"])); sys.exit(1)
    print("touched:", json.dumps(report.get("touched")))
-   pub = home / "desktop-plugins" / "spendsense" / "plugin.js"
+   pub = home / "desktop-plugins" / sys.argv[3] / "plugin.js"
    print("published sha256:", hashlib.sha256(pub.read_bytes()).hexdigest() if pub.exists() else "ABSENT")
    EOF
-   test "$(shasum -a 256 "$HERMES_HOME/desktop-plugins/spendsense/plugin.js" | cut -d' ' -f1)" \
+   test "$(shasum -a 256 "$HERMES_HOME/desktop-plugins/$ID/plugin.js" | cut -d' ' -f1)" \
      = "$EXPECTED_DESKTOP_SHA"
    ```
-   Expect `touched: ["<home>/desktop-plugins/spendsense"]`, no `REFUSED`,
+   Expect `touched: ["<home>/desktop-plugins/$ID"]`, no `REFUSED`,
    and the published digest equal to the expected digest. Later stages
    reuse this same snippet; only the case (hence `$HERMES_HOME`) and the
    expected digest change.
@@ -233,15 +239,15 @@ data; the isolated home starts with no credentials.
 
 ## Stage 3 — Upgrade from the previous release
 
-Use a second isolated home installed at `$PREV` (Stage 1 with `$REF` set to `$PREV` and `$EXPECTED_DESKTOP_SHA` set to `$PREV_DESKTOP_SHA`), seeded per
+Use a second isolated home installed at `$PREV` (Stage 1 with `$REF` set to `$PREV` and `$EXPECTED_DESKTOP_SHA` set to `$PREV_DESKTOP_SHA`; Stage 1's `$ID` follows the identity `$PREV` declares — `spend-sense` before the unification), seeded per
 Stage 2, then moved to `$REF`:
 
 1. `hermes plugins check-updates` (read-only). Note: a pinned plugin
    reports `up to date` with no Latest version — pin moves are always
    manual.
-2. `hermes plugins update spendsense` must refuse a pinned plugin and
-   print the force-ref command. That refusal protects the pin; it proves
-   nothing about installed bytes.
+2. `hermes plugins update $ID` (the identity `$PREV` declares) must refuse
+   a pinned plugin and print the force-ref command. That refusal protects
+   the pin; it proves nothing about installed bytes.
 3. Apply the documented move:
    ```bash
    hermes plugins install https://github.com/WolfMark-Ltd/spendsense.git \
@@ -384,19 +390,32 @@ seeded in the old layout. Synthetic data only — never rehearse against a
 live profile. The seed stands in for a pre-unification install:
 
 ```bash
-LEGACY_HOME=$QA/iso-legacy/hermes-home
+export LEGACY_HOME=$QA/iso-legacy/hermes-home
 mkdir -p "$LEGACY_HOME/plugin-data/spend-sense"
-python3 - <<'EOF'
-import json, sqlite3
+# Seed through the candidate's real store code (run from the candidate
+# checkout) so the fixture carries the supported schema and stays inside
+# the 180-day retention window.
+HERMES_HOME="$LEGACY_HOME" PYTHONPATH=. python3 - <<'EOF'
+import json, os, time
 from pathlib import Path
-base = Path(__import__('os').environ['LEGACY_HOME']) / 'plugin-data' / 'spend-sense'
-conn = sqlite3.connect(base / 'usage.db')
-conn.execute("CREATE TABLE calls (event_id TEXT PRIMARY KEY, ts REAL NOT NULL)")
-conn.executemany("INSERT INTO calls VALUES (?, ?)", [(f"ev-{i}", float(i)) for i in range(5)])
-conn.commit(); conn.close()
-(base / 'memberships.json').write_text(json.dumps({"version": 1, "accounts": [{"id": "acct-fixture"}]}))
-(base / 'billing-profiles.json').write_text(json.dumps({"version": 1, "profiles": []}))
-(base / 'fx-rates.json').write_text(json.dumps({"rates": {"EUR": {"rate": 0.92}}}))
+from wolfmark_ledger import billing, membership_store, store
+store.PLUGIN_NAME = "spend-sense"  # seed under the legacy namespace
+now = time.time()
+for i in range(2):
+    assert store.record({"event_id": f"ev-{i}", "ts": now - i,
+                         "provider": "openai", "model": "gpt-fixture",
+                         "outcome": "ok", "input_tokens": 100,
+                         "output_tokens": 10})
+writer = store.connect_writer(); writer.commit(); writer.close()
+base = Path(os.environ["HERMES_HOME"]) / "plugin-data" / "spend-sense"
+membership_store.save_account(
+    {"id": "acct-fixture", "family": "openai", "route_slugs": ["openai"]},
+    base / "memberships.json")
+billing.save_profile({"id": "rule-fixture", "provider": "openai", "kind": "api"},
+                     base / "billing-profiles.json")
+(base / "fx-rates.json").write_text(json.dumps({"version": 1, "rates": [
+    {"currency": "EUR", "usd_per_unit": 1.09, "as_of": "2026-12-01",
+     "source": "fixture"}]}))
 EOF
 ```
 

@@ -156,7 +156,7 @@ For anything else, open a [GitHub issue](https://github.com/WolfMark-Ltd/spendse
 
 There are two stores to back up, separately. Neither syncs to the other, and neither backup substitutes for the other.
 
-**Backend store (gateway host).** Profile data lives under the profile's plugin-data directory (`<hermes home>/plugin-data/spendsense/`) on the Hermes gateway host, which may be a remote server. Back it up **with the plugin stopped** (stop the backend serving that profile first, so `usage.db` and its WAL sidecars are consistent), and restore files together to the same profile — if a file was absent when the backup was taken, it should also be absent after restoration.
+**Backend store (gateway host).** Profile data lives under the profile's plugin-data directory (`<hermes home>/plugin-data/spendsense/`) on the Hermes gateway host, which may be a remote server. (Installs predating the identity unification keep the same files under `plugin-data/spend-sense/` until migrated — see [Upgrading a pre-unification install](#upgrading-a-pre-unification-install-spend-sense-id).) Back it up **with the plugin stopped** (stop the backend serving that profile first, so `usage.db` and its WAL sidecars are consistent), and restore files together to the same profile — if a file was absent when the backup was taken, it should also be absent after restoration.
 
 **Desktop ledger (Desktop machine).** The Desktop-recorded ledger (`ledger.v2`) lives in Hermes Desktop's app-level local storage (Electron LevelDB under the Desktop app's user-data directory), not in the plugin-data directory, and neither the directory backup above nor the Settings export below preserves it. Back it up cold:
 

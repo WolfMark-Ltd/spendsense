@@ -227,7 +227,9 @@ exact final alignment commit; record its full 40-character SHA here as
 matched `0.6.85` pair at
 `65dc5af04e507215220d1228c33ef8bc0759c85f`. Because the alignment is
 metadata-only on contract 5, both versions read the same stores; back up
-regardless.
+regardless. Both pins predate the identity unification below, so this
+procedure uses the historical `spend-sense` identity throughout — crossing
+to a `spendsense` candidate must go through the unification steps instead.
 
 Before touching either host:
 
@@ -243,7 +245,8 @@ Before touching either host:
    Stop **all** of them before copying: stopping only the API service leaves
    a running gateway or agent writing `usage.db` during the copy, which can
    leave the copied database and its WAL sidecars inconsistent. Copy the
-   whole profile `plugin-data/spendsense/` directory, then restart every
+   whole profile `plugin-data/spend-sense/` directory (the identity both
+   pins above declare), then restart every
    process you stopped. Afterwards, note a pre-upgrade spot baseline for the
    active profile and a fixed period (for example 30-day calls, tokens and
    API-equivalent total from Usage) so preservation can be compared like for
@@ -277,7 +280,7 @@ Install the same `$CANDIDATE` on both halves:
 Rollback (if verification or acceptance fails): restore the `0.6.85` pair
 above on both halves — fetch the shallow pin first
 (`git fetch origin 65dc5af04e507215220d1228c33ef8bc0759c85f`), restore only
-the `spendsense` entry of `.install-metadata.json`, replace `plugin-data`
+the `spend-sense` entry of `.install-metadata.json`, replace `plugin-data`
 only if the older build cannot read it (move the outgoing copy aside, never
 delete it), restore the Desktop half to the same revision, restart the API
 service and reopen Desktop, then re-verify the pairing triple at `0.6.85`.

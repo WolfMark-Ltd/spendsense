@@ -2268,8 +2268,8 @@ function rawKeysWithPrefix(store, prefix) {
  * a non-empty current namespace is never overwritten, and a failed copy is
  * rolled back so a later launch can retry. Legacy keys are retained, so
  * rolling back to a `spend-sense` build still finds its ledger and
- * preferences. Erase/reset flows clear the retained copies (see
- * clearLegacyStorageCopies) so erased data cannot resurrect.
+ * preferences; the preference-reset flow clears only its matching legacy
+ * preference copies (see clearLegacyStorageCopies).
  */
 function migrateLegacyStorage() {
   const store = rawStorage()
@@ -2297,16 +2297,20 @@ function migrateLegacyStorage() {
   }
 }
 
-/** Remove retained pre-unification copies. Called by the erase/reset flows
- * so deliberately erased Desktop data stays erased on later launches. */
-function clearLegacyStorageCopies() {
+/** Remove retained pre-unification copies for the given storage suffixes
+ * (all of them when omitted). Callers scope this to exactly what their own
+ * reset removes: resetting display preferences must never delete the
+ * retained legacy ledger that rollback depends on. */
+function clearLegacyStorageCopies(suffixes) {
   const store = rawStorage()
   if (!store || LEGACY_STORAGE_ID === ID) return
-  try {
-    for (const key of rawKeysWithPrefix(store, storagePrefix(LEGACY_STORAGE_ID))) {
-      try { store.removeItem(key) } catch { /* best-effort */ }
-    }
-  } catch { /* best-effort: raw storage is a migration aid, never a gate */ }
+  const prefix = storagePrefix(LEGACY_STORAGE_ID)
+  const keys = Array.isArray(suffixes)
+    ? suffixes.map(suffix => prefix + suffix)
+    : rawKeysWithPrefix(store, prefix)
+  for (const key of keys) {
+    try { store.removeItem(key) } catch { /* best-effort */ }
+  }
 }
 
 /**
@@ -8361,7 +8365,9 @@ function SettingsPage() {
     }
     try {
       for (const key of ['range', 'view', 'group', 'basis', 'automatic-model-options']) storage?.delete?.(key)
-      clearLegacyStorageCopies()
+      // Only the matching preference copies: the retained legacy ledger is
+      // the rollback path and is not display-preference data.
+      clearLegacyStorageCopies(['range', 'view', 'group', 'basis', 'automatic-model-options'])
       $range.set('today')
       $view.set(VIEW_ALL)
       $group.set('route')
@@ -8423,7 +8429,6 @@ function SettingsPage() {
       })
       if (!membershipIdentityCurrent(captured)) return
       if (!result?.ok) throw new Error(result?.detail || result?.error || 'User-entered data was not reset.')
-      clearLegacyStorageCopies()
       $settingsConfirmation.set(null)
       $membershipSnapshot.set({ identity: membershipDataIdentity(captured), readActivation: captured, accounts: [], store: { loaded: true, error: '' }, notes: [] })
       await queryClient.invalidateQueries({ queryKey: [ID, 'membership-accounts', membershipDataIdentity(captured)] })
@@ -20612,25 +20617,41 @@ export default {
     $backendCompatibility.set([])
     rest = wrapBackendTransport(typeof ctx.rest === 'function' ? ctx.rest : null)
     // One-time guarded copy of pre-unification Desktop storage; must precede
-    // every read/write of the current namespace below.
-    migrateLegacyStorage()
+    // every read/write of the current namespace below. A failed copy pauses
+    // recording and preference persistence (below) so the current namespace
+    // stays empty and the copy remains retryable on the next launch instead
+    // of being stranded by a later small write.
+    const migration = migrateLegacyStorage()
+    const migrationFailed = migration.skipped === 'failed'
     const loaded = readStoredLedger(ctx.storage)
-    $ledgerReadError.set(!!loaded.error)
-    $ledgerLoadDiagnostics.set(loaded.diagnostics)
-    $ledger.set(loaded.error ? emptyLedger() : loaded.ledger)
-    if (!loaded.error && loaded.migrated) saveLedger(loaded.ledger)
+    const loadFailed = !!loaded.error || migrationFailed
+    $ledgerReadError.set(loadFailed)
+    $ledgerLoadDiagnostics.set(migrationFailed && !loaded.error
+      ? ledgerDiagnostics('unknown', 'storage-unavailable', 'paused', 'blocked')
+      : loaded.diagnostics)
+    if (migrationFailed) {
+      try {
+        host.notify({ kind: 'warning', message: 'SpendSense could not copy your previous Desktop history, so recording is paused until the copy succeeds. Restart Hermes Desktop to retry.' })
+      } catch { /* notify is best-effort */ }
+    }
+    $ledger.set(loadFailed ? emptyLedger() : loaded.ledger)
+    if (!loadFailed && loaded.migrated) saveLedger(loaded.ledger)
     $range.set(ctx.storage.get('range', 'today'))
     $view.set(ctx.storage.get('view', VIEW_ALL))
     $group.set(ctx.storage.get('group', 'route'))
     $basis.set(ctx.storage.get('basis', 'hybrid'))
     $automaticModelOptions.set(Boolean(ctx.storage.get('automatic-model-options', false)))
     $ratesOpen.set(Boolean(ctx.storage.get('rates-open', false)))
-    ctx.onDispose($ratesOpen.listen(v => ctx.storage.set('rates-open', Boolean(v))))
-    ctx.onDispose($range.listen(v => ctx.storage.set('range', v)))
-    ctx.onDispose($view.listen(v => ctx.storage.set('view', v)))
-    ctx.onDispose($group.listen(v => ctx.storage.set('group', v)))
-    ctx.onDispose($basis.listen(v => ctx.storage.set('basis', v)))
-    ctx.onDispose($automaticModelOptions.listen(v => ctx.storage.set('automatic-model-options', Boolean(v))))
+    // Persist preferences only when the legacy copy succeeded; a failed
+    // copy must leave the namespace untouched so the next launch can retry.
+    if (!migrationFailed) {
+      ctx.onDispose($ratesOpen.listen(v => ctx.storage.set('rates-open', Boolean(v))))
+      ctx.onDispose($range.listen(v => ctx.storage.set('range', v)))
+      ctx.onDispose($view.listen(v => ctx.storage.set('view', v)))
+      ctx.onDispose($group.listen(v => ctx.storage.set('group', v)))
+      ctx.onDispose($basis.listen(v => ctx.storage.set('basis', v)))
+      ctx.onDispose($automaticModelOptions.listen(v => ctx.storage.set('automatic-model-options', Boolean(v))))
+    }
     ctx.onDispose(() => {
       pluginLifetime++
       storage = null

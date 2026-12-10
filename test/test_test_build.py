@@ -138,6 +138,21 @@ class TestBuildIdentity(unittest.TestCase):
         self.assertIn("const LEGACY_STORAGE_ID = 'spendsense-test-legacy'", self.source)
         self.assertNotIn("const LEGACY_LEDGER_ROUTE = '/spend-sense'", self.source)
         self.assertNotIn("const LEGACY_STORAGE_ID = 'spend-sense'", self.source)
+        backend_store = (self.out / "wolfmark_ledger" / "store.py").read_text(encoding="utf-8")
+        self.assertIn('LEGACY_PLUGIN_NAME = "spendsense-test-legacy"', backend_store)
+        self.assertNotIn('LEGACY_PLUGIN_NAME = "spend-sense"', backend_store)
+
+    def test_production_identities_cannot_be_test_ids(self):
+        # Claiming spend-sense as a test id would point the generated
+        # backend at the retained production legacy stores.
+        for reserved in ("spendsense", "spend-sense"):
+            with tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(
+                    [sys.executable, str(BUILD), "--out", str(Path(directory) / "out"),
+                     "--test-id", reserved],
+                    capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(result.returncode, 0, reserved)
+                self.assertIn("distinct safe plugin name", result.stdout + result.stderr)
 
     def test_a_custom_test_id_gets_its_own_route(self):
         with tempfile.TemporaryDirectory() as directory:

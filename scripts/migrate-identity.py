@@ -47,7 +47,7 @@ def _sha256(path: Path) -> str:
 def _sqlite_fingerprint(path: Path) -> dict[str, int] | None:
     """quick_check plus per-table row counts, or None when not readable."""
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error:
         return None
     try:
