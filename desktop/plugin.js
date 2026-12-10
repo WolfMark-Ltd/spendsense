@@ -1616,10 +1616,15 @@ const RANGES = {
 
 /* ----------------------------------------------------------------- export */
 
-/** CSV cell: quoted when needed, and neutralised against spreadsheet formula injection. */
+/** Shows each C0, DEL and C1 control as visible `\xNN` text so exported names cannot drive a terminal. */
+function escapeControls(value) {
+  return String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, ch => `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`)
+}
+
+/** CSV cell: quoted when needed, and neutralised against spreadsheet formula and terminal control injection. */
 function csvCell(v) {
   if (v == null) return ''
-  let s = String(v)
+  let s = typeof v === 'string' ? escapeControls(v) : String(v)
   if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
@@ -12784,7 +12789,7 @@ function ProjectsPage() {
   ].filter(Boolean) }) })
 }
 function markdownLiteral(value) {
-  const text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
+  const text = escapeControls(String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' '))
   return text.replace(/(@(?=[A-Za-z0-9._-]*\.[A-Za-z0-9]))|(https?):(?=\/\/)|[\\|<>*_`\[\]!~]|(?<=[Ww][Ww][Ww])\./gi,
     (char, mail, scheme) => mail ? '@<!-- -->' : scheme ? `${scheme}\\:` : `\\${char}`)
 }
