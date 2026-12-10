@@ -403,7 +403,7 @@ test('a failed Projects refresh keeps the retained export with the error visible
 // Keep in parity with the literal-markdown transformation in the Python
 // digest. Newlines collapse first; email boundaries render as the same text.
 function literalMarkdown(value) {
-  const text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
+  const text = String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, c => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
   return text.replace(/(@(?=[A-Za-z0-9._-]*\.[A-Za-z0-9]))|(https?):(?=\/\/)|[\\|<>*_`\[\]!~]|(?<=[Ww][Ww][Ww])\./gi,
     (char, mail, scheme) => mail ? '@<!-- -->' : scheme ? `${scheme}\\:` : `\\${char}`)
 }

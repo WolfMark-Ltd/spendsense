@@ -45,6 +45,7 @@ from . import economics
 from . import membership_store as mstore
 from . import store as ustore
 from .pricing import Catalogue, load_catalogue
+from .terminal_text import escape_controls
 
 #: Report vocabulary and templates. Plain data, deliberately not a framework:
 #: new report sentences go here in both languages or not at all.
@@ -397,8 +398,10 @@ def _escape(cell: Any) -> str:
     Characters that are harmless mid-line in table cells and list values
     (dashes, dots, hashes) are left alone to keep the raw file readable,
     except the dot after ``www`` and address delimiters that GFM autolinks.
+    Every C0 and C1 control, newline included, becomes a visible ``\\xNN``
+    escape so a copied or saved report cannot drive a terminal.
     """
-    text = str(cell).replace("\r", "").replace("\n", " ")
+    text = escape_controls(cell)
     parts: list[str] = []
     start = 0
     for match in _LITERAL_MARKDOWN.finditer(text):
