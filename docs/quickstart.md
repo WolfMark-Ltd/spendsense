@@ -2,19 +2,19 @@
 
 Get from zero to your first usage reading in about fifteen minutes. This guide covers installing SpendSense from Hermes Desktop, confirming it works, reading your first figures, and keeping your data safe.
 
-SpendSense is early-access software. Back up your Hermes profile data before installing or upgrading, and report problems as [GitHub issues](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose).
+SpendSense is an independent open-source plugin by WolfMark Ltd (not an official Nous Research product). Current source is version `0.6.85` and is installable from [GitHub](https://github.com/WolfMark-Ltd/spendsense); it has not yet been published as a formal GitHub release, and it is not yet listed in the Hermes Plugin Catalog. Back up your Hermes profile data before installing or upgrading, and report problems as [GitHub issues](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose).
 
 ## Before you install
 
 | Requirement | Detail |
 | --- | --- |
-| Hermes | `>= 0.22.5`, per the plugin manifest. Newer builds are not yet verified. |
-| Profile | An isolated Hermes profile for evaluation. |
-| Backup | A backup of your Hermes profile data (see [Back up](#backup-upgrade-and-recovery)). |
+| Hermes | `>= 0.22.5`, per the plugin manifest. Current source was validated with Hermes v0.23.5. |
+| Profile | The Hermes profile to install for, connected in Hermes Desktop. |
+| Backup | A backup of the profile's SpendSense data, with the plugin stopped (see [Back up](#backup-upgrade-and-recovery)). Back up the backend store and the Desktop ledger separately — they are different stores. |
 
-SpendSense is local-first: each Hermes install records only the usage it sees, and there is no sync between machines. Install it on each machine you want accounted.
+SpendSense is local-first: each Hermes install records only the usage it sees, and there is no sync between machines or between its two stores. Install it on each machine you want accounted.
 
-macOS and Windows users follow the same Desktop steps below. The automated test suites run on Linux and Windows, and the file locking supports both — but the Desktop install flow itself is still being verified on each platform, so treat exact dialog wording as indicative.
+macOS and Windows users follow the same Desktop steps below. Exact dialog wording varies between Hermes builds, so treat the wording here as indicative and favour the checks in [Confirm both halves installed](#confirm-both-halves-installed).
 
 ## Install from Hermes Desktop
 
@@ -25,7 +25,7 @@ This is the recommended route. One install places both halves: the agent backend
 3. Leave the commit pin empty for the latest code, or pin a validated SHA for a known-good install.
 4. Choose the profile to install for, then Install.
 
-For servers and headless setups, the [README](../README.md#from-the-command-line) has command-line instructions. If your Desktop app runs on another machine than the backend, complete the install from inside the app: the Desktop UI loads from the app's own local folder.
+For servers and headless setups, the [README](../README.md#from-the-command-line) has command-line instructions. The command-line install places the backend half; Hermes reconciles the Desktop half into `desktop-plugins/` separately. If your Desktop app runs on another machine than the backend, complete the install from inside the app: the Desktop UI loads from the app's own local folder. Until SpendSense is admitted to the Hermes Plugin Catalog, always install from the GitHub repository above — not by the catalogue name `spend-sense`.
 
 ### The unverified-source warning
 
@@ -46,24 +46,27 @@ If you see **"The SpendSense backend is not reachable"** or **"Backend usage cou
 
 To prove recording works, use Hermes for a genuine task on this profile, then return to Overview → Most-used models. That ranking counts recorded backend calls only: model rows with call counts mean the collector is writing. Still empty after real usage means recording is not happening — check you are on the installed profile, then report it.
 
+Settings → Diagnostics also reports the live backend revision, contract and expected Desktop digest. An unauthenticated request to `/api/plugins/spend-sense/health` returns `401 Unauthorized` — that is Hermes' normal authentication gate, not a SpendSense fault. Pairing details are covered in [Troubleshooting](troubleshooting.md#advanced-verification-and-repair).
+
 Note: the dashboard web view intentionally shows only "Open SpendSense in Hermes Desktop to view your usage." The full interface is the Desktop plugin.
 
 ## Open SpendSense and find your way
 
-Open the **SpendSense** sidebar entry. The page has eight tabs:
+Open the **SpendSense** sidebar entry. The page has nine tabs, plus the always-visible Desktop integrations around it — a status-bar chip, a live session pane for the focused conversation, and the sidebar entry itself:
 
 | Tab | What it answers |
 | --- | --- |
-| Overview | What did I use, what is it worth, what fees did I save, what needs attention? |
-| Usage | Which models and routes drove tokens and cost? |
-| Costs | Fees, allowances, wallets and custom rules in one place. |
-| Memberships | Which plan is each provider account on? |
-| Reports | A local 7- or 30-day Markdown digest. |
-| Model News | New models and price changes detected locally. |
+| Overview | Recorded usage, API-equivalent estimate, charges or estimated expenditure, and saved fees — plus what needs attention. |
+| Usage | Which models and routes drove tokens and cost, with cache figures and a sortable Model Explorer? |
+| Costs | Saved fees, allowances, wallets, estimated expenditure evidence and custom rules in one place. |
+| Projects | How is backend usage associated with my session workspaces or repositories? Unattributed usage stays separate. |
+| Memberships | Which plan is each provider account on, and what fee is saved for it? |
+| Reports | A local 7- or 30-day Markdown digest, plus per-project reports. |
+| Model News | New models and price changes detected locally, plus optional public announcements. |
 | Settings | Budgets, pricing, updates, billing, display, recovery and diagnostics. |
-| About & Support | Help, product information and supporting WolfMark. |
+| About & Support | Help & FAQ, product information and supporting WolfMark. |
 
-The sixty-second tour: **Overview** for the headline figures, **Usage** for the model × route breakdown, **Memberships** to confirm your plans, and **Settings** when you need the recovery export.
+The sixty-second tour: **Overview** for the headline figures, **Usage** for the model × route breakdown, **Memberships** to confirm your plans, **Projects** to see workspace association, and **Settings** when you need the recovery export. The in-app Help & FAQ (About & Support) explains the financial terms and known upstream limits in plain language.
 
 ## Connect to the right profile
 
@@ -78,26 +81,27 @@ Open **Overview**. It shows four headline figures that answer different question
 | Figure | What it tells you |
 | --- | --- |
 | Recorded usage · API-equivalent, this month | Desktop-recorded tokens priced at capture. |
-| API-equivalent estimate · backend, 30 days | Timestamped backend calls priced at current catalogue rates. |
-| Actual provider charges · 30 days | What the provider billed. Currently **Not recorded** (see below). |
+| Actual provider charges **or** Estimated API expenditure · 30 days | The card shows **Actual provider charges** only when per-call billed debits were supplied; otherwise it shows **Estimated API expenditure** — estimated billable usage outside confirmed paid memberships. When neither exists it says **Not recorded**. |
+| API-equivalent estimate · backend, 30 days | Timestamped backend calls priced at current catalogue rates, including subscription-covered usage. |
 | Saved account fees · by currency and billing period | Effective fees per account (overrides, catalogue or custom-plan prices). |
 
 Two honest expectations for a first run:
 
 - **The two API-equivalent figures will differ.** The Desktop ledger settles each call at the rate available when it was recorded; backend analytics re-price timestamped calls at today's catalogue. They are related views, not one figure.
-- **Actual provider charges says "Not recorded".** The current analytics endpoint carries no per-call actual-charge evidence, so SpendSense refuses to guess. This is deliberate, not a fault.
+- **The charges card is evidence-based.** SpendSense never fills Actual provider charges with an estimate. If Hermes supplied no per-call billed debits for the period, the card falls back to Estimated API expenditure, and to **Not recorded** when there is no expenditure basis either. That is deliberate, not a fault.
 
 Then visit **Memberships** and confirm which plan each discovered account is on. Discovery only proves an account is configured — it cannot prove the plan — so your confirmation is what makes every later comparison trustworthy. Model News shows nothing until its second snapshot: the first is a baseline.
 
-## Three money figures, never one total
+## Four financial concepts, never summed
 
 New users trip on one idea, so here it is plainly:
 
-- **API-equivalent cost** is a comparison price: what the same tokens would cost at published pay-as-you-go rates. It judges whether a plan is worth keeping. It is not money you spent.
-- **Subscription fees** are the effective fee per account: your override where you set one, otherwise the confirmed plan's price — catalogue, your own custom-plan price, or catalogue unit price × saved seats for per-seat plans. None of these is a verified provider charge — catalogue prices can differ from the provider bill. Fees keep their own billing period and currency and are never converted.
-- **Actual provider charges** are what the provider really billed. SpendSense does not have this evidence today, so it says **Not recorded** instead of presenting the API-equivalent figure as a bill.
+- **Saved account fees** are the effective fee per account: your override where you set one, otherwise the confirmed plan's price — catalogue, your own custom-plan price, or catalogue unit price × saved seats for per-seat plans. None of these is a verified provider charge — catalogue prices can differ from the provider bill. Fees keep their own billing period and currency and are never converted without a dated FX rate you supply.
+- **API Equivalent** (API-equivalent estimate) is a comparison price: what the same tokens would cost at published pay-as-you-go rates, including subscription-covered usage. It judges whether a plan is worth keeping. It is not money you spent.
+- **Estimated API expenditure** estimates billable usage outside confirmed paid memberships: recorded provider debits first, else the provider's own effective rates, else catalogue rates. Subscription-covered calls carry $0 expenditure. It is **not necessarily your actual out-of-pocket spend** — credits, discounts and pre-paid terms can make cash paid differ.
+- **Actual provider charges** are per-call billed debits explicitly supplied through Hermes/provider telemetry. Where that evidence is absent, SpendSense says **Not recorded** (or shows Estimated API expenditure) instead of presenting an estimate as a bill.
 
-These are never added together. A membership card also keeps provider-reported usage (quota Hermes read from the provider) apart from metered cost (allowance consumed under your rules). The [README](../README.md#four-figures-never-summed) has the full table.
+These are never added together. Kept apart from all four: provider-reported usage (quota Hermes read from the provider — not an invoice) and metered/incremental cost (allowance consumed under your rules). On cache: **cache-read benefit** is the API-equivalent value of recorded reads before write costs; **theoretical net savings** also subtracts write premiums, but only as a measured subtotal where write counts and rates are known. Neither is cash saved. The [README](../README.md#four-financial-concepts-never-summed) has the full table, and the in-app Help & FAQ repeats it in short form.
 
 ## When a value says Unknown, Partial or Not recorded
 
@@ -107,7 +111,7 @@ SpendSense never shows unknown as zero. Each label is an instruction:
 | --- | --- | --- |
 | Unknown | No evidence yet. | Use Hermes normally, then recheck. For fees, confirm the plan or add a fee override in Memberships. |
 | Partial | A priced subtotal; some usage could not be priced. | Treat it as a minimum. Check Usage for the unpriced share and its reason (no rate, no cache evidence, tiered pricing). |
-| Not recorded | The hook evidence does not exist. | For actual charges, nothing to fix — the endpoint carries no charge evidence. For backend usage, check you are on the installed profile. |
+| Not recorded | The evidence does not exist for this period. | For actual charges, nothing to fix — Hermes supplied no per-call billed debits, so SpendSense shows an estimate or Not recorded rather than guessing. For backend usage, check you are on the installed profile. |
 
 A dash means unknown or unavailable, never zero. Zeros appear only where recording genuinely observed nothing.
 
@@ -143,14 +147,25 @@ after upgrading.
 | Membership edit rejected as a conflict | Stale revision after a concurrent change. | Reload membership data, then retry. Nothing was written. |
 | "…may have been saved, but the write could not be confirmed" | The change might already be persisted. | Reload, inspect the saved value, and only retry if your change is missing. |
 | Store unreadable errors | A damaged local JSON store. | Stop the plugin and restore from backup; never let a tool overwrite the damaged file. |
+| Install fails with "bitmap-ref-tips … is not readable" | The Hermes installer raced Git's temporary files while installing an older pin. The failed install is atomic — the previous install stays intact. | Make sure no other install is running, then retry the same pinned install once. Do not loosen file permissions to force it through. See [Upstream and provider limits](troubleshooting.md#upstream-and-provider-limits). |
+| Desktop figures stop updating; Settings diagnostics show recording paused / writes blocked | The stored Desktop ledger failed validation, so SpendSense froze writes instead of overwriting history. | Do not clear Desktop storage. Restore your cold LevelDB copy (see [Back up](#backup-upgrade-and-recovery)) or report the diagnostics text, redacted. |
 
 For anything else, open a [GitHub issue](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose) with the Hermes version, the profile setup, and the exact message shown.
 
 ## Backup, upgrade and recovery
 
-Backend profile data lives under the profile's plugin-data directory (`<hermes home>/plugin-data/spend-sense/`). Back it up **with the plugin stopped**, and restore files together to the same profile — if a file was absent when the backup was taken, it should also be absent after restoration.
+There are two stores to back up, separately. Neither syncs to the other, and neither backup substitutes for the other.
 
-The Desktop-recorded ledger is not in that directory. It lives in Hermes Desktop's app-level storage, and neither the directory backup nor the Settings export below preserves it. There is no verified Desktop backup or restore procedure, so rebuilding or moving your Desktop installation may lose that capture-time history. (CSV exports are reports — nothing imports them back.)
+**Backend store (gateway host).** Profile data lives under the profile's plugin-data directory (`<hermes home>/plugin-data/spend-sense/`) on the Hermes gateway host, which may be a remote server. Back it up **with the plugin stopped** (stop the backend serving that profile first, so `usage.db` and its WAL sidecars are consistent), and restore files together to the same profile — if a file was absent when the backup was taken, it should also be absent after restoration.
+
+**Desktop ledger (Desktop machine).** The Desktop-recorded ledger (`ledger.v2`) lives in Hermes Desktop's app-level local storage (Electron LevelDB under the Desktop app's user-data directory), not in the plugin-data directory, and neither the directory backup above nor the Settings export below preserves it. Back it up cold:
+
+1. Quit Hermes Desktop fully (Command-Q on macOS; Quit/Exit, including any tray instance, on Windows/Linux). Confirm the app has exited — do not copy while it is running.
+2. Copy the **whole** Local Storage LevelDB directory for the Hermes app user-data location your build uses (find it from the app's diagnostics/logs; on macOS it is typically under `~/Library/Application Support/Hermes/Local Storage/leveldb/`). Copy all files together, including `.log` files; a partial copy is not a backup.
+3. Keep the copy private: that directory holds the Desktop app's other local data as well as SpendSense history. Note the date, Hermes Desktop version and SpendSense version next to the copy.
+4. To restore, quit Desktop fully again, replace that whole directory with the cold copy in the same user-data location, then reopen and check Settings diagnostics (recording active, writes enabled) and your Desktop history before changing anything. Restoring to a different OS user, app build or user-data location may not be recognised.
+
+This cold-copy procedure was exercised in isolated recovery testing (snapshot → restore → history visible after restart). CSV exports are reports — nothing imports them back into either store.
 
 | File | Contents | Back up? |
 | --- | --- | --- |
@@ -169,10 +184,11 @@ Two more safety nets:
 - **Settings reset.** Reset clears memberships, route entitlements, budgets and advanced rules for the current profile. Captured usage records, Hermes data, provider credentials and catalogues are left untouched.
 - **Erase captured backend usage.** Settings offers a separate, explicitly confirmed erasure of the backend usage ledger (`usage.db`) and its reconciliation baseline. Memberships, plans, fees, billing rules, budgets, FX rates, news and display preferences stay. The Desktop-recorded ledger is separate and is not touched by this action. Expired rows are pruned at startup and when calls are recorded; hosts exposing Hermes idle maintenance also prune every six hours while idle. Hosts without that API may retain expired rows until startup or the next call. Erasure removes newer history on demand.
 
-When upgrading: back up first, keep the existing `spend-sense` plugin ID and `/spend-sense` route (changing them orphans stored data), and never install over an existing plugin without a verified backup. Releases older than 0.6.0 may not recognise newer membership fields, so keep the pre-upgrade backup until the new version is confirmed working.
+When upgrading: back up **both** stores first (backend directory with the plugin stopped, and the cold Desktop LevelDB copy), keep the existing `spend-sense` plugin ID and `/spend-sense` route (changing them orphans stored data), and never install over an existing plugin without a verified backup. Install both halves from the same revision, restart the process serving Desktop's API, fully reopen Desktop, then confirm the pairing and history using [Troubleshooting](troubleshooting.md#check-the-repair-before-calling-it-complete). Releases older than 0.6.0 may not recognise newer membership fields, so keep the pre-upgrade backup until the new version is confirmed working; if you downgrade, restore the matching pre-upgrade files with the plugin stopped rather than mixing versions.
 
 ## Next steps
 
-- [README](../README.md) — features, how recording and pricing work, privacy.
-- [Release checklist](../RELEASING.md) — what remains before formal release.
+- [README](../README.md) — features, how recording and pricing work, privacy and retention.
+- [Troubleshooting](troubleshooting.md) — pairing mismatches, stale UI, upstream limits and support reports.
+- [Release checklist](../RELEASING.md) — release, pairing-contract and rollback procedure for maintainers.
 - [Model News feed contract](../news-feed/README.md) and [plans feed contract](../plans-feed/README.md) — Live Updates disclosures.
