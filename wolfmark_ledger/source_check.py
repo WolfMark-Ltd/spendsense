@@ -43,6 +43,7 @@ from pathlib import Path
 from wolfmark_ledger import catalogue_revisions as R
 from wolfmark_ledger import catalogue_sources as S
 from wolfmark_ledger import membership as M
+from wolfmark_ledger import terminal_text as T
 
 BASELINES_DIR_NAME = "baselines"
 REVIEWED = "reviewed"
@@ -350,20 +351,23 @@ def write_candidates(report: dict, candidates_dir) -> list:
 
 
 def _summary(report: dict) -> str:
-    lines = [f"source check {report['generated_at']} "
-             f"(catalogue {report['catalogue_version']}"
+    """Review text for the terminal. Every value is escaped: source ids, notes,
+    keys and summaries can carry text parsed from a vendor page."""
+    t = T.escape_controls
+    lines = [f"source check {t(report['generated_at'])} "
+             f"(catalogue {t(report['catalogue_version'])}"
              f"{', fixtures' if report['offline'] else ''})"]
     for entry in report["sources"]:
-        lines.append(f"  {entry['source_id']}: {entry['status']} -- {entry['note']}")
+        lines.append(f"  {t(entry['source_id'])}: {t(entry['status'])} -- {t(entry['note'])}")
     if report["errors"]:
         lines.append("errors:")
-        lines.extend(f"  - {error}" for error in report["errors"])
+        lines.extend(f"  - {t(error)}" for error in report["errors"])
     if report["changes"]:
         lines.append("changes:")
         for change in report["changes"]:
             carried = " [carried forward]" if change.get("carried_forward") else ""
-            lines.append(f"  - [{change['materiality']}] {change['key']}{carried}")
-            lines.append(f"    {change['summary']}")
+            lines.append(f"  - [{t(change['materiality'])}] {t(change['key'])}{carried}")
+            lines.append(f"    {t(change['summary'])}")
     else:
         lines.append("no changes against the reviewed baselines")
     conflicts = [(entry["source_id"], conflict)
@@ -372,9 +376,9 @@ def _summary(report: dict) -> str:
     if conflicts:
         lines.append("conflicts within live sources:")
         for sid, conflict in conflicts:
-            lines.append(f"  - {sid} {conflict.get('plan_id')}: {conflict.get('note')}")
+            lines.append(f"  - {t(sid)} {t(conflict.get('plan_id'))}: {t(conflict.get('note'))}")
     if report["blocking"]:
-        lines.append("blocking: " + ", ".join(report["blocking"]))
+        lines.append("blocking: " + ", ".join(t(key) for key in report["blocking"]))
     lines.append("owner review required" if report["requires_owner"]
                  else "no owner review required")
     return "\n".join(lines)
@@ -384,8 +388,10 @@ def _console_text(text: str) -> str:
     """Render report text for the terminal without breaking narrow encodings.
 
     The JSON report always keeps full Unicode; only console output is
-    downgraded, so a cp1252 Windows console cannot fail the run.
+    downgraded, so a cp1252 Windows console cannot fail the run. Control
+    characters are always shown escaped, never emitted.
     """
+    text = T.escape_output(text)
     encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
     try:
         text.encode(encoding)
@@ -430,7 +436,7 @@ def main(argv=None) -> int:
                          else out.parent / "candidates")
                 write_candidates(report, where)
     except (OSError, ValueError) as exc:
-        print(f"source-check: {exc}", file=sys.stderr)
+        print(_console_text(f"source-check: {exc}"), file=sys.stderr)
         return 2
     print(_console_text(_summary(report)))
     return 0
