@@ -238,10 +238,12 @@ class MigrateIdentityTests(unittest.TestCase):
                 self.module.migrate(home, True, out)
 
     def test_migration_verifies_databases_under_special_character_paths(self):
-        # A '#' or '?' in --home must not corrupt the SQLite URI used for
+        # A '#' in --home must not corrupt the SQLite URI used for
         # verification (the copied database is fingerprinted, not skipped).
+        # ('?' would exercise the same encoding but is illegal in Windows
+        # filenames, so '#' carries the case on every platform.)
         with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory) / "ho#me?x"
+            home = Path(directory) / "ho#me"
             _seed_legacy_home(home)
             out = io.StringIO()
             self.assertEqual(self.module.migrate(home, True, out), 0, out.getvalue())
