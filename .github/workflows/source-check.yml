@@ -39,10 +39,14 @@ jobs:
           python3 - >> "$GITHUB_STEP_SUMMARY" <<'PY'
           import json, re
           r = json.load(open('source-check/report.json'))
-          print('## Source check', r['generated_at'])
+          # Show C0/C1 controls from vendor text as visible \xNN escapes.
+          ctl = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+          def safe(value):
+              return ctl.sub(lambda m: '\\x%02x' % ord(m.group()), str(value))
+          print('## Source check', safe(r['generated_at']))
           print('changes:', len(r['changes']), '| blocking:', len(r['blocking']))
-          lines = ['- ' + str(c['key']) + ' ' + str(c['summary']) for c in r['changes']]
-          unreadable = [str(s['source_id']) + ' (' + str(s['snapshot_status']) + ')'
+          lines = ['- ' + safe(c['key']) + ' ' + safe(c['summary']) for c in r['changes']]
+          unreadable = [safe(s['source_id']) + ' (' + safe(s['snapshot_status']) + ')'
                         for s in r['sources'] if not s['usable']]
           if unreadable:
               lines.append('unreadable sources, not compared: ' + ', '.join(unreadable))

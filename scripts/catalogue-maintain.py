@@ -46,7 +46,11 @@ sys.path.insert(0, str(ROOT))
 from wolfmark_ledger import catalogue_revisions as revisions  # noqa: E402
 from wolfmark_ledger import catalogue_sources as sources  # noqa: E402
 from wolfmark_ledger import membership as mem  # noqa: E402
+from wolfmark_ledger import terminal_text  # noqa: E402
 from wolfmark_ledger.filelock import LockUnavailable  # noqa: E402
+
+# Keys, summaries and notes can carry text parsed from a vendor page.
+safe = terminal_text.escape_controls
 
 
 def _catalogue_dir(args) -> Path:
@@ -74,11 +78,11 @@ def _print_diff(report: dict) -> None:
           f"{counts.get('review', 0)} review, {counts.get('cosmetic', 0)} cosmetic")
     for change in report.get("changes") or []:
         mark = {"material": "!", "ambiguous": "?", "review": "+", "cosmetic": "·"}.get(change["materiality"], "-")
-        print(f"  [{mark}] {change['key']:<48} {change['summary']}")
+        print(f"  [{mark}] {safe(change['key']):<48} {safe(change['summary'])}")
     if report.get("blocking"):
         print(f"\n{len(report['blocking'])} blocking change(s) need a recorded decision:")
         for key in report["blocking"]:
-            print(f"  - {key}")
+            print(f"  - {safe(key)}")
     else:
         print("\nNothing blocking: only additions or cosmetic changes.")
 
@@ -107,6 +111,18 @@ def state_value(text: str):
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Everything this command prints is filtered, so a control character in a
+    # message not escaped field by field still never reaches the terminal.
+    stdout, stderr = sys.stdout, sys.stderr
+    sys.stdout = terminal_text.EscapingWriter(stdout)
+    sys.stderr = terminal_text.EscapingWriter(stderr)
+    try:
+        return _main(argv)
+    finally:
+        sys.stdout, sys.stderr = stdout, stderr
+
+
+def _main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--catalogue-dir", help="catalogue directory (default: ./catalogue)")
     parser.add_argument("--fixtures", help="read source snapshots from this directory instead of the network")
@@ -210,9 +226,9 @@ def main(argv: list[str] | None = None) -> int:
                   f"{'fixtures ' + args.fixtures if args.fixtures else 'the network'}\n")
             for observed in observations:
                 state = "usable" if observed.get("usable") else "not usable"
-                print(f"  {observed.get('source_id')}: {len(observed.get('plans') or [])} plan(s), {state}")
+                print(f"  {safe(observed.get('source_id'))}: {len(observed.get('plans') or [])} plan(s), {state}")
                 for note in observed.get("notes") or []:
-                    print(f"    · {note}")
+                    print(f"    · {safe(note)}")
             print()
             _print_diff(report)
         return 0
@@ -278,25 +294,26 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps(payload, indent=2, default=str))
             return 0
-        print(f"{payload['revision_id']} · {payload['status']} · "
-              f"{payload['base_version']} → {payload['proposed_version']}")
+        print(f"{safe(payload['revision_id'])} · {safe(payload['status'])} · "
+              f"{safe(payload['base_version'])} → {safe(payload['proposed_version'])}")
         if payload.get("requires"):
-            print("requires: " + ", ".join(payload["requires"]) + " (activated first)")
+            print("requires: " + ", ".join(safe(r) for r in payload["requires"]) + " (activated first)")
         for requirement in payload.get("preconditions") or []:
             if requirement["kind"] == "decision":
-                print(f"  needs {requirement['revision_id']} to accept {requirement['key']}")
+                print(f"  needs {safe(requirement['revision_id'])} to accept {safe(requirement['key'])}")
             else:
-                print(f"  needs {requirement['plan_id']}.{requirement['field']}"
-                      f" = {requirement['value']!r}")
+                print(f"  needs {safe(requirement['plan_id'])}.{safe(requirement['field'])}"
+                      f" = {safe(repr(requirement['value']))}")
         print(f"{len(payload['changes'])} change(s): " +
-              ", ".join(f"{k}={v}" for k, v in (payload.get('counts') or {}).items()))
+              ", ".join(f"{safe(k)}={safe(v)}" for k, v in (payload.get('counts') or {}).items()))
         for change in payload["changes"]:
-            decided = f" [{change['decided']}]" if change.get("decided") else ""
-            print(f"  [{change['materiality']}] {change['key']}{decided}\n      {change['summary']}")
+            decided = f" [{safe(change['decided'])}]" if change.get("decided") else ""
+            print(f"  [{safe(change['materiality'])}] {safe(change['key'])}{decided}\n"
+                  f"      {safe(change['summary'])}")
             if change.get("evidence"):
-                print(f"      evidence: {change['evidence'].get('source_id')} "
-                      f"{change['evidence'].get('url')}")
-        print("\n" + payload["note"])
+                print(f"      evidence: {safe(change['evidence'].get('source_id'))} "
+                      f"{safe(change['evidence'].get('url'))}")
+        print("\n" + safe(payload["note"]))
         return 0
 
     if args.command == "validate":
@@ -322,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("FAIL")
         for problem in problems:
-            print(" -", problem)
+            print(" -", safe(problem))
         return 0 if not problems else 1
 
     if args.command == "approve":
@@ -344,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
         if revision.get("validation") and not revision["validation"]["ok"]:
             print("\nvalidation problems:")
             for problem in revision["validation"]["problems"]:
-                print(" -", problem)
+                print(" -", safe(problem))
             return 1
         print("\nvalidated: activate when ready." if revision.get("status") != "reconciled"
               else "\nvalidated: explicit owner approval is recorded for publication review.")
