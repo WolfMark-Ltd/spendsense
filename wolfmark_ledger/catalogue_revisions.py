@@ -870,8 +870,87 @@ def _read_raw(path: Path | str) -> tuple[bytes, dict[str, Any]]:
     anything the workflow persists must start from these raw bytes — never
     from a loaded catalogue — or activation would corrupt what it saves.
     """
-    raw_bytes = Path(path).read_bytes()
+    raw_bytes = _read_regular_bytes(path)
     return raw_bytes, json.loads(raw_bytes.decode("utf-8-sig"))
+
+
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | _NOFOLLOW
+
+
+def _open_regular(path: Path) -> int:
+    """Open ``path`` read-only without following a final symlink or blocking.
+
+    The type check is made with ``fstat`` on the descriptor that is then read,
+    so a path swapped for a symlink, FIFO or device between any earlier look-up
+    and this open is never followed or read. ``FileNotFoundError`` propagates
+    so callers can report a missing archive in their own words.
+    """
+    refused = ValueError(f"{path.name} is not a regular file; refusing to read it")
+    dir_fd = None
+    if _NOFOLLOW and os.open in os.supports_dir_fd:
+        try:
+            dir_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW)
+        except FileNotFoundError:
+            raise
+        except OSError:
+            raise ValueError(f"{path.parent.name} is not a real directory; refusing to read it") from None
+    before = None
+    try:
+        if not _NOFOLLOW:
+            before = os.lstat(path)
+            if not S_ISREG(before.st_mode):
+                raise refused
+        try:
+            fd = os.open(path.name if dir_fd is not None else path, _OPEN_FLAGS, dir_fd=dir_fd)
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if os.path.islink(path):
+                raise refused from None
+            raise
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+    try:
+        st = os.fstat(fd)
+        if not S_ISREG(st.st_mode) or (
+                before is not None and (st.st_dev, st.st_ino) != (before.st_dev, before.st_ino)):
+            raise refused
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _read_regular_bytes(path: Path | str, max_bytes: int = sources_mod.SOURCE_MAX_BYTES) -> bytes:
+    """Read a catalogue file that must be a regular file of at most ``max_bytes``.
+
+    A checkout can carry a symlink, FIFO or device at a catalogue path, and a
+    regular file can be arbitrarily large; either would hang or exhaust the
+    maintainer's process. Anything that is not a regular file is refused, and
+    reading stops one byte past the cap.
+    """
+    path = Path(path)
+    too_big = ValueError(f"{path.name} exceeds the {max_bytes}-byte catalogue size limit")
+    fd = _open_regular(path)
+    try:
+        if os.fstat(fd).st_size > max_bytes:
+            raise too_big
+        chunks = []
+        remaining = max_bytes + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 65536))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if len(data) > max_bytes:
+        raise too_big
+    return data
 
 
 def _write_bytes_atomic(path: Path, data: bytes) -> None:
@@ -903,10 +982,14 @@ def _ensure_archive(hist: Path | str, version: str, raw_bytes: bytes) -> Path:
     _require_catalogue_directory(hist, "catalogue history directory")
     hist.mkdir(parents=True, exist_ok=True)
     archive = hist / f"plans-{version}.json"
-    if archive.exists():
+    try:
+        existing_bytes = _read_regular_bytes(archive)
+    except FileNotFoundError:
+        existing_bytes = None
+    if existing_bytes is not None:
         try:
-            existing = json.loads(archive.read_bytes().decode("utf-8-sig"))
-        except (OSError, ValueError):
+            existing = json.loads(existing_bytes.decode("utf-8-sig"))
+        except ValueError:
             existing = None
         if existing != json.loads(raw_bytes.decode("utf-8-sig")):
             raise ValueError(
@@ -2113,9 +2196,11 @@ def reconcile(catalogue_dir: Path | str, revision_id: str, *, base_version: str,
         if active_version == base_version:
             raise ValueError("reconciled version must differ from its archived base")
         base_path = history_dir(catalogue_dir) / f"plans-{base_version}.json"
-        if not base_path.is_file():
-            raise ValueError(f"base catalogue archive is missing: plans-{base_version}.json")
-        base_catalogue = mem.load_plan_catalogue(base_path)
+        try:
+            _, base_raw = _read_raw(base_path)
+        except FileNotFoundError:
+            raise ValueError(f"base catalogue archive is missing: plans-{base_version}.json") from None
+        base_catalogue = mem.load_plan_catalogue(base_raw)
         if base_catalogue.get("catalogue_version") != base_version:
             raise ValueError("base archive does not contain the requested catalogue version")
         revision_path = revisions_dir(catalogue_dir) / f"{revision_id}.json"
@@ -2287,9 +2372,10 @@ def rollback(catalogue_dir: Path | str, version: str, *, by: str, dry_run: bool 
     _require_catalogue_directory(history_dir(catalogue_dir),
                                  "catalogue history directory")
     source = history_dir(catalogue_dir) / f"plans-{version}.json"
-    if not source.exists():
-        raise KeyError(f"no archived catalogue for version {version}")
-    restored_bytes, restored_raw = _read_raw(source)
+    try:
+        restored_bytes, restored_raw = _read_raw(source)
+    except FileNotFoundError:
+        raise KeyError(f"no archived catalogue for version {version}") from None
     restored = mem.load_plan_catalogue(restored_raw)
     target = Path(catalogue_dir) / "plans.json"
     # Same protection as activation: the current-catalogue read, the archive
