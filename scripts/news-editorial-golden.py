@@ -21,6 +21,8 @@ without changing any published claim.
 from __future__ import annotations
 
 import json
+import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -31,6 +33,53 @@ from wolfmark_ledger import news_briefing as nb  # noqa: E402
 
 FIXTURE = ROOT / "test" / "fixtures" / "news" / "realistic.json"
 OUTPUT = ROOT / "test" / "fixtures" / "news" / "editorial-golden.json"
+
+
+def _open_output_dir(output: Path) -> int:
+    """Open ``output``'s directory without following symlinks below ROOT.
+
+    A checkout controls every path component under ROOT, so each one is
+    opened relative to its parent with ``O_NOFOLLOW``.
+    """
+    parts = output.parent.relative_to(ROOT).parts
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    fd = os.open(ROOT, flags)
+    try:
+        for part in parts:
+            child = os.open(part, flags | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _write_output(output: Path, text: str) -> None:
+    """Replace ``output`` with ``text`` without writing through a symlink.
+
+    The data goes to a new file in the bound directory and is renamed over
+    the final name; rename replaces a symlink itself, never its target.
+    """
+    dir_fd = _open_output_dir(output)
+    try:
+        tmp_name = f".{output.name}.{secrets.token_hex(8)}.tmp"
+        fd = os.open(tmp_name,
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o666, dir_fd=dir_fd)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            os.replace(tmp_name, output.name,
+                       src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            try:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+            raise
+    finally:
+        os.close(dir_fd)
 
 
 def main() -> int:
@@ -92,8 +141,7 @@ def main() -> int:
         "unsupported": briefing["unsupported"],
         "all_updates": briefing["all_updates"],
     }
-    OUTPUT.write_text(json.dumps(document, indent=2, sort_keys=False) + "\n",
-                      encoding="utf-8")
+    _write_output(OUTPUT, json.dumps(document, indent=2, sort_keys=False) + "\n")
     print(f"wrote {OUTPUT.relative_to(ROOT)} "
           f"({len(document['sections'])} sections, "
           f"{sum(len(section['entries']) for section in document['sections'])} entries)")
