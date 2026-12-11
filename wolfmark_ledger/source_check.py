@@ -35,7 +35,11 @@ from __future__ import annotations
 
 import argparse
 import copy
+import errno
 import json
+import os
+import secrets
+import stat
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -328,11 +332,135 @@ def check(catalogue_dir, *, offline_dir=None, families=None, source_ids=None,
     }
 
 
-def write_report(report: dict, out_path) -> Path:
-    out = Path(out_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_O_BINARY = getattr(os, "O_BINARY", 0)
+# Output paths can come from a checkout, where any component may be a planted
+# symbolic link. Where the platform allows it, every directory is opened once
+# without following links and all later steps act on that descriptor.
+_BOUND_DIRS = bool(_O_NOFOLLOW and _O_DIRECTORY
+                   and {os.open, os.mkdir, os.stat, os.unlink, os.rename}
+                   <= os.supports_dir_fd)
+
+
+def _refuse_link(path: Path, detail: str) -> OSError:
+    return OSError(errno.ELOOP, f"refusing to write through {detail}", str(path))
+
+
+def _open_output_dir(directory: Path) -> int:
+    """Open ``directory``, creating missing parts, without following links."""
+    parts = directory.parts
+    start = "."
+    if directory.anchor:
+        start, parts = directory.anchor, parts[1:]
+    fd = os.open(start, os.O_RDONLY | _O_DIRECTORY | _O_CLOEXEC)
+    try:
+        for part in parts:
+            try:
+                os.mkdir(part, dir_fd=fd)
+            except FileExistsError:
+                pass
+            try:
+                child = os.open(part, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC,
+                                dir_fd=fd)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
+                    raise _refuse_link(directory, f"{part!r}: not a plain directory") from None
+                raise
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _write_bound(path: Path, data: bytes) -> None:
+    dir_fd = _open_output_dir(path.parent)
+    try:
+        try:
+            existing = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None and not stat.S_ISREG(existing.st_mode):
+            raise _refuse_link(path, "an existing symbolic link or non-regular file")
+        tmp = f".{path.name}.{secrets.token_hex(8)}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC,
+                     0o666, dir_fd=dir_fd)
+        try:
+            try:
+                _write_all(fd, data)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            # rename() replaces a link swapped in after the check instead of
+            # writing through it, so a race can never reach the link target.
+            os.replace(tmp, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            try:
+                os.unlink(tmp, dir_fd=dir_fd)
+            except OSError:
+                pass
+            raise
+    finally:
+        os.close(dir_fd)
+
+
+def _write_unbound(path: Path, data: bytes) -> None:
+    """Best effort for platforms without ``dir_fd`` support (Windows)."""
+    parent = path.parent
+    current = Path(parent.anchor) if parent.anchor else Path(".")
+    for part in parent.parts[1 if parent.anchor else 0:]:
+        current = current / part
+        if os.path.islink(current) or getattr(current, "is_junction", lambda: False)():
+            raise _refuse_link(path, f"{part!r}: not a plain directory")
+        current.mkdir(exist_ok=True)
+    if os.path.islink(path) or (os.path.lexists(path) and not path.is_file()):
+        raise _refuse_link(path, "an existing symbolic link or non-regular file")
+    tmp = parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_BINARY, 0o666)
+    try:
+        try:
+            _write_all(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def _write_text_no_follow(path, text: str) -> Path:
+    """Write ``text`` to ``path`` as a fresh regular file, never through a link.
+
+    The run fails if ``path`` or any directory leading to it is a symbolic
+    link; nothing is created at a link's target.
+    """
+    out = Path(path)
+    if out.name in ("", ".", ".."):
+        raise ValueError(f"not a file path: {out}")
+    data = text.encode("utf-8")
+    if _BOUND_DIRS:
+        _write_bound(out, data)
+    else:
+        _write_unbound(out, data)
     return out
+
+
+def write_report(report: dict, out_path) -> Path:
+    return _write_text_no_follow(
+        out_path, json.dumps(report, indent=2, sort_keys=True) + "\n")
 
 
 def write_candidates(report: dict, candidates_dir) -> list:
@@ -341,11 +469,10 @@ def write_candidates(report: dict, candidates_dir) -> list:
     if not report.get("candidates"):
         return written
     target = Path(candidates_dir)
-    target.mkdir(parents=True, exist_ok=True)
     for sid in sorted(report["candidates"]):
-        path = target / f"{sid}.json"
-        path.write_text(json.dumps(report["candidates"][sid], indent=2, sort_keys=True)
-                        + "\n", encoding="utf-8")
+        path = _write_text_no_follow(
+            target / f"{sid}.json",
+            json.dumps(report["candidates"][sid], indent=2, sort_keys=True) + "\n")
         written.append(path)
     return written
 
