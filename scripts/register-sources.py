@@ -15,11 +15,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import secrets
+import stat
 from pathlib import Path
 from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOGUE = ROOT / "catalogue"
+REGISTER = "sources.json"
 
 #: Evidence kind per source. The vocabulary is closed so a check can reason about
 #: what a source can and cannot establish.
@@ -299,6 +303,63 @@ def build(plans_doc: dict, overrides: dict | None = None) -> dict:
     }
 
 
+def _refuse_unless_regular(name: str, dir_fd: int | None) -> None:
+    try:
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(st.st_mode):
+        raise SystemExit(f"refusing to write catalogue/{REGISTER}: it is not a regular file "
+                         "(a symbolic link is never followed)")
+
+
+def write_register(text: str) -> None:
+    """Publish ``text`` as catalogue/sources.json without following a link.
+
+    A checked-out branch can carry a symlink at that name. The new register is
+    written to a fresh, exclusively created file in the same directory and
+    renamed over the name; a rename replaces the directory entry and never
+    opens what it points to. The catalogue directory itself is opened once
+    without following a link and every later step is relative to that handle.
+    """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if {os.open, os.stat, os.replace, os.unlink} <= os.supports_dir_fd:
+        try:
+            dir_fd = os.open(CATALOGUE, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow)
+        except OSError as exc:
+            raise SystemExit(f"refusing to write catalogue/{REGISTER}: cannot open the "
+                             f"catalogue directory without following a link ({exc})") from exc
+        prefix = ""
+    else:
+        if CATALOGUE.is_symlink():
+            raise SystemExit(f"refusing to write catalogue/{REGISTER}: catalogue is a symbolic link")
+        dir_fd = None
+        prefix = str(CATALOGUE) + os.sep
+    target = prefix + REGISTER
+    staging = prefix + f".{REGISTER}.{secrets.token_hex(8)}.tmp"
+    try:
+        _refuse_unless_regular(target, dir_fd)
+        fd = os.open(staging,
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow | getattr(os, "O_BINARY", 0),
+                     0o666, dir_fd=dir_fd)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(text.encode("utf-8"))
+                handle.flush()
+                os.fsync(handle.fileno())
+            _refuse_unless_regular(target, dir_fd)
+            os.replace(staging, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            try:
+                os.unlink(staging, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+            raise
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true", help="write catalogue/sources.json")
@@ -321,9 +382,7 @@ def main() -> int:
         print("ERROR unresolved citations:", sorted(missing))
         return 1
     if args.write:
-        (CATALOGUE / "sources.json").write_text(
-            json.dumps(register, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-            encoding="utf-8")
+        write_register(json.dumps(register, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
         print("written catalogue/sources.json")
     return 0
 
