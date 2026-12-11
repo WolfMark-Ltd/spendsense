@@ -9,8 +9,12 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import os
 import re
+import secrets
+import stat
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -139,6 +143,112 @@ def table(cat):
     return {p: {m: (r.input, r.output, r.cache_read, r.cache_write) for m, r in models.items()}
             for p, models in cat.providers.items()}
 
+_DIR_FD_OPS = {os.open, os.stat, os.rename, os.unlink}
+
+
+class UnsafeOutputPath(OSError):
+    pass
+
+
+def _open_output_directory(directory: Path) -> int:
+    """Open the output directory, refusing symlinked components below ROOT."""
+    directory = Path(os.path.abspath(directory))
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    try:
+        parts = directory.relative_to(ROOT).parts
+    except ValueError:
+        return os.open(directory, flags)
+    fd = os.open(ROOT, flags)
+    try:
+        for part in parts:
+            child = os.open(part, flags | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _refuse_unsafe(name: str, st: os.stat_result | None) -> None:
+    if st is None:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        raise UnsafeOutputPath(f"refusing symlinked output path {name}")
+    if not stat.S_ISREG(st.st_mode):
+        raise UnsafeOutputPath(f"refusing non-regular output path {name}")
+
+
+def _lstat(name: str, **kwargs) -> os.stat_result | None:
+    try:
+        return os.stat(name, follow_symlinks=False, **kwargs)
+    except FileNotFoundError:
+        return None
+
+
+def publish_outputs(directory: Path, outputs: list[tuple[str, bytes]]) -> None:
+    """Write each output to a fresh file and rename it over its name.
+
+    Nothing is created unless every output name is absent or a regular file.
+    The rename replaces the directory entry itself, so a symlink planted at
+    the name after the check is replaced, never followed.
+    """
+    if not _DIR_FD_OPS <= os.supports_dir_fd:
+        _publish_outputs_by_path(directory, outputs)
+        return
+    dir_fd = _open_output_directory(directory)
+    staged: list[tuple[str, str]] = []
+    try:
+        for name, _ in outputs:
+            _refuse_unsafe(name, _lstat(name, dir_fd=dir_fd))
+        flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                 | getattr(os, "O_CLOEXEC", 0))
+        for name, data in outputs:
+            temp = f".{name}.{secrets.token_hex(8)}.tmp"
+            fd = os.open(temp, flags, 0o666, dir_fd=dir_fd)
+            staged.append((temp, name))
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+        while staged:
+            temp, name = staged[0]
+            os.rename(temp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            staged.pop(0)
+        os.fsync(dir_fd)
+    finally:
+        for temp, _ in staged:
+            try:
+                os.unlink(temp, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+        os.close(dir_fd)
+
+
+def _publish_outputs_by_path(directory: Path, outputs: list[tuple[str, bytes]]) -> None:
+    for name, _ in outputs:
+        _refuse_unsafe(name, _lstat(str(directory / name)))
+    staged: list[tuple[str, Path]] = []
+    try:
+        for name, data in outputs:
+            fd, temp = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=directory)
+            staged.append((temp, directory / name))
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+        while staged:
+            temp, target = staged[0]
+            os.replace(temp, target)
+            staged.pop(0)
+    finally:
+        for temp, _ in staged:
+            try:
+                os.unlink(temp)
+            except FileNotFoundError:
+                pass
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cache", type=Path)
@@ -192,13 +302,19 @@ def main() -> int:
             lines.append(
                 f"| {_code_span(p, table_cell=True)} | {_code_span(m, table_cell=True)} "
                 f"| {before} | {after} |")
-    args.out.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    args.out.with_suffix(".json").write_text(json.dumps(
+    sidecar = json.dumps(
         {"added_providers": added_p, "removed_providers": removed_p,
          "added_models": added_m[:500], "removed_models": removed_m[:500],
          "rate_changes": [{"provider": p, "model": m, "bundled": b, "live": a} for p, m, b, a in changed[:500]],
-         "counts": {"providers": len(now), "models": sum(len(v) for v in now.values())}}, indent=2) + "\n",
-        encoding="utf-8")
+         "counts": {"providers": len(now), "models": sum(len(v) for v in now.values())}}, indent=2) + "\n"
+    try:
+        publish_outputs(args.out.parent, [
+            (args.out.name, ("\n".join(lines) + "\n").encode("utf-8")),
+            (args.out.with_suffix(".json").name, sidecar.encode("utf-8")),
+        ])
+    except OSError as exc:
+        print(f"pricing-drift: cannot write report ({exc}); no report written", file=sys.stderr)
+        return 1
     print(f"wrote {args.out}: +{len(added_m)} models, -{len(removed_m)}, {len(changed)} rate changes")
     return 1 if args.fail_on_change and (added_p or removed_p or added_m or removed_m or changed) else 0
 
