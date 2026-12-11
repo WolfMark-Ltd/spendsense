@@ -17,7 +17,10 @@ import os
 import re
 import sys
 
-PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "desktop", "plugin.js")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PLUGIN = os.path.join(ROOT, "desktop", "plugin.js")
+sys.path.insert(0, ROOT)
+from wolfmark_ledger.atomic_file import UnsafeOutputPath, replace_regular_file  # noqa: E402
 CACHE = os.path.expanduser("~/.hermes/models_dev_cache.json")
 
 # Providers worth shipping. models.dev has 200+; most are resellers whose rows
@@ -78,7 +81,10 @@ def main():
     if not pattern.search(source):
         sys.exit("could not find the FALLBACK_RATES literal in plugin.js")
     source = pattern.sub(lambda m: m.group(1) + literal + "\n", source, count=1)
-    open(PLUGIN, "w").write(source)
+    try:
+        replace_regular_file(PLUGIN, source, root=ROOT)
+    except UnsafeOutputPath as exc:
+        sys.exit(f"gen-rates: {exc}; plugin.js not written")
 
     print(f"wrote FALLBACK_RATES in desktop/plugin.js: {sum(len(v) for v in table.values())} models "
           f"across {len(table)} providers ({len(literal)} bytes)")

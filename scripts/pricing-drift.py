@@ -17,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from wolfmark_ledger.atomic_file import UnsafeOutputPath, replace_regular_file  # noqa: E402
 from wolfmark_ledger.pricing import _parse_catalogue  # noqa: E402
 from wolfmark_ledger.pinned_http import open_pinned, read_limited  # noqa: E402
 
@@ -192,13 +193,17 @@ def main() -> int:
             lines.append(
                 f"| {_code_span(p, table_cell=True)} | {_code_span(m, table_cell=True)} "
                 f"| {before} | {after} |")
-    args.out.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    args.out.with_suffix(".json").write_text(json.dumps(
+    document = json.dumps(
         {"added_providers": added_p, "removed_providers": removed_p,
          "added_models": added_m[:500], "removed_models": removed_m[:500],
          "rate_changes": [{"provider": p, "model": m, "bundled": b, "live": a} for p, m, b, a in changed[:500]],
-         "counts": {"providers": len(now), "models": sum(len(v) for v in now.values())}}, indent=2) + "\n",
-        encoding="utf-8")
+         "counts": {"providers": len(now), "models": sum(len(v) for v in now.values())}}, indent=2) + "\n"
+    try:
+        replace_regular_file(args.out, "\n".join(lines) + "\n", root=ROOT)
+        replace_regular_file(args.out.with_suffix(".json"), document, root=ROOT)
+    except UnsafeOutputPath as exc:
+        print(f"pricing-drift: {exc}; report not written", file=sys.stderr)
+        return 1
     print(f"wrote {args.out}: +{len(added_m)} models, -{len(removed_m)}, {len(changed)} rate changes")
     return 1 if args.fail_on_change and (added_p or removed_p or added_m or removed_m or changed) else 0
 

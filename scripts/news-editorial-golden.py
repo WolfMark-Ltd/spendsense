@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from wolfmark_ledger import news_briefing as nb  # noqa: E402
+from wolfmark_ledger.atomic_file import UnsafeOutputPath, replace_regular_file  # noqa: E402
 
 FIXTURE = ROOT / "test" / "fixtures" / "news" / "realistic.json"
 OUTPUT = ROOT / "test" / "fixtures" / "news" / "editorial-golden.json"
@@ -92,8 +93,12 @@ def main() -> int:
         "unsupported": briefing["unsupported"],
         "all_updates": briefing["all_updates"],
     }
-    OUTPUT.write_text(json.dumps(document, indent=2, sort_keys=False) + "\n",
-                      encoding="utf-8")
+    try:
+        replace_regular_file(OUTPUT, json.dumps(document, indent=2, sort_keys=False) + "\n",
+                             root=ROOT)
+    except UnsafeOutputPath as exc:
+        print(f"news-editorial-golden: {exc}; fixture not written", file=sys.stderr)
+        return 1
     print(f"wrote {OUTPUT.relative_to(ROOT)} "
           f"({len(document['sections'])} sections, "
           f"{sum(len(section['entries']) for section in document['sections'])} entries)")

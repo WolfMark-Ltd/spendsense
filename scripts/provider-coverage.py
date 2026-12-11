@@ -2,7 +2,9 @@
 """Emit PROVIDER-COVERAGE.md from the installed pricing catalogue."""
 import sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from wolfmark_ledger.atomic_file import UnsafeOutputPath, replace_regular_file
 from wolfmark_ledger.pricing import load_catalogue
 
 def main():
@@ -29,7 +31,10 @@ def main():
                 f"{totals['cache_write']} with a cache-write rate, {totals['tiers']} tiered.", "",
             "Providers absent from this catalogue fall back to the labelled tiers above, or",
             "report `unpriced`. There is no undocumented scraping and no credential access."]
-    Path(__file__).resolve().parent.parent.joinpath("PROVIDER-COVERAGE.md").write_text("\n".join(out) + "\n")
+    try:
+        replace_regular_file(ROOT / "PROVIDER-COVERAGE.md", "\n".join(out) + "\n", root=ROOT)
+    except UnsafeOutputPath as exc:
+        sys.exit(f"provider-coverage: {exc}; no report written")
     print(f"wrote PROVIDER-COVERAGE.md: {len(rows)} providers, {totals['models']} models")
 
 if __name__ == "__main__":
