@@ -19,13 +19,14 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from wolfmark_ledger.pricing import _parse_catalogue  # noqa: E402
 from wolfmark_ledger.pinned_http import open_pinned, read_limited  # noqa: E402
+from wolfmark_ledger.terminal_text import escape_controls  # noqa: E402
 
 CATALOGUE_MAX_BYTES = 16 * 1024 * 1024
 JSON_MAX_DEPTH = 64
 
 
 def _code_span(value: str, *, table_cell: bool = False) -> str:
-    text = value.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
+    text = escape_controls(value)
     if table_cell:
         text = text.replace("|", "\\|")
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
