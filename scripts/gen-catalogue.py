@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import secrets
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -90,6 +93,82 @@ def build(catalog: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_DIR_FD_WRITES = bool(_NOFOLLOW) and hasattr(os, "O_DIRECTORY") and {
+    os.open, os.rename, os.unlink} <= os.supports_dir_fd
+
+
+def _write_snapshot(path: Path, data: bytes) -> None:
+    """Replace ``path`` with ``data`` without following a symlink at ``path``.
+
+    A checkout can carry ``catalogue/rates.json`` (or its directory) as a
+    symlink, so the destination is refused when it is a link, and the bytes go
+    to a fresh file that is renamed over the destination. The rename replaces
+    the directory entry itself, so a link planted after the check is replaced
+    rather than followed.
+    """
+    nofollow = _NOFOLLOW
+    dir_fd = None
+    if _DIR_FD_WRITES:
+        try:
+            dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | nofollow)
+        except OSError as exc:
+            raise SystemExit(f"refusing to write through {path.parent}: {exc}") from None
+    elif path.parent.is_symlink():
+        raise SystemExit(f"refusing to write through symlinked directory {path.parent}")
+    temp_name = f".{path.name}.{secrets.token_hex(8)}.tmp"
+    temp_created = False
+    try:
+        mode = 0o644
+        try:
+            if dir_fd is not None:
+                existing = os.open(path.name, os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0),
+                                   dir_fd=dir_fd)
+                try:
+                    info = os.fstat(existing)
+                finally:
+                    os.close(existing)
+            else:
+                info = os.lstat(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise SystemExit(f"refusing to write {path}: {exc}") from None
+        else:
+            if not stat.S_ISREG(info.st_mode):
+                raise SystemExit(f"refusing to write {path}: not a regular file")
+            mode = stat.S_IMODE(info.st_mode)
+
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow | getattr(os, "O_BINARY", 0)
+        if dir_fd is not None:
+            fd = os.open(temp_name, flags, 0o600, dir_fd=dir_fd)
+        else:
+            fd = os.open(path.parent / temp_name, flags, 0o600)
+        temp_created = True
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            if hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), mode)
+            os.fsync(handle.fileno())
+        if dir_fd is not None:
+            os.replace(temp_name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        else:
+            os.replace(path.parent / temp_name, path)
+        temp_created = False
+    finally:
+        if temp_created:
+            try:
+                if dir_fd is not None:
+                    os.unlink(temp_name, dir_fd=dir_fd)
+                else:
+                    os.unlink(path.parent / temp_name)
+            except OSError:
+                pass
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path,
@@ -102,10 +181,11 @@ def main() -> int:
     catalog = json.loads(args.input.read_text(encoding="utf-8-sig"))
     out = build(catalog)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(out, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    data = (json.dumps(out, indent=1, sort_keys=True) + "\n").encode("utf-8")
+    _write_snapshot(args.output, data)
     models = sum(len(v) for v in out["providers"].values())
     print(f"wrote {args.output} — {len(out['providers'])} providers, {models} models, "
-          f"{args.output.stat().st_size / 1024:.0f} KiB")
+          f"{len(data) / 1024:.0f} KiB")
     return 0
 
 
