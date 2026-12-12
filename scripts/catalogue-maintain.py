@@ -217,7 +217,7 @@ def _main(argv: list[str] | None) -> int:
         if args.out:
             target = Path(args.out)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(json.dumps(payload, indent=2, default=str) + "\n")
+            target.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8", newline="\n")
         if args.json:
             print(json.dumps(payload, indent=2, default=str))
         else:
@@ -242,7 +242,7 @@ def _main(argv: list[str] | None) -> int:
         else:
             snapshots, observations, _ = _observe(args)
         if args.corrections:
-            payload = json.loads(Path(args.corrections).read_text())
+            payload = json.loads(Path(args.corrections).read_text(encoding="utf-8"))
             corrections = list(payload.get("corrections") or [])
         if not any(o.get("usable") for o in observations) and not corrections:
             print("No usable observation and no corrections: nothing to stage.", file=sys.stderr)

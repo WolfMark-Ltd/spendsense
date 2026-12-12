@@ -100,7 +100,7 @@ def audit(catalogue: dict) -> tuple[list[dict], list[str]]:
     register_path = Path(ROOT) / "catalogue" / "sources.json"
     if register_path.exists():
         register = {str(s.get("id")): s for s in
-                    (json.loads(register_path.read_text()).get("sources") or []) if isinstance(s, dict)}
+                    (json.loads(register_path.read_text(encoding="utf-8")).get("sources") or []) if isinstance(s, dict)}
 
     for group, family in EXPECTED:
         if family not in families:

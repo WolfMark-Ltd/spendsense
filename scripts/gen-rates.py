@@ -68,17 +68,20 @@ def main():
     source_path = args.catalogue
     if not os.path.exists(source_path):
         sys.exit(f"missing {source_path} — run Hermes once so it fetches models.dev")
-    catalog = json.load(open(source_path))
+    with open(source_path, encoding="utf-8") as handle:
+        catalog = json.load(handle)
     catalog = catalog.get("data", catalog.get("providers", catalog))
     table = build(catalog)
     literal = json.dumps(table, sort_keys=True, separators=(",", ":"))
 
-    source = open(PLUGIN).read()
+    with open(PLUGIN, encoding="utf-8") as handle:
+        source = handle.read()
     pattern = re.compile(r"(const FALLBACK_RATES = /\* @generated \*/ )(\{.*?\})\n", re.S)
     if not pattern.search(source):
         sys.exit("could not find the FALLBACK_RATES literal in plugin.js")
     source = pattern.sub(lambda m: m.group(1) + literal + "\n", source, count=1)
-    open(PLUGIN, "w").write(source)
+    with open(PLUGIN, "w", encoding="utf-8") as handle:
+        handle.write(source)
 
     print(f"wrote FALLBACK_RATES in desktop/plugin.js: {sum(len(v) for v in table.values())} models "
           f"across {len(table)} providers ({len(literal)} bytes)")
