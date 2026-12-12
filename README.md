@@ -7,7 +7,7 @@
   <a href="https://github.com/WolfMark-Ltd/spendsense/actions/workflows/ci.yml"><img src="https://github.com/WolfMark-Ltd/spendsense/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/Hermes-%3E%3D0.22.5-informational" alt="Requires Hermes 0.22.5 or newer" />
   <img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="GPL-3.0 license" />
-  <img src="https://img.shields.io/badge/version-0.7.4-informational" alt="Version 0.7.4" />
+  <img src="https://img.shields.io/badge/version-0.7.5-informational" alt="Version 0.7.5" />
   <a href="https://coderabbit.ai"><img src="https://img.shields.io/coderabbit/prs/github/WolfMark-Ltd/spendsense?label=Reviewed%20by%20CodeRabbit&logo=coderabbit" alt="Reviewed by CodeRabbit" /></a>
   <a href="https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source"><img src="https://www.greptile.com/badge.svg" alt="Greptile: The War on Bugs" /></a>
   <a href="https://github.com/WolfMark-Ltd/spendsense"><img src="https://img.shields.io/github/stars/WolfMark-Ltd/spendsense?logo=github" alt="GitHub stars" /></a>
@@ -17,7 +17,7 @@
 
 <p align="center"><strong>What you pay. What you use. What it's worth.</strong></p>
 
-> **Independent community plugin by WolfMark Ltd — not an official Nous Research product.** SpendSense is open source (GPL-3.0) and installable today from [this GitHub repository](https://github.com/WolfMark-Ltd/spendsense). The version declared in this source tree is `0.7.4`. What has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) — the declared source version may be newer than the latest published release, so check that page before describing any version as released. SpendSense is not yet listed in the Hermes Plugin Catalog, so there is no catalogue installation to use yet. Installing from GitHub gets current source code: pin a full commit SHA for a known-good install, and follow the [quick-start guide](docs/quickstart.md). Back up your Hermes profile data before installing or upgrading. Found a bug or have an idea? [Open a GitHub issue](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose). Maintainers: see [RELEASING.md](RELEASING.md).
+> **Independent community plugin by WolfMark Ltd — not an official Nous Research product.** SpendSense is open source (GPL-3.0) and installable today from [this GitHub repository](https://github.com/WolfMark-Ltd/spendsense). The version declared in this source tree is `0.7.5`. What has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) — the declared source version may be newer than the latest published release, so check that page before describing any version as released. SpendSense is not yet listed in the Hermes Plugin Catalog, so there is no catalogue installation to use yet. Installing from GitHub gets current source code: pin a full commit SHA for a known-good install, and follow the [quick-start guide](docs/quickstart.md). Back up your Hermes profile data before installing or upgrading. Found a bug or have an idea? [Open a GitHub issue](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose). Maintainers: see [RELEASING.md](RELEASING.md).
 
 ## Overview
 
@@ -232,7 +232,7 @@ Retention and deletion:
 
 ## Requirements and compatibility
 
-- Hermes `>= 0.22.5`, per the plugin manifest (`requires_hermes`). SpendSense `0.7.4` uses Desktop/backend contract 5. Provider-native pricing requires optional Hermes pricing metadata. Where it is missing, applicable catalogue rates still work and uncovered usage stays unpriced. Newer Hermes builds can change plugin APIs; pin a validated commit SHA and check release notes for the build you run.
+- Hermes `>= 0.22.5`, per the plugin manifest (`requires_hermes`). SpendSense `0.7.5` uses Desktop/backend contract 5. Provider-native pricing requires optional Hermes pricing metadata. Where it is missing, applicable catalogue rates still work and uncovered usage stays unpriced. Newer Hermes builds can change plugin APIs; pin a validated commit SHA and check release notes for the build you run.
 - Desktop and backend components must be installed as a matched pair from the same revision and tested together. Backend analytics require the agent component to be active on the relevant Hermes profile. The pairing contract, mismatch behaviour and rollback are described in [RELEASING.md](RELEASING.md) and [Troubleshooting](docs/troubleshooting.md).
 - Coverage depends on what Hermes supplies and what the plugin observed. Some provider and runtime paths report incomplete token, cache or classification evidence; SpendSense leaves those gaps unmeasured and names the reason instead of guessing. See [Upstream and provider limits](docs/troubleshooting.md#upstream-and-provider-limits).
 

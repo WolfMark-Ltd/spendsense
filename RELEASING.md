@@ -1,6 +1,6 @@
 # Release and update checklist
 
-Current source declares `0.7.4`. Whether any given version has actually
+Current source declares `0.7.5`. Whether any given version has actually
 been published is determined by [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases):
 the declared source version may be newer than the latest published release.
 Do not describe a source version as released unless a matching release
@@ -67,7 +67,7 @@ assets have separate terms in BRANDING.md.
 
 ## Release identity and the pairing contract
 
-The current source declares `0.7.4` in `plugin.yaml`, `PLUGIN_VERSION`,
+The current source declares `0.7.5` in `plugin.yaml`, `PLUGIN_VERSION`,
 `dashboard/manifest.json`, `plugin_api.VERSION` and the README version badge.
 PR #125 merged as `0.6.45`; PR #126 was cut from `0.6.44` main before that
 merge and reused the number, so the release identity advanced to `0.6.46`
