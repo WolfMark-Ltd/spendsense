@@ -71,9 +71,8 @@ class StoreSafety(unittest.TestCase):
                                       'allowances':{'m':'0.10'}}, path)
 
     def test_native_source_is_normalised_before_storing(self):
-        slots = {'anthropic':{'slots':1,'route_slugs':['anthropic']}}
         snapshot = {'source':'oauth_usage_api','provider':'anthropic','windows':[]}
-        with patch.object(discovery,'credential_slots',return_value=slots), patch.object(discovery,'probe_providers',return_value={'anthropic':{'state':'ok','snapshot':snapshot}}):
+        with patch.object(discovery,'_slot_counts',return_value={'anthropic':1}), patch.object(discovery,'probe_providers',return_value={'anthropic':{'state':'ok','snapshot':snapshot}}):
             result = discovery.discover({},include_native=True)
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/'memberships.json'

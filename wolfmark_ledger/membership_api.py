@@ -171,6 +171,7 @@ def accounts_payload(*, native: bool = False, path: Optional[Path | str] = None,
                      data_dir: Optional[Path | str] = None,
                      native_snapshots: Optional[Mapping[str, Any]] = None,
                      native_probes: Optional[Mapping[str, Any]] = None,
+                     probe_missing: bool = False,
                      probe_deadline: Optional[float] = None) -> dict[str, Any]:
     """Stored accounts with quota. ``native`` uses Hermes' own readings.
 
@@ -194,15 +195,17 @@ def accounts_payload(*, native: bool = False, path: Optional[Path | str] = None,
     # A caller that already probed (discovery) passes the outcomes in: the card
     # must still be able to say why a route has no reading.
     probes: dict[str, Any] = dict(native_probes or {}) if native else {}
-    if native and native_snapshots is None:
+    if native and (native_snapshots is None or probe_missing):
         families = list(dict.fromkeys(str(account.get("family") or "")
-                                      for account in data.get("accounts", []) if account.get("family")))
+                                      for account in data.get("accounts", []) if account.get("family")
+                                      and account["family"] not in probes))
         # Measured here, after the store lock: a contended lock shortens
         # probing instead of pushing the request past the transport limit.
         probe_kwargs = {} if probe_deadline is None else {
             "budget_seconds": max(0.0, probe_deadline - time.monotonic())}
-        probes = dict(discovery.probe_providers(families, home=home, **probe_kwargs))
-        for family, probe in probes.items():
+        extra = discovery.probe_providers(families, home=home, **probe_kwargs) if families else {}
+        probes.update(extra)
+        for family, probe in extra.items():
             snapshots[family] = probe.get("snapshot")
             if probe["state"] == "unavailable":
                 notes.append(f"{family}: Hermes reported no account usage.")
@@ -398,6 +401,7 @@ def discover_payload(*, include_native: bool = False, path: Optional[Path | str]
                                native_snapshots=shared_snapshots,
                                native_probes=(found or {}).get("probes")
                                if include_native and inventory_ok else None,
+                               probe_missing=not found.get("complete", False),
                                probe_deadline=deadline)
     payload.update({
         "discovered": len(found["accounts"]),
@@ -407,6 +411,7 @@ def discover_payload(*, include_native: bool = False, path: Optional[Path | str]
         "catalogued_without_credential": found.get("catalogued_without_credential") or [],
         "notes": [*found.get("notes", []), *payload.get("notes", [])],
         "native_inventory": found.get("native_inventory", "ok"),
+        "complete": found.get("complete", False),
     })
     return payload
 

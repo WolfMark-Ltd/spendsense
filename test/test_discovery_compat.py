@@ -8,10 +8,8 @@ Three generations, one contract:
 * patched host — the proposed ``configured_credential_slot_counts``,
   ``supports_account_usage`` and native-pricing pair exist.
 
-Old and released hosts must degrade identically: no families invented, saved
-accounts preserved, usage probes still runnable where the family is known,
-news unqualified on configuration — and credential files or secret-bearing
-objects are never touched. Only the patched host reports native families.
+Released hosts provide positive evidence only. Only the patched metadata
+API can establish absence.
 """
 from __future__ import annotations
 
@@ -66,6 +64,11 @@ class HostGenerations(unittest.TestCase):
         self.addCleanup(discovery._SUPPORT_CACHE.clear)
         self.addCleanup(provider_native.reset_for_tests)
         home = self.home
+        constants = ModuleType("hermes_constants")
+        constants.get_hermes_home = lambda: home
+        modules = mock.patch.dict(sys.modules, {"hermes_constants": constants})
+        modules.start()
+        self.addCleanup(modules.stop)
         active = mock.patch.object(discovery, "hermes_home", return_value=home)
         active.start()
         self.addCleanup(active.stop)
@@ -85,16 +88,26 @@ class HostGenerations(unittest.TestCase):
 
     def _released_host(self):
         """Secret-bearing modules exist, but none of the new names do."""
-        auth = ModuleType("hermes_cli.auth")
-        auth.read_credential_pool = mock.Mock(
-            return_value={"credential_pool": {"x": [{"access_token": "MUST-NOT-READ"}]}})
+        class OpaqueRows(list):
+            def __iter__(self):
+                raise AssertionError("rows iterated")
+
+            def __getitem__(self, index):
+                raise AssertionError("row inspected")
+
+        pool = ModuleType("agent.credential_pool")
+        pool.read_credential_pool = mock.Mock(return_value={
+            "openai-codex": OpaqueRows([{"access_token": "MUST-NOT-READ"}]), "empty": []})
+        usage = ModuleType("agent.account_usage")
+        usage.fetch_account_usage = mock.Mock(return_value=object())
         return mock.patch.dict(sys.modules, {
             "hermes_cli": ModuleType("hermes_cli"),
-            "hermes_cli.auth": auth,
+            "hermes_cli.auth": ModuleType("hermes_cli.auth"),
             "agent": ModuleType("agent"),
-            "agent.account_usage": ModuleType("agent.account_usage"),
+            "agent.credential_pool": pool,
+            "agent.account_usage": usage,
             "hermes_cli.models_pricing": ModuleType("hermes_cli.models_pricing"),
-        }), auth
+        }), pool
 
     def _patched_host(self, counts):
         auth = ModuleType("hermes_cli.auth")
@@ -135,19 +148,62 @@ class HostGenerations(unittest.TestCase):
             found = discovery.discover(self.catalogue, include_native=False, home=self.home)
             payload = api.discover_payload(path=self.store, catalogue=self.catalogue,
                                            home=self.home)
-        auth.read_credential_pool.assert_not_called()
-        self.assertEqual(found["native_inventory"], "unavailable")
-        self.assertEqual(payload["native_inventory"], "unavailable")
-        self.assertEqual(payload["discovered"], 0)
+        self.assertEqual(auth.read_credential_pool.call_count, 2)
+        for result in (found, payload):
+            self.assertEqual(result["native_inventory"], "ok")
+            self.assertFalse(result["complete"])
+            self.assertEqual(result["catalogued_without_credential"], [])
+            self.assertEqual(result["slots"], {"openai-codex": {
+                "slots": 1, "route_slugs": ["openai-codex"]}})
+        self.assertEqual(payload["discovered"], 1)
         self.assertEqual(len(payload["accounts"]), 1)
-        self.assertEqual(self.store.read_bytes(), self.before)
+        self.assertNotIn(b"MUST-NOT-READ", self.store.read_bytes())
         blob = json.dumps({"found": found, "payload": payload}, default=str)
         self.assertNotIn("SECRET-PLANT-1", blob)
         self.assertNotIn("MUST-NOT-READ", blob)
 
+    def test_partial_inventory_still_probes_missing_saved_family(self):
+        patcher, pool = self._released_host()
+        pool.read_credential_pool.return_value = {}
+        with patcher, mock.patch.object(discovery, "_hermes_binary", return_value="hermes"), \
+                mock.patch.object(discovery, "_run_usage", return_value=subprocess.CompletedProcess(
+                    [], 0, json.dumps(_native_payload()), "")) as run:
+            api.discover_payload(include_native=True, path=self.store,
+                                 catalogue=self.catalogue, home=self.home)
+            run.assert_called_once()
+            fetch = sys.modules["agent.account_usage"].fetch_account_usage
+            fetch.assert_not_called()
+            self.assertEqual(discovery.usage_support("openai-codex"), "supported")
+            fetch.assert_called_once_with("openai-codex", read_only=True)
+
+    def test_pool_failure_is_static_and_foreign_home_refused(self):
+        patcher, pool = self._released_host()
+        with patcher:
+            with self.assertRaises(discovery.CredentialInventoryUnavailable):
+                discovery.credential_slots(self.home / "other")
+            pool.read_credential_pool.assert_not_called()
+            for bad in (None, [], {"x": "SECRET"}, {"x": {}}, {1: []}, {" ": [{}]}):
+                pool.read_credential_pool.return_value = bad
+                with self.assertRaises(discovery.CredentialInventoryUnavailable) as error:
+                    discovery.credential_slots()
+                self.assertEqual(str(error.exception), "Hermes account discovery is unavailable")
+                self.assertIsNone(error.exception.__context__)
+
+    def test_bad_metadata_does_not_fall_through_to_pool(self):
+        released, pool = self._released_host()
+        with released, self._patched_host({"x": True}):
+            found = discovery.discover(self.catalogue, include_native=False)
+        pool.read_credential_pool.assert_not_called()
+        self.assertFalse(found["complete"])
+        self.assertEqual(found["native_inventory"], "unavailable")
+        self.assertEqual(found["catalogued_without_credential"], [])
+
     def test_patched_host_reports_exact_families(self):
-        with self._patched_host({"openai-codex": 1, "custom:office": 2}):
+        released, pool = self._released_host()
+        with released, self._patched_host({"openai-codex": 1, "custom:office": 2}):
             found = discovery.discover(self.catalogue, include_native=False, home=self.home)
+        pool.read_credential_pool.assert_not_called()
+        self.assertTrue(found["complete"])
         self.assertEqual(found["native_inventory"], "ok")
         self.assertEqual({a["family"] for a in found["accounts"]},
                          {"openai-codex", "custom:office"})

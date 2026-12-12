@@ -2,7 +2,7 @@
 
 Two sources, in this order:
 
-1. **Hermes-native configuration** — the host's secret-free inventory of
+1. **Hermes-native configuration** — the host's inventory of
    persisted route IDs and slot counts for the active profile.
 2. **Hermes-native account usage** — ``hermes usage --provider <slug> --json``,
    the same interface the CLI exposes. A provider without a credential, without
@@ -70,31 +70,58 @@ class CredentialInventoryUnavailable(RuntimeError):
     """Hermes could not provide its profile's credential slot metadata."""
 
 
-def _slot_counts(home: Optional[Path | str]) -> Mapping[str, int]:
-    # Deliberately no ``hermes auth list`` fallback: listing loads each
-    # provider pool, which seeds and persists environment-backed slots and
-    # heals store rows — a discovery read must never write to credential
-    # storage. Hosts without the metadata API degrade to saved accounts.
-    try:
-        from hermes_cli.auth import configured_credential_slot_counts
+class _PartialCounts(dict):
+    """The public pool proves presence only, even when empty."""
 
-        if home is not None and Path(home).resolve() != hermes_home().resolve():
-            raise ValueError("credential inventory requires the active profile")
+
+def _pool_counts() -> Mapping[str, int]:
+    from agent.credential_pool import read_credential_pool
+
+    # Keep the whole secret-bearing object in this frame. Only lengths leave.
+    pool = read_credential_pool(None)
+    if not isinstance(pool, Mapping):
+        raise ValueError
+    counts = _PartialCounts()
+    for route, rows in pool.items():
+        if type(route) is not str or not route.strip() or not isinstance(rows, list):
+            raise ValueError
+        size = len(rows)
+        if size:
+            counts[route] = size
+    return counts
+
+
+def _slot_counts(home: Optional[Path | str]) -> Mapping[str, int]:
+    try:
+        from hermes_constants import get_hermes_home
+
+        active = Path(get_hermes_home()).resolve()
+        if home is not None and Path(home).resolve() != active:
+            raise ValueError
+        try:
+            from hermes_cli.auth import configured_credential_slot_counts
+        except ImportError:
+            return _pool_counts()
         return configured_credential_slot_counts()
     except Exception:
-        # Even exception text from the host's auth layer may contain private
-        # data. Distinguish an unknown inventory from a verified empty one.
-        raise CredentialInventoryUnavailable("Hermes account discovery is unavailable") from None
+        # Raise outside the handler so no host exception or pool traceback
+        # survives as context on the public error.
+        pass
+    raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
 
 
 def credential_slots(home: Optional[Path | str] = None) -> dict[str, dict[str, Any]]:
-    """Group exact persisted slot counts by family, retaining each route ID."""
+    """Group persisted slot counts by family, retaining each route ID."""
+    return _inventory(home)[0]
+
+
+def _inventory(home: Optional[Path | str]) -> tuple[dict[str, dict[str, Any]], bool]:
     counts = _slot_counts(home)
     if not isinstance(counts, Mapping):
         raise CredentialInventoryUnavailable("Hermes account discovery is unavailable")
     out: dict[str, dict[str, Any]] = {}
     for raw, count in counts.items():
-        if not isinstance(raw, str) or type(count) is not int:
+        if type(raw) is not str or not raw.strip() or type(count) is not int:
             # A malformed entry (including booleans, which are not genuine
             # counts) means the inventory itself is unverified: raising
             # keeps unknown unknown instead of reporting the family absent.
@@ -113,7 +140,7 @@ def credential_slots(home: Optional[Path | str] = None) -> dict[str, dict[str, A
         block["slots"] += count
         if slug not in block["route_slugs"]:
             block["route_slugs"].append(slug)
-    return out
+    return out, not isinstance(counts, _PartialCounts)
 
 
 def _hermes_binary() -> Optional[str]:
@@ -423,8 +450,11 @@ def _bounded_reading(snapshot: Any) -> Optional[dict[str, Any]]:
     return snapshot
 
 
-def usage_support(provider: str, home: Optional[Path | str] = None) -> str:
-    """Return the profile's capability, or unknown on older hosts.
+def usage_support(provider: str, home: Optional[Path | str] = None, *, allow_fetch: bool = True) -> str:
+    """Return the profile's capability, or unknown without positive evidence.
+
+    A standalone check may make a read-only provider request. Budget checks
+    and CLI probes use only the metadata API.
 
     The capability API only sees the active profile, so an explicit
     foreign home answers unknown (its probes run fail-open) rather than
@@ -446,9 +476,18 @@ def usage_support(provider: str, home: Optional[Path | str] = None) -> str:
         _SUPPORT_CACHE[key] = (now, "unknown")
         return "unknown"
     try:
-        from agent.account_usage import supports_account_usage
+        try:
+            from agent.account_usage import supports_account_usage
+        except ImportError:
+            # A read-only fetch can still use the network. Never prefetch
+            # before a bounded CLI probe or after its budget has expired.
+            if not allow_fetch:
+                return "unknown"
+            from agent.account_usage import fetch_account_usage
 
-        supported = supports_account_usage(slug)
+            supported = True if fetch_account_usage(slug, read_only=True) is not None else None
+        else:
+            supported = supports_account_usage(slug)
     except Exception:
         supported = None
     verdict = "unknown"
@@ -481,7 +520,7 @@ def native_snapshot(provider: str, *, home: Optional[Path | str] = None,
     cached = _CACHE.get(key)
     if cached and now - cached[0] < cache_seconds:
         return cached[1]
-    if usage_support(provider, home=home) == "unsupported":
+    if usage_support(provider, home=home, allow_fetch=False) == "unsupported":
         # No subprocess: Hermes has no usage endpoint for this family, so a
         # probe would only burn seconds (and discovery budget) relearning
         # that. The verdict itself re-verifies when its own TTL expires.
@@ -570,7 +609,7 @@ def probe_providers(providers: Iterable[str], *, home: Optional[Path | str] = No
     results = {}
     for provider in providers:
         remaining = deadline - time.monotonic()
-        if remaining <= 0 and usage_support(provider, home=home) != "unsupported":
+        if remaining <= 0 and usage_support(provider, home=home, allow_fetch=False) != "unsupported":
             results[provider] = {"state": "unavailable", "snapshot": None,
                                  "reason": "discovery time budget exhausted"}
         else:
@@ -592,7 +631,7 @@ def discover(catalogue: Mapping[str, Any] | None, *, include_native: bool = True
     and a caller that only wants the slot inventory should not trigger network
     reads.
 
-    When the host has no credential-slot metadata API, discovery degrades
+    When neither inventory helper is available, discovery degrades
     instead of failing: no native families are reported (unknown, never
     zero-confirmed), saved accounts still refresh, and per-family usage
     probes keep working wherever the caller already knows the family. The
@@ -602,9 +641,10 @@ def discover(catalogue: Mapping[str, Any] | None, *, include_native: bool = True
     """
     started = time.monotonic()
     try:
-        slots = credential_slots(home)
+        slots, complete = _inventory(home)
     except CredentialInventoryUnavailable:
         slots = {}
+        complete = False
         native_inventory = "unavailable"
     else:
         native_inventory = "ok"
@@ -652,9 +692,8 @@ def discover(catalogue: Mapping[str, Any] | None, *, include_native: bool = True
 
     catalogued = {str(p.get("provider_family")) for p in (catalogue or {}).get("plans") or []}
     matched = {mem.PLAN_FAMILY_ALIASES.get(family, family) for family in slots}
-    # Unknown inventory is not proof of absence: report no families as
-    # credential-less when the host could not be inventoried at all.
-    absent = sorted(catalogued - matched) if native_inventory == "ok" else []
+    # Only a complete inventory can establish absence.
+    absent = sorted(catalogued - matched) if complete else []
     # The probe outcome per family, without the snapshot (already in
     # ``snapshots``): a caller composing account cards needs to say *why* a
     # route has no reading, and re-probing to find out would double the read.
@@ -669,5 +708,6 @@ def discover(catalogue: Mapping[str, Any] | None, *, include_native: bool = True
         "notes": notes,
         "native_probe": bool(include_native),
         "native_inventory": native_inventory,
+        "complete": complete,
         "snapshots": snapshots,
     }

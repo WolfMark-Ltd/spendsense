@@ -46,7 +46,7 @@ class HermesInventoryBoundary(unittest.TestCase):
         auth.configured_credential_slot_counts = mock.Mock(return_value={"custom:office": 2})
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, {"hermes_cli.auth": auth}):
             active = Path(tmp) / "active"
-            with mock.patch.object(discovery, "hermes_home", return_value=active):
+            with mock.patch.dict(sys.modules, {"hermes_constants": mock.Mock(get_hermes_home=lambda: active)}):
                 self.assertEqual(discovery.credential_slots(active)["custom:office"]["slots"], 2)
                 with self.assertRaises(discovery.CredentialInventoryUnavailable):
                     discovery.credential_slots(Path(tmp) / "other")
@@ -54,7 +54,8 @@ class HermesInventoryBoundary(unittest.TestCase):
 
     def test_missing_metadata_api_and_verified_empty_inventory_are_distinct(self):
         auth = ModuleType("hermes_cli.auth")
-        with mock.patch.dict(sys.modules, {"hermes_cli.auth": auth}):
+        with mock.patch.dict(sys.modules, {"hermes_cli.auth": auth, "agent.credential_pool": None,
+                                           "hermes_constants": mock.Mock(get_hermes_home=Path.cwd)}):
             with self.assertRaises(discovery.CredentialInventoryUnavailable):
                 discovery.credential_slots()
             auth.configured_credential_slot_counts = lambda: {}
