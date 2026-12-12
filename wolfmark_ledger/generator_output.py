@@ -1,7 +1,7 @@
 """Same-directory publication for generated files, including external exports."""
 from __future__ import annotations
 
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 import os
 from pathlib import Path
 import secrets
@@ -20,10 +20,55 @@ def _plain(info: os.stat_result, directory: bool, path: Path) -> None:
         raise OSError(f"refusing link, reparse point or unexpected file type at {path}")
 
 
+@contextmanager
+def _windows_directory(path: Path):
+    """Open the entry itself and deny rename/deletion until publication ends."""
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class AttributeTag(c.Structure):
+        _fields_ = [("attributes", w.DWORD), ("tag", w.DWORD)]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    open_entry = kernel.CreateFileW
+    open_entry.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE)
+    open_entry.restype = w.HANDLE
+    query = kernel.GetFileInformationByHandleEx
+    query.argtypes = (w.HANDLE, c.c_int, w.LPVOID, w.DWORD)
+    query.restype = w.BOOL
+    close = kernel.CloseHandle
+    close.argtypes = (w.HANDLE,)
+    close.restype = w.BOOL
+
+    # FILE_READ_ATTRIBUTES, share read/write but not DELETE, OPEN_EXISTING.
+    # BACKUP_SEMANTICS opens directories; OPEN_REPARSE_POINT avoids traversal.
+    handle = open_entry(str(path), 0x80, 0x03, None, 3, 0x02000000 | 0x00200000, None)
+    if handle == w.HANDLE(-1).value:
+        raise c.WinError(c.get_last_error())
+    try:
+        info = AttributeTag()
+        if not query(handle, 9, c.byref(info), c.sizeof(info)):  # FileAttributeTagInfo
+            raise c.WinError(c.get_last_error())
+        if (not info.attributes & stat.FILE_ATTRIBUTE_DIRECTORY
+                or info.attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise OSError(f"refusing non-directory or reparse point at {path}")
+        yield
+    finally:
+        close(handle)
+
+
+def _check_directory(directory: Path) -> None:
+    _plain(directory.lstat(), True, directory)
+    if os.name != "nt":
+        # A cached lstat cannot establish what a subsequent open will reach.
+        if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+            raise OSError("cannot safely open output directories on this platform")
+        os.close(os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+
+
 def _check_tree(parent: Path) -> None:
-    # Platforms without dir_fd cannot pin a directory against concurrent renames.
     for directory in reversed((parent, *parent.parents)):
-        _plain(directory.lstat(), True, directory)
+        _check_directory(directory)
 
 
 @contextmanager
@@ -34,12 +79,16 @@ def _directory(parent: Path, create: bool):
     if sys.platform == "darwin" and len(parent.parts) > 1 and parent.parts[1] in {"var", "tmp", "etc"}:
         parent = Path("/private", *parent.parts[1:])
     if not _BOUND:
-        for directory in reversed((parent, *parent.parents)):
-            if create and directory != directory.parent:
-                with suppress(FileExistsError):
-                    directory.mkdir()
-            _plain(directory.lstat(), True, directory)
-        yield parent, None
+        with ExitStack() as pins:
+            # Protect each parent before creating or inspecting its child.
+            for directory in reversed((parent, *parent.parents)):
+                if create and directory != directory.parent:
+                    with suppress(FileExistsError):
+                        directory.mkdir()
+                _check_directory(directory)
+                if os.name == "nt":
+                    pins.enter_context(_windows_directory(directory))
+            yield parent, None
         return
 
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW

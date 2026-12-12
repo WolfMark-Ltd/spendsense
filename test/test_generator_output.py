@@ -17,6 +17,23 @@ class GeneratorOutputTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
 
+    @unittest.skipUnless(os.name == "nt", "Windows directory sharing")
+    def test_ancestor_pinned_through_transform_and_released_afterwards(self):
+        parent = self.root / "parent"
+        moved = self.root / "moved"
+        path = parent / "child" / "plugin.js"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"before")
+
+        def refresh(source):
+            with self.assertRaises(OSError):
+                parent.rename(moved)
+            return source.upper()
+
+        writer.publish((path, refresh))
+        self.assertEqual(path.read_bytes(), b"BEFORE")
+        parent.rename(moved)
+
     def test_transform_accepts_access_time_change(self):
         path = self.root / "plugin.js"
         path.write_bytes(b"before")
