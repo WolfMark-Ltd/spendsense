@@ -26,6 +26,7 @@ from typing import Any, Iterable, Iterator, Mapping, Optional
 
 from . import catalogue_sources as sources_mod
 from . import membership as mem
+from .generator_output import _directory
 from .atomic_file import AtomicWriteUncertain, atomic_writer, sync_parent_directory
 from .filelock import LockUnavailable
 from .filelock import locked as _locked
@@ -526,9 +527,68 @@ def record_identity(path: Path | str) -> dict[str, Any]:
     disk. The fields are serialised with ``mtime_ns`` as a string because the
     value exceeds the exact integer range of some JSON readers.
     """
-    stat = Path(path).stat()
+    return _stat_identity(os.stat(path, follow_symlinks=False))
+
+
+def _stat_identity(stat: os.stat_result) -> dict[str, Any]:
     return {"dev": int(stat.st_dev), "ino": int(stat.st_ino),
             "size": int(stat.st_size), "mtime_ns": str(stat.st_mtime_ns)}
+
+
+class _NotRegular(OSError):
+    """A scan can skip this entry, but a named read must refuse it."""
+
+
+_OPEN_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+               | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+
+
+@contextmanager
+def _open_regular(path: Path) -> Iterator[tuple[int, os.stat_result]]:
+    """Bind the parent, then check and use one nonblocking file descriptor."""
+    refused = _NotRegular(f"{path.name} is not a regular file; refusing to read it")
+    with _directory(path.parent, create=False) as (parent, directory):
+        name = parent / path.name if directory is None else path.name
+        expected = os.lstat(path)
+        if not S_ISREG(expected.st_mode):
+            raise refused
+        try:
+            fd = os.open(name, _OPEN_FLAGS, dir_fd=directory)
+        except OSError:
+            if not S_ISREG(os.lstat(path).st_mode):
+                raise refused from None
+            raise
+        try:
+            opened = os.fstat(fd)
+            if not S_ISREG(opened.st_mode):
+                raise refused
+            if not os.path.samestat(expected, opened):
+                raise OSError(f"{path.name} changed during open")
+            yield fd, opened
+        finally:
+            os.close(fd)
+
+
+def _read_fd(fd: int, path: Path, limit: int | None = None) -> bytes:
+    """Bound archive reads even if the file grows after fstat."""
+    data = bytearray()
+    if limit is None or os.fstat(fd).st_size <= limit:
+        while limit is None or len(data) <= limit:
+            count = 65536 if limit is None else min(65536, limit + 1 - len(data))
+            chunk = os.read(fd, count)
+            if not chunk:
+                return bytes(data)
+            data.extend(chunk)
+    raise ValueError(f"{path.name} exceeds the {limit}-byte catalogue size limit")
+
+
+def _read_regular_bytes(path: Path | str, *, limit: int | None = None) -> bytes:
+    path = Path(path)
+    try:
+        with _open_regular(path) as (fd, _):
+            return _read_fd(fd, path, limit)
+    except _NotRegular as exc:
+        raise ValueError(str(exc)) from None
 
 
 def revision_status(revision: Mapping[str, Any], *,
@@ -715,10 +775,12 @@ def _read_record_with_identity(path: Path,
     abandon the rest of the batch.
     """
     for _ in range(attempts):
-        before = record_identity(path)
-        payload = json.loads(path.read_text(encoding="utf-8-sig"))
-        after = record_identity(path)
-        if before == after:
+        with _open_regular(path) as (fd, stat):
+            before = _stat_identity(stat)
+            data = _read_fd(fd, path)
+            after = _stat_identity(os.fstat(fd))
+        if before == after and record_identity(path) == after:
+            payload = json.loads(data.decode("utf-8-sig"))
             if not isinstance(payload, dict):
                 raise ValueError(f"record is a {type(payload).__name__}, not an object")
             return payload, after
@@ -807,12 +869,14 @@ def backfill_revision_status(catalogue_dir: Path | str, *,
         try:
             payload, identity = _read_record_with_identity(path)
             expected = revision_status(payload, identity=identity)
+        except _NotRegular:
+            continue
         except (OSError, ValueError) as exc:
             result["failed"] += 1
             result["failures"].append(f"{path.name}: {exc}")
             continue
         try:
-            existing = json.loads(target.read_text(encoding="utf-8-sig"))
+            existing = json.loads(_read_regular_bytes(target).decode("utf-8-sig"))
         except (OSError, ValueError):
             existing = None
         if existing == expected and _projection_is_readable(target):
@@ -848,9 +912,9 @@ def backfill_revision_status(catalogue_dir: Path | str, *,
 
 def list_revisions(catalogue_dir: Path | str) -> list[dict[str, Any]]:
     out = []
-    for path in sorted(revisions_dir(catalogue_dir).glob("rev-*.json")):
+    for path in _record_candidates(catalogue_dir):
         try:
-            out.append(json.loads(path.read_text()))
+            out.append(json.loads(_read_regular_bytes(path).decode("utf-8-sig")))
         except (OSError, ValueError):
             continue
     return sorted(out, key=lambda r: str(r.get("created_at")), reverse=True)
@@ -858,19 +922,21 @@ def list_revisions(catalogue_dir: Path | str) -> list[dict[str, Any]]:
 
 def load_revision(catalogue_dir: Path | str, revision_id: str) -> dict[str, Any]:
     path = _revision_record_path(catalogue_dir, revision_id)
-    if not path.exists():
-        raise KeyError(revision_id)
-    return json.loads(path.read_text())
+    try:
+        data = _read_regular_bytes(path)
+    except FileNotFoundError:
+        raise KeyError(revision_id) from None
+    return json.loads(data.decode("utf-8-sig"))
 
 
-def _read_raw(path: Path | str) -> tuple[bytes, dict[str, Any]]:
+def _read_raw(path: Path | str, *, archive: bool = False) -> tuple[bytes, dict[str, Any]]:
     """Read a persisted catalogue file as stored bytes plus parsed content.
 
     The loader normalises (drops top-level notes, fills plan defaults), so
     anything the workflow persists must start from these raw bytes — never
     from a loaded catalogue — or activation would corrupt what it saves.
     """
-    raw_bytes = Path(path).read_bytes()
+    raw_bytes = _read_regular_bytes(path, limit=sources_mod.SOURCE_MAX_BYTES if archive else None)
     return raw_bytes, json.loads(raw_bytes.decode("utf-8-sig"))
 
 
@@ -903,15 +969,21 @@ def _ensure_archive(hist: Path | str, version: str, raw_bytes: bytes) -> Path:
     _require_catalogue_directory(hist, "catalogue history directory")
     hist.mkdir(parents=True, exist_ok=True)
     archive = hist / f"plans-{version}.json"
-    if archive.exists():
+    try:
+        existing_bytes = _read_regular_bytes(archive, limit=sources_mod.SOURCE_MAX_BYTES)
+    except FileNotFoundError:
+        existing_bytes = None
+    if existing_bytes is not None:
         try:
-            existing = json.loads(archive.read_bytes().decode("utf-8-sig"))
-        except (OSError, ValueError):
+            existing = json.loads(existing_bytes.decode("utf-8-sig"))
+        except ValueError:
             existing = None
         if existing != json.loads(raw_bytes.decode("utf-8-sig")):
             raise ValueError(
                 f"history archive already exists with different content: {archive.name}")
         return archive
+    if len(raw_bytes) > sources_mod.SOURCE_MAX_BYTES:
+        raise ValueError(f"{archive.name} exceeds the {sources_mod.SOURCE_MAX_BYTES}-byte catalogue size limit")
     _write_bytes_atomic(archive, raw_bytes)
     return archive
 
@@ -1596,8 +1668,8 @@ def _read_journal(path: Path) -> Optional[dict[str, Any]]:
     if not S_ISREG(mode):
         return {}
     try:
-        text = path.read_text(encoding="utf-8-sig")
-    except OSError:
+        text = _read_regular_bytes(path).decode("utf-8-sig")
+    except (OSError, ValueError):
         return {}
     try:
         payload = json.loads(text)
@@ -1613,29 +1685,66 @@ def _legacy_record_modes(catalogue_dir: Path | str) -> list[Path]:
     that rule, and granting directory search permission only hides it while the
     directory stays 0700. Found by mode rather than by a maintained list, so a
     record created by any writer is covered.
+
+    A name that is not a regular file is not a record and is skipped, so a
+    planted link neither has its target reported nor blocks the real records.
     """
     if os.name != "posix":
         return []
     exposed = []
-    try:
-        candidates = sorted(revisions_dir(catalogue_dir).glob("rev-*.json"))
-    except OSError:
-        return []
-    for path in candidates:
+    for path in _record_candidates(catalogue_dir):
         try:
-            if path.stat().st_mode & 0o077:
-                exposed.append(path)
-        except OSError:
+            with _open_regular(path) as (_, stat):
+                if stat.st_mode & 0o077:
+                    exposed.append(path)
+        except (_NotRegular, FileNotFoundError):
             continue
+        except OSError:
+            # Unopenable by this process, e.g. group-readable but not by us:
+            # report it from lstat so a check run still counts it as exposed.
+            try:
+                stat = os.stat(path, follow_symlinks=False)
+            except OSError:
+                continue
+            if S_ISREG(stat.st_mode) and stat.st_mode & 0o077:
+                exposed.append(path)
     return exposed
 
 
+def _record_candidates(catalogue_dir: Path | str) -> list[Path]:
+    """Every ``rev-*.json`` name, or none when ``revisions/`` is not a real directory."""
+    revisions = revisions_dir(catalogue_dir)
+    try:
+        if not S_ISDIR(os.lstat(revisions).st_mode):
+            return []
+        return sorted(path for path in revisions.iterdir() if path.match("rev-*.json"))
+    except FileNotFoundError:
+        return []
+
+
 def _repair_legacy_record_modes(catalogue_dir: Path | str) -> int:
-    """Narrow every non-private revision record to 0600; return how many changed."""
+    """Narrow every non-private revision record to 0600; return how many changed.
+
+    The mode is checked and changed through one descriptor opened without
+    following links, so a symlink is never narrowed in place of a record, even
+    if the name is swapped after the glob. A regular record that cannot be
+    opened raises: privacy is unproven, so no traversal may be granted.
+    """
+    if os.name != "posix":
+        return 0
     repaired = 0
-    for path in _legacy_record_modes(catalogue_dir):
-        path.chmod(RECORD_MODE)
-        repaired += 1
+    for path in _record_candidates(catalogue_dir):
+        try:
+            with _open_regular(path) as (fd, stat):
+                if stat.st_mode & 0o077:
+                    if stat.st_nlink != 1:
+                        raise OSError(f"refusing to chmod multiply linked record {path.name}")
+                    os.fchmod(fd, RECORD_MODE)
+                    repaired += 1
+                if not os.path.samestat(stat, os.lstat(path)):
+                    raise OSError(f"{path.name} changed during mode repair")
+        except (_NotRegular, FileNotFoundError):
+            continue
     return repaired
 
 
@@ -2008,6 +2117,13 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
                                         revision.get("decisions") or {},
                                         version=str(revision.get("proposed_version")))
             mem.load_plan_catalogue(candidate)  # last gate: the loader accepts it
+            # Serialise once, to the exact bytes that will be on disk. Predicting
+            # the digest from a separate ``json.dumps`` is wrong on Windows,
+            # where text mode translates every newline, and a digest describing
+            # bytes other than the published file is worse than no digest.
+            candidate_bytes = serialised_bytes(candidate)
+            if len(candidate_bytes) > sources_mod.SOURCE_MAX_BYTES:
+                raise ValueError(f"candidate exceeds the {sources_mod.SOURCE_MAX_BYTES}-byte archive limit")
             result = {"revision_id": revision_id, "from_version": raw.get("catalogue_version"),
                       "to_version": candidate.get("catalogue_version"),
                       "changes": len((revision.get("diff") or {}).get("changes") or []),
@@ -2022,11 +2138,6 @@ def activate(catalogue_dir: Path | str, revision_id: str, *, by: str,
             archive = _ensure_archive(history_dir(catalogue_dir),
                                       str(raw.get("catalogue_version") or "unknown"), raw_bytes)
             record_path = revisions_dir(catalogue_dir) / f"{revision_id}.json"
-            # Serialise once, to the exact bytes that will be on disk. Predicting
-            # the digest from a separate ``json.dumps`` is wrong on Windows,
-            # where text mode translates every newline, and a digest describing
-            # bytes other than the published file is worse than no digest.
-            candidate_bytes = serialised_bytes(candidate)
             activated = {**revision, "status": "activated",
                          "applied_version": candidate.get("catalogue_version"),
                          "active_catalogue_sha256": hashlib.sha256(candidate_bytes).hexdigest(),
@@ -2113,9 +2224,11 @@ def reconcile(catalogue_dir: Path | str, revision_id: str, *, base_version: str,
         if active_version == base_version:
             raise ValueError("reconciled version must differ from its archived base")
         base_path = history_dir(catalogue_dir) / f"plans-{base_version}.json"
-        if not base_path.is_file():
-            raise ValueError(f"base catalogue archive is missing: plans-{base_version}.json")
-        base_catalogue = mem.load_plan_catalogue(base_path)
+        try:
+            _, base_raw = _read_raw(base_path, archive=True)
+        except FileNotFoundError:
+            raise ValueError(f"base catalogue archive is missing: plans-{base_version}.json") from None
+        base_catalogue = mem.load_plan_catalogue(base_raw)
         if base_catalogue.get("catalogue_version") != base_version:
             raise ValueError("base archive does not contain the requested catalogue version")
         revision_path = revisions_dir(catalogue_dir) / f"{revision_id}.json"
@@ -2287,9 +2400,10 @@ def rollback(catalogue_dir: Path | str, version: str, *, by: str, dry_run: bool 
     _require_catalogue_directory(history_dir(catalogue_dir),
                                  "catalogue history directory")
     source = history_dir(catalogue_dir) / f"plans-{version}.json"
-    if not source.exists():
-        raise KeyError(f"no archived catalogue for version {version}")
-    restored_bytes, restored_raw = _read_raw(source)
+    try:
+        restored_bytes, restored_raw = _read_raw(source, archive=True)
+    except FileNotFoundError:
+        raise KeyError(f"no archived catalogue for version {version}") from None
     restored = mem.load_plan_catalogue(restored_raw)
     target = Path(catalogue_dir) / "plans.json"
     # Same protection as activation: the current-catalogue read, the archive
