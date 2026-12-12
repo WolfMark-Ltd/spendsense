@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spendsense'
-const PLUGIN_VERSION = '0.7.1'
+const PLUGIN_VERSION = '0.7.4'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 5
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */

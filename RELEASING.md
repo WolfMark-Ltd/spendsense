@@ -1,6 +1,6 @@
 # Release and update checklist
 
-Current source declares `0.7.1`. Whether any given version has actually
+Current source declares `0.7.4`. Whether any given version has actually
 been published is determined by [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases):
 the declared source version may be newer than the latest published release.
 Do not describe a source version as released unless a matching release
@@ -76,7 +76,7 @@ assets have separate terms in BRANDING.md.
 
 ## Release identity and the pairing contract
 
-The current source declares `0.7.1` in `plugin.yaml`, `PLUGIN_VERSION`,
+The current source declares `0.7.4` in `plugin.yaml`, `PLUGIN_VERSION`,
 `dashboard/manifest.json`, `plugin_api.VERSION` and the README version badge.
 PR #125 merged as `0.6.45`; PR #126 was cut from `0.6.44` main before that
 merge and reused the number, so the release identity advanced to `0.6.46`
@@ -121,11 +121,13 @@ documentation references and version-pinned tests only — `API_CONTRACT` and
 or data format changes. No GitHub release is published by the alignment
 itself; check [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases)
 for publication state.
-The WP70 identity-unification PR (#208) is the sole final alignment PR for
-`0.7.1` (+1 patch over the published `0.7.0`, by explicit owner approval):
-it lands the version declarations, badges, documentation references and
-version-pinned tests together, with `API_CONTRACT` and
-`REQUIRED_BACKEND_CONTRACT` unchanged at 5.
+The WP70 identity-unification PR (#208) was the alignment PR for `0.7.1`
+(+1 patch over the published `0.7.0`, by explicit owner approval). The
+2026-12-12 hardening wave (#208, #225, #226 and final PR #227) advances
+the source by one patch per merged PR to `0.7.4`, with the coordinated
+version declarations, badges, documentation references and version-pinned
+tests landing in #227; `API_CONTRACT` and `REQUIRED_BACKEND_CONTRACT`
+stay unchanged at 5.
 
 To verify installed file identity and runtime compatibility, check the three facts
 below alongside the version labels. Earlier builds shared `0.6.0`.
