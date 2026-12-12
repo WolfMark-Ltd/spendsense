@@ -9,15 +9,17 @@ from __future__ import annotations
 import json
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
+from concurrent.futures import Future, ThreadPoolExecutor
 from decimal import Decimal
 from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
 from wolfmark_ledger import analytics, provider_native, store
-from wolfmark_ledger.pricing import Catalogue, Rate, load_catalogue, load_official, resolve_rate
+from wolfmark_ledger.pricing import Catalogue, Rate, RateMemo, load_catalogue, load_official, resolve_rate
 
 class PricingInputTests(unittest.TestCase):
     def test_editorial_overlay_rejects_bad_base_and_window_rates(self):
@@ -88,6 +90,51 @@ def _fake_resolver(rows_by_provider):
     def resolver(provider, *, force_refresh=False, cached_only=False, base_url=""):
         return dict(rows_by_provider.get(provider) or {})
     return resolver
+
+
+class ConcurrentPricingTests(unittest.TestCase):
+    def test_reports_share_refresh_without_blocking_other_providers(self):
+        provider_native.reset_for_tests()
+        self.addCleanup(provider_native.reset_for_tests)
+        started, joined, release = threading.Event(), threading.Event(), threading.Event()
+        calls = []
+        cache = {}
+
+        class ObservedFuture(Future):
+            def result(self, timeout=None):
+                joined.set()
+                return super().result(timeout=5)
+
+        def resolve(provider, *, cached_only):
+            calls.append((provider, cached_only))
+            if provider != "nous":
+                return {"m": dict(NOUS_ROW)}
+            if not cached_only:
+                started.set()
+                if release.wait(5):
+                    cache["m"] = dict(NOUS_ROW)
+            return cache.copy()
+
+        book = load_catalogue()
+        first, second = RateMemo(book), RateMemo(book)
+        with mock.patch.object(provider_native, "_resolver", return_value=resolve), \
+                mock.patch.object(provider_native, "Future", ObservedFuture), \
+                ThreadPoolExecutor(max_workers=3) as workers:
+            owner = workers.submit(first.native, "nous", "m")
+            try:
+                self.assertTrue(started.wait(5))
+                reader = workers.submit(second.native, "nous", "m", allow_fetch=False)
+                self.assertTrue(joined.wait(5))
+                other = workers.submit(provider_native.lookup, "other", "m")
+                self.assertIsNotNone(other.result(timeout=3))
+                self.assertFalse(reader.done())
+            finally:
+                release.set()
+            price = owner.result(timeout=5)
+            self.assertIsNotNone(price)
+            self.assertEqual(reader.result(timeout=5), price)
+            self.assertEqual(second.native("nous", "m", allow_fetch=False), price)
+            self.assertEqual(calls, [("nous", False), ("other", False)])
 
 
 class ProviderNativeTestCase(unittest.TestCase):

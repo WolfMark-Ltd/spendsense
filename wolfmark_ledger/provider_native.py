@@ -34,6 +34,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -50,6 +51,7 @@ SOURCE_LABEL = "provider-native rates"
 _lock = threading.Lock()
 _import_failed = False          # hermes_cli unavailable in this process
 _last_fetch_attempt: dict[tuple[Path, str], float] = {}
+_in_flight: dict[tuple[Path, str], Future] = {}
 _missing_provider: set[tuple[Path, str]] = set()
 
 
@@ -97,6 +99,7 @@ def reset_for_tests() -> None:
     with _lock:
         _import_failed = False
         _last_fetch_attempt.clear()
+        _in_flight.clear()
         _missing_provider.clear()
         if _real_resolver is not None:
             _resolver = _real_resolver
@@ -192,16 +195,31 @@ def _native_rates(provider: str, *, allow_fetch: bool) -> dict[str, dict[str, An
     if resolver is None:
         return {}
     with _lock:
+        pending = _in_flight.get(profile_key)
         last = _last_fetch_attempt.get(profile_key)
         fresh = last is not None and (time.monotonic() - last) < NATIVE_TTL_SECONDS
-        need_fetch = allow_fetch and not fresh
+        need_fetch = pending is None and allow_fetch and not fresh
         if need_fetch:
-            _last_fetch_attempt[profile_key] = time.monotonic()
+            pending = _in_flight[profile_key] = Future()
+
+    # A report memoises misses too. Share the active refresh instead of
+    # consulting a still-empty host cache. Neither waits nor I/O hold _lock.
+    if pending is not None and not need_fetch:
+        return pending.result()
+
+    rows = {}
     try:
-        return resolver(key, cached_only=not need_fetch) or {}
+        rows = resolver(key, cached_only=not need_fetch) or {}
     except Exception:
         # Transient: retry after the TTL window.
-        return {}
+        pass
+    finally:
+        if need_fetch:
+            pending.set_result(rows)
+            with _lock:
+                _last_fetch_attempt[profile_key] = time.monotonic()
+                del _in_flight[profile_key]
+    return rows
 
 
 def _row_rate(provider: str, model: str, row: dict[str, Any], as_of: str) -> Optional[NativeRate]:

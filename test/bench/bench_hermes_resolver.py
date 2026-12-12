@@ -22,6 +22,24 @@ from hermes_constants import hermes_home_key
 
 from wolfmark_ledger import analytics, economics, provider_native
 
+# Enforce cache-only access even if the throttle key changes again. Check
+# outside the resolver too, since the adapter catches resolver exceptions.
+native_pricing = hp.get_native_model_pricing
+fetch_attempts = []
+cache_hits = []
+
+
+def offline_pricing(provider, *, cached_only):
+    if not cached_only:
+        fetch_attempts.append(provider)
+        return {}
+    rows = native_pricing(provider, cached_only=True)
+    if rows:
+        cache_hits.append(provider)
+    return rows
+
+
+hp.get_native_model_pricing = offline_pricing
 stub = types.ModuleType("hermes_cli.models")
 stub.normalize_provider = lambda p: (p or "openrouter").strip().lower()
 stub._pricing_profile_key = hermes_home_key
@@ -40,7 +58,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plans = pf.build_plans()
     for rep in range(3):
         provider_native.reset_for_tests()
-        provider_native._last_fetch_attempt["nous"] = time.monotonic()
+        provider_native._last_fetch_attempt[(provider_native.hermes_home(), "nous")] = time.monotonic()
         for name, fn in [
             (
                 "analytics",
@@ -65,11 +83,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 ),
             ),
         ]:
+            cache_hits.clear()
             t = time.perf_counter()
             c = time.process_time()
             out = fn()
             wall = time.perf_counter() - t
             cpu = time.process_time() - c
+            if fetch_attempts or "nous" not in cache_hits:
+                raise AssertionError("expected synthetic cached Nous pricing without any fetch")
             print(
                 json.dumps(
                     {
