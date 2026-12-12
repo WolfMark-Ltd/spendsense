@@ -1,4 +1,4 @@
-"""Offline benchmark: python bench/bench_hermes_resolver.py SOURCE_ROOT HERMES_SOURCE.
+"""Offline benchmark: python test/bench/bench_hermes_resolver.py SOURCE_ROOT HERMES_SOURCE.
 
 Uses Hermes cached-only pricing with synthetic seeded rows and profile.
 The Hermes models module is stubbed for provider normalisation and profile
@@ -15,13 +15,31 @@ import types
 from pathlib import Path
 
 root = Path(sys.argv[1])
-sys.path[:0] = [str(root), str(root / "bench"), sys.argv[2]]
+sys.path[:0] = [str(root), str(root / "test" / "bench"), sys.argv[2]]
 import hermes_cli.models_pricing as hp
 import perf_fixture as pf
 from hermes_constants import hermes_home_key
 
 from wolfmark_ledger import analytics, economics, provider_native
 
+# Enforce cache-only access even if the throttle key changes again. Check
+# outside the resolver too, since the adapter catches resolver exceptions.
+native_pricing = hp.get_native_model_pricing
+fetch_attempts = []
+cache_hits = []
+
+
+def offline_pricing(provider, *, cached_only):
+    if not cached_only:
+        fetch_attempts.append(provider)
+        return {}
+    rows = native_pricing(provider, cached_only=True)
+    if rows:
+        cache_hits.append(provider)
+    return rows
+
+
+hp.get_native_model_pricing = offline_pricing
 stub = types.ModuleType("hermes_cli.models")
 stub.normalize_provider = lambda p: (p or "openrouter").strip().lower()
 stub._pricing_profile_key = hermes_home_key
@@ -40,7 +58,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plans = pf.build_plans()
     for rep in range(3):
         provider_native.reset_for_tests()
-        provider_native._last_fetch_attempt["nous"] = time.monotonic()
+        provider_native._last_fetch_attempt[(provider_native.hermes_home(), "nous")] = time.monotonic()
         for name, fn in [
             (
                 "analytics",
@@ -65,11 +83,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 ),
             ),
         ]:
+            cache_hits.clear()
             t = time.perf_counter()
             c = time.process_time()
             out = fn()
             wall = time.perf_counter() - t
             cpu = time.process_time() - c
+            if fetch_attempts or "nous" not in cache_hits:
+                raise AssertionError("expected synthetic cached Nous pricing without any fetch")
             print(
                 json.dumps(
                     {

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest import mock
 
 from wolfmark_ledger import monitoring, store
 from wolfmark_ledger.pricing import Catalogue, Rate
@@ -42,6 +43,11 @@ class MonitoringTestCase(unittest.TestCase):
         self.events = Path(self.scratch.name) / "usage.db"
         self.home = Path(self.scratch.name) / "hermes-home"
         self.store_file = Path(self.scratch.name) / "memberships.json"
+        self.slot_counts = {}
+        slots = mock.patch("wolfmark_ledger.discovery._slot_counts",
+                           side_effect=lambda home: self.slot_counts.get(home, {}))
+        slots.start()
+        self.addCleanup(slots.stop)
 
     def create_events(self, rows=()):
         with closing(sqlite3.connect(self.events)) as conn, conn:
@@ -54,9 +60,10 @@ class MonitoringTestCase(unittest.TestCase):
                 conn.execute(f"INSERT INTO calls ({','.join(columns)}) VALUES "
                              f"({','.join('?' for _ in columns)})", list(values.values()))
 
-    def write_auth(self, pool):
-        self.home.mkdir(parents=True, exist_ok=True)
-        (self.home / "auth.json").write_text(json.dumps({"credential_pool": pool}))
+    def set_slots(self, pool):
+        target = self.home
+        self.slot_counts[target] = {route: len(entries) for route, entries in pool.items()}
+
 
     def write_store(self, accounts):
         self.store_file.write_text(json.dumps({"version": 1, "accounts": accounts}))
@@ -146,7 +153,7 @@ class SignalsTests(MonitoringTestCase):
         self.assertFalse(monitoring.has_signals(None))
 
     def test_populated_stores_yield_signals(self):
-        self.write_auth({"anthropic": [{"id": "one"}]})
+        self.set_slots({"anthropic": [{"id": "one"}]})
         self.create_events([{"provider": "anthropic", "model": "claude-sonnet"}])
         self.write_store([{"id": "a1", "family": "demo", "plan_id": "demo.basic"}])
         signals = monitoring.local_signals(
@@ -283,7 +290,7 @@ class EmptyStateTests(MonitoringTestCase):
 
 class NewsViewTests(MonitoringTestCase):
     def test_view_composes_payload_relevance_and_empty_state(self):
-        self.write_auth({"acme": [{"id": "one"}]})
+        self.set_slots({"acme": [{"id": "one"}]})
         self.create_events([{"provider": "acme", "model": "beta"}])
         monitoring.maybe_refresh_local(
             data_dir=self.data, catalogue=book([("acme", "alpha", Rate(1.0, 2.0))]),
@@ -304,7 +311,7 @@ class NewsViewTests(MonitoringTestCase):
         self.assertEqual(set(view["sources"]), set(monitoring.SOURCE_KINDS))
 
     def test_count_matches_personalised_items_for_aliased_routes(self):
-        self.write_auth({"openai-codex": [{"id": "one"}]})
+        self.set_slots({"openai-codex": [{"id": "one"}]})
         self.create_events([{"provider": "openai-codex", "model": "beta"}])
         monitoring.maybe_refresh_local(
             data_dir=self.data, catalogue=book([("openai", "alpha", Rate(1.0, 2.0))]),

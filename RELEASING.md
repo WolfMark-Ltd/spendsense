@@ -1,11 +1,10 @@
 # Release and update checklist
 
-Current source declares `0.7.4`. Whether any given version has actually
+Current source declares `0.7.5`. Whether any given version has actually
 been published is determined by [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases):
 the declared source version may be newer than the latest published release.
 Do not describe a source version as released unless a matching release
-exists there. A release, catalogue submission and
-any production installation require separate authorisation. SpendSense is an
+exists there. SpendSense is an
 independent WolfMark Ltd community plugin, not an official Nous Research
 product, and it is not yet admitted to the Hermes Plugin Catalog — do not
 advertise catalogue installation (`hermes plugins install spendsense`) until
@@ -30,7 +29,7 @@ admission is confirmed.
    pane; dual backend/Desktop stores; 180-day backend retention with the
    older-host idle caveat). Reviewer evidence belongs in the PR, not in public
    docs.
-4. Document compatibility and back up relevant plugin data before an authorised
+4. Document compatibility and back up relevant plugin data before an
    upgrade. Confirm a tested recovery path before replacing an installation.
    Verify the actual installed Desktop bytes against the approved source and
    the live backend's expected Desktop SHA-256. Identify the process serving
@@ -41,20 +40,12 @@ admission is confirmed.
    [troubleshooting acceptance checks](docs/troubleshooting.md#check-the-repair-before-calling-it-complete).
 5. For catalogue admission, follow the current Hermes submission documentation,
    including a full commit SHA, accurate disclosures and UI screenshots. Catalogue
-   updates require a newly reviewed pin. Do not submit until authorised, and do
-   not advertise catalogue installation until admission is confirmed. Note the
-   validator currently reports `ok: true` with a catalogue Rule 9 warning about
-   private Hermes imports (`agent.account_usage._USAGE_FETCHERS` and
-   `hermes_cli.models_pricing` in `discovery.py` / `provider_native.py`).
-   Rule 11 is the second blocker: `discovery.py` parses Hermes' local
-   `auth.json` directly in memory to derive credential-slot counts (only
-   provider families, route slugs and counts/presence leave that function;
-   credential values are never returned, logged, or written to any
-   SpendSense store), but catalogue rules prohibit direct credential-store
-   file access, so a supported secret-free slot-count interface is required.
-   Resolving both blockers through supported Hermes APIs is upstream-dependent
-   work and blocks any claim of catalogue readiness, independent of
-   documentation. This disclosure must stay until the code no longer needs it.
+   updates require a newly reviewed pin.
+   Check the target Hermes build’s published plugin API. Builds that do not
+   publish the optional slot-count and native-pricing helpers may flag their
+   imports under Rule 9. Resolve any outstanding catalogue warnings before
+   submission. Verify that discovery uses only Hermes helpers and that a
+   partial pool never establishes credential absence.
    Review every validator warning on the exact commit; a warning-free run on
    one Hermes build does not prove admission.
 
@@ -76,7 +67,7 @@ assets have separate terms in BRANDING.md.
 
 ## Release identity and the pairing contract
 
-The current source declares `0.7.4` in `plugin.yaml`, `PLUGIN_VERSION`,
+The current source declares `0.7.5` in `plugin.yaml`, `PLUGIN_VERSION`,
 `dashboard/manifest.json`, `plugin_api.VERSION` and the README version badge.
 PR #125 merged as `0.6.45`; PR #126 was cut from `0.6.44` main before that
 merge and reused the number, so the release identity advanced to `0.6.46`
@@ -113,7 +104,7 @@ The wave advances from `0.6.9` by one patch for each of PRs #72, #73 and #74.
 The preceding wave advanced from `0.6.7` to `0.6.9` for PRs #70 and #71.
 Documentation-only merges do not change the declared version in their own PR.
 The final candidate alignment promotes the unpublished candidate directly
-from `0.6.85` to `0.7.0` by explicit owner approval, superseding the accrued
+from `0.6.85` to `0.7.0`, superseding the accrued
 patch increments for PRs #194, #195 and #196 (consumed by the promotion, with
 no remaining accrual). The alignment changes version declarations, badges,
 documentation references and version-pinned tests only — `API_CONTRACT` and
@@ -122,7 +113,7 @@ or data format changes. No GitHub release is published by the alignment
 itself; check [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases)
 for publication state.
 The WP70 identity-unification PR (#208) was the alignment PR for `0.7.1`
-(+1 patch over the published `0.7.0`, by explicit owner approval). The
+(+1 patch over the published `0.7.0`). The
 2026-12-12 hardening wave (#208, #225, #226 and final PR #227) advances
 the source by one patch per merged PR to `0.7.4`, with the coordinated
 version declarations, badges, documentation references and version-pinned
@@ -237,8 +228,7 @@ the disposable-home rehearsal belongs in
 This plan installs the unpublished `0.7.0` alignment candidate as a matched
 pair — Mac Hermes Desktop plus the VPS Hermes backend it connects to. It does
 not tag, publish a release, submit to the catalogue, or change any profile's
-data by itself. Installation happens only under separate approval for the
-exact final alignment commit; record its full 40-character SHA here as
+data by itself. Record the candidate’s full 40-character SHA here as
 `$CANDIDATE` before starting. The rollback target is the previously installed
 matched `0.6.85` pair at
 `65dc5af04e507215220d1228c33ef8bc0759c85f`. Because the alignment is

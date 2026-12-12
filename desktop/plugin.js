@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spendsense'
-const PLUGIN_VERSION = '0.7.4'
+const PLUGIN_VERSION = '0.7.5'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 5
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -165,7 +165,7 @@ function validRates(r) {
  *
  * WHY this exists: Hermes only fetches LIVE pricing for openrouter / nous /
  * ai-gateway / novita / deepinfra / fireworks / kilocode
- * (hermes_cli/models_pricing.py::_PRICING_FETCHERS). Every other provider —
+ * (Hermes provider-native pricing). Every other provider —
  * notably subscription/OAuth routes like github-copilot — gets `pricing: {}`
  * in `model.options`.
  *
@@ -10205,6 +10205,7 @@ function membershipErrorKind(error) {
   if (/entitlement_write_uncertain/i.test(raw)) return { kind: 'entitlement_write_uncertain', status }
   if (/membership_write_uncertain/i.test(raw)) return { kind: 'membership_write_uncertain', status }
   if (/store_unreadable|store_busy/i.test(raw)) return { kind: 'storage', status }
+  if (/hermes_account_discovery_unavailable/.test(raw)) return { kind: 'discovery_unavailable', status }
   if (status === 401 || /unauthori|sign in/i.test(raw)) return { kind: 'auth', status }
   if (/plugin not found|no such plugin/i.test(raw)) return { kind: 'namespace', status }
   if (status === 409 || /conflict/i.test(raw)) return { kind: 'conflict', status }
@@ -10224,6 +10225,7 @@ function membershipErrorText(error, operation = 'read', t = needsAttentionEn) {
   if (kind === 'entitlement_write_uncertain') return t('memErrEntitlementWriteUncertain')
   if (kind === 'membership_write_uncertain') return t('memErrMembershipWriteUncertain')
   if (kind === 'storage') return t('memErrStorage')
+  if (kind === 'discovery_unavailable') return t('memErrDiscoveryUnavailable')
   if (kind === 'auth') return t('memErrAuth')
   if (kind === 'namespace') return t('memErrNamespace')
   if (kind === 'conflict') return t('memErrConflict')
@@ -12221,16 +12223,24 @@ function MembershipsPage() {
         $membershipSnapshot.set({ identity: membershipDataIdentity(captured), readActivation: captured, accounts: result.accounts, at: Date.now(),
                                   store: result.store || null, notes: result.notes || [] })
       }
-      const summary = t('memDiscovered', result.discovered ?? 0, result.added?.length ?? 0, result.updated?.length ?? 0)
+      const inventoryDown = result?.native_inventory === 'unavailable'
+      const summary = inventoryDown ? t('memErrDiscoveryUnavailable')
+        : t('memDiscovered', result.discovered ?? 0, result.added?.length ?? 0, result.updated?.length ?? 0)
       $membershipNative.set(true)
       try {
         const payload = await queryClient.fetchQuery({ ...membershipQuery(true, captured, generation, operation), staleTime: 0 })
         const dataId = membershipDataIdentity(captured)
         if (!membershipOperationCurrent(captured, operation) ||
-            payload.read !== (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) return
+            payload.read !== (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) {
+          // A newer read already supplied the accounts; still surface that
+          // discovery itself was unavailable (no-op when this operation went
+          // stale, since the notice setter checks currency too).
+          if (inventoryDown) setMembershipNotice(captured, 'warn', summary, operation)
+          return
+        }
         $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
                                   at: payload.at, store: payload.store, notes: payload.notes })
-        setMembershipNotice(captured, 'good', summary, operation)
+        setMembershipNotice(captured, inventoryDown ? 'warn' : 'good', summary, operation)
       } catch (readError) {
         setMembershipNotice(captured, 'warn',
           t('memRefreshedUnreadable', summary, membershipErrorText(readError, 'read', t)), operation)
@@ -17458,6 +17468,7 @@ const I18N = {
     memErrMissingClear: 'That mark is no longer there — it may have been cleared in another window.',
     memErrMissingWrite: 'This account is no longer in the store for this connection. Reload the pane.',
     memErrMissingNone: 'No memberships were recorded for this connection yet.',
+    memErrDiscoveryUnavailable: 'Hermes account discovery is unavailable. You can still refresh saved accounts.',
     memErrBackend: 'The backend answered with an error. Nothing was changed; retry once, then check its log.',
     memErrTimeout: 'The backend did not answer in time. Nothing was changed; retry when the connection settles.',
     memErrBridge: 'This Desktop build has no plugin backend bridge, so memberships cannot be read.',
@@ -18301,7 +18312,7 @@ const I18N = {
     settingsNavLabel: 'On this page',
     settingsPrivacyHeading: 'External data and privacy',
     settingsPrivacyP1: 'SpendSense makes no direct HTTP pricing requests. It reads Hermes model-pricing metadata when available and falls back to its bundled offline rate snapshot. Membership plans are bundled; user-defined plans stay in your plugin data.',
-    settingsPrivacyP2: 'Automatic Hermes model-options refresh is off by default. When enabled, the live pane asks Hermes for current options on session/model changes and every 15 minutes. Hermes may refresh public models.dev metadata or make authenticated requests to configured provider endpoints using credentials it manages. Membership discovery parses Hermes authentication storage to count configured credential slots; it does not return or log credential values.',
+    settingsPrivacyP2: 'Automatic Hermes model-options refresh is off by default. When enabled, the live pane asks Hermes for current options on session/model changes and every 15 minutes. Hermes may refresh public models.dev metadata or make authenticated requests to configured provider endpoints using credentials it manages. Membership discovery counts configured credential slots through Hermes metadata interfaces. Where the host has no metadata API, discovery reports saved accounts only; it never reads credential files and does not return or log credential values.',
     settingsPrivacyP3: 'SpendSense stores accounting metadata, membership choices, fee history, custom plan details, and optional user-reported exhaustion marks. It does not collect prompts, responses or telemetry. The plugin backend uses its existing profile-specific plugin data.',
     settingsPrivacyP4: 'With automatic refresh off, the plugin uses options already cached in this Desktop session and bundled rates. If a route is uncertain, it may use a clearly labelled fallback estimate or remain unpriced; it is never presented as a confirmed provider price. Account discovery and account readings remain user-triggered.',
     settingsPricingHeading: 'Pricing provenance and freshness',
@@ -19335,6 +19346,7 @@ const I18N = {
     memErrMissingClear: '那个标记已经不在了——可能已在另一个窗口清除。',
     memErrMissingWrite: '该连接的会员库里已经没有这个账户，请重新加载面板。',
     memErrMissingNone: '该连接还没有记录任何会员。',
+    memErrDiscoveryUnavailable: 'Hermes 账户发现暂不可用。你仍可刷新已保存的账户。',
     memErrBackend: '后端返回了错误。没有任何内容被更改；请重试一次，再查看它的日志。',
     memErrTimeout: '后端没有及时响应。没有任何内容被更改；等连接稳定后重试。',
     memErrBridge: '该 Desktop 版本没有插件后端桥，会员无法读取。',
@@ -20174,7 +20186,7 @@ const I18N = {
     settingsNavLabel: '本页导航',
     settingsPrivacyHeading: '外部数据与隐私',
     settingsPrivacyP1: 'SpendSense 不直接发起 HTTP 价格请求。它在可用时读取 Hermes 模型价格元数据，并回退到内置离线单价快照。会员方案为内置方案；自定义方案保留在您的插件数据中。',
-    settingsPrivacyP2: 'Hermes 模型选项自动刷新默认关闭。开启后，实时面板将在会话/模型变化时及每 15 分钟向 Hermes 请求当前选项。Hermes 可能刷新公开 models.dev 元数据，或使用其管理的凭据向已配置的供应商端点发起认证请求。会员发现会解析 Hermes 认证存储以统计已配置的凭据槽位；不会返回或记录凭据值。',
+    settingsPrivacyP2: 'Hermes 模型选项自动刷新默认关闭。开启后，实时面板将在会话/模型变化时及每 15 分钟向 Hermes 请求当前选项。Hermes 可能刷新公开 models.dev 元数据，或使用其管理的凭据向已配置的供应商端点发起认证请求。会员发现通过 Hermes 元数据接口统计已配置的凭据槽位；在没有元数据接口的主机上，只报告已保存的账户；从不读取凭据文件，也不会返回或记录凭据值。',
     settingsPrivacyP3: 'SpendSense 存储记账元数据、会员选择、费用历史、自定义方案详情，以及可选的用户上报耗尽标记。不收集提示词、回复或遥测数据。插件后端使用其现有的按配置文件隔离的插件数据。',
     settingsPrivacyP4: '关闭自动刷新后，插件使用此桌面会话中已缓存的选项与内置单价。若某线路不确定，可能使用明确标注的回退估算或保持未定价；绝不会将其呈现为已确认的供应商价格。账户发现与账户读取仍由用户触发。',
     settingsPricingHeading: '价格溯源与新鲜度',
