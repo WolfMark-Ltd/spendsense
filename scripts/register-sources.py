@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOGUE = ROOT / "catalogue"
+sys.path.insert(0, str(ROOT))
+from wolfmark_ledger.generator_output import publish  # noqa: E402
 
 #: Evidence kind per source. The vocabulary is closed so a check can reason about
 #: what a source can and cannot establish.
@@ -321,9 +324,13 @@ def main() -> int:
         print("ERROR unresolved citations:", sorted(missing))
         return 1
     if args.write:
-        (CATALOGUE / "sources.json").write_text(
-            json.dumps(register, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-            encoding="utf-8")
+        try:
+            publish((
+                CATALOGUE / "sources.json",
+                json.dumps(register, indent=2, sort_keys=True, ensure_ascii=False) + "\n"))
+        except OSError as exc:
+            print(f"register-sources: {exc}; register not written", file=sys.stderr)
+            return 1
         print("written catalogue/sources.json")
     return 0
 
