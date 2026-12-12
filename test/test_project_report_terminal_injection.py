@@ -1,20 +1,11 @@
-"""Project and usage reports must not carry terminal controls into Copy or Save.
+"""Recorded workspace and endpoint data stay raw in analytics and safe in digest Markdown.
 
-A workspace path is recorded from the Hermes session, and a custom endpoint's
-model id and provider are recorded from the completion hook. Projects and the
-usage digest then put those strings into Markdown that Copy and Save write
-unchanged, and the projects CSV and model explorer CSV write the same strings.
-C0 and C1 controls, including ESC, are still raw bytes. These tests fail while
-that is true and pass once every such character is written as a visible
-``\\xNN`` escape (the same form as ``terminal_text.escape_controls``) after
-project-name and model-display formatting. Newline stays the line break of the
-assembled file. The Desktop ledger CSV is not covered.
+Desktop Markdown and CSV exports are exercised in digest.test.mjs.
 """
 from __future__ import annotations
 
 import json
 import sqlite3
-import subprocess
 import tempfile
 import time
 import unittest
@@ -28,7 +19,6 @@ from wolfmark_ledger.digest import build_digest
 from wolfmark_ledger.membership import load_plan_catalogue
 from wolfmark_ledger.pricing import Catalogue
 
-ROOT = Path(__file__).resolve().parent.parent
 CONTROLS = "".join(chr(code) for code in (*range(32), 127, *range(0x80, 0xA0)))
 PLANS = load_plan_catalogue({
     "catalogue_version": "test.1",
@@ -77,7 +67,7 @@ class ProjectReportTerminalInjectionTests(unittest.TestCase):
                 session_id=session_id, api_request_id=session_id,
                 usage={"input_tokens": 10, "output_tokens": 5}, **kwargs)
 
-    def test_copy_save_and_csv_escape_controls_from_workspace_and_endpoint(self):
+    def test_digest_escapes_controls_from_workspace_and_endpoint(self):
         snap = f"/snap/real{CONTROLS}evil"
         live = f"/live/real{CONTROLS}evil"
         model = f"demo{CONTROLS}name"
@@ -108,107 +98,9 @@ class ProjectReportTerminalInjectionTests(unittest.TestCase):
             now=now, days=30, lang="en", event_db_path=self.events,
             state_db_path=self.state, membership_path=self.memberships, plans=PLANS,
             profiles_path=self.profiles, catalogue=book)
-        rendered = self._render_desktop(payload)
-        texts = {
-            "digest markdown": digest["markdown"],
-            "project markdown": rendered["markdown"],
-            "projects csv": rendered["projectsCsv"],
-            "explorer csv": rendered["explorerCsv"],
-        }
-        for label, text in texts.items():
-            with self.subTest(export=label):
-                if label == "projects csv":
-                    self.assertIn("/snap/real", text)
-                    self.assertIn("/live/real", text)
-                    self.assertIn("evil", text)
-                elif label == "explorer csv":
-                    self.assertIn("demo", text)
-                    self.assertIn("name", text)
-                    self.assertIn("route", text)
-                    self.assertIn("id", text)
-                else:
-                    folded = text.lower() if label == "project markdown" else text
-                    self.assertIn("demo", folded)
-                    self.assertIn("name", text)
-                    self.assertIn("route", text)
-                    self.assertIn("id", text)
-                    self.assertIn("/snap/real", text)
-                    self.assertIn("/live/real", text)
-                    self.assertIn("evil", text)
-                self.assertEqual(_raw_controls(text), [], label)
-                missing = [_visible(ord(char)) for char in CONTROLS if _visible(ord(char)) not in text]
-                self.assertEqual(missing, [], label)
-
-    def _render_desktop(self, payload: dict) -> dict[str, str]:
-        payload_path = self.dir / "payload.json"
-        script_path = self.dir / "render.mjs"
-        payload_path.write_text(json.dumps(payload), encoding="utf-8")
-        script_path.write_text(_RENDER_JS, encoding="utf-8")
-        completed = subprocess.run(
-            ["node", str(script_path), str(payload_path), str(ROOT / "desktop" / "plugin.js")],
-            cwd=ROOT, capture_output=True, text=True, timeout=30)
-        if completed.returncode != 0:
-            raise AssertionError(completed.stderr or completed.stdout)
-        return json.loads(completed.stdout)
-
-
-_RENDER_JS = r"""
-import { readFileSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-
-const src = readFileSync(process.argv[3], 'utf8')
-const stub = `
-const atom = v => { let s = v; return { get: () => s, set: n => { s = n }, listen: () => () => {} } }
-const gatewayActivationEpoch = () => 1
-const computed = (stores, cb) => {
-  const list = Array.isArray(stores) ? stores : [stores]
-  return { get: () => cb(...list.map(s => s.get())), listen: () => () => {} }
-}
-const noop = () => null
-const Badge = noop, Button = noop, Codicon = noop, SegmentedControl = noop, Tip = noop
-const cn = (...a) => a.filter(Boolean).join(' ')
-const host = { state: { focusedSessionId: { get: () => null, listen: () => () => {} }, focusedStoredSessionId: { get: () => null, listen: () => () => {} }, profile: { get: () => '' }, focusedSessionProfile: { get: () => '' } }, notify() {}, navigate() {}, request: async () => null }
-const useEffect = noop, useState = v => [v, noop]
-const useRef = initial => ({ current: initial })
-const queryClient = { fetchQuery: async q => q.queryFn(), getQueryData: () => null }
-const usePluginI18n = noop, useQuery = noop, useValue = noop
-const jsx = noop, jsxs = noop
-`
-const body = src
-  .replace(/import \{[\s\S]*?\} from '@hermes\/plugin-sdk'\n/, stub)
-  .replace(/import \{[^}]*\} from 'react'\n/, '')
-  .replace(/import \{ jsx, jsxs \} from 'react\/jsx-runtime'\n/, '')
-  + '\nexport const __terminalProbe = { downloadProjectsCsv, projectName }\n'
-const dir = dirname(process.argv[2])
-const file = join(dir, 'plugin.mjs')
-writeFileSync(file, body)
-const loaded = await import(pathToFileURL(file).href)
-const S = loaded.__test
-const probe = loaded.__terminalProbe
-const data = JSON.parse(readFileSync(process.argv[2], 'utf8'))
-const en = S.I18N.en
-const t = (key, ...args) => {
-  const value = en[key]
-  return typeof value === 'function' ? value(...args) : value
-}
-const report = S.projectReport(data, 30, t)
-const captured = []
-// Blob URLs are stubs. Run their cleanup immediately.
-globalThis.setTimeout = callback => callback()
-globalThis.Blob = class Blob { constructor(parts) { captured.push(parts.map(part => String(part)).join('')) } }
-globalThis.URL = { createObjectURL() { return 'blob:project-report' }, revokeObjectURL() {} }
-globalThis.document = {
-  createElement() { return { click() {}, remove() {} } },
-  body: { appendChild() {} }
-}
-probe.downloadProjectsCsv(data, t)
-if (captured.length !== 1) throw new Error('projects CSV was not built')
-const explorer = S.analyticsExplorerCsv(data.by_model || [])
-process.stdout.write(JSON.stringify({
-  markdown: report.markdown,
-  projectsCsv: captured[0],
-  explorerCsv: explorer
-}))
-"""
+        text = digest["markdown"]
+        for marker in ("demo", "name", "route", "id", "/snap/real", "/live/real", "evil"):
+            self.assertIn(marker, text)
+        self.assertEqual(_raw_controls(text), [])
+        for char in CONTROLS:
+            self.assertIn(_visible(ord(char)), text)
