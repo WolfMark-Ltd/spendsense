@@ -1553,7 +1553,7 @@ test('the open-ledger button routes to the ledger from the live meter', async ()
   } finally {
     host.navigate = orig
   }
-  assert.deepEqual(seen, ['/spend-sense'])
+  assert.deepEqual(seen, ['/spendsense'])
   assert.equal([...container.querySelectorAll('button')].some(el => el.textContent === 'readBenefitUsageLink'), false,
     'the pane has no redundant Usage link')
   host.navigate = orig
@@ -1580,7 +1580,7 @@ test('the empty state offers the ledger action', async () => {
   } finally {
     host.navigate = orig
   }
-  assert.deepEqual(seen, ['/spend-sense'])
+  assert.deepEqual(seen, ['/spendsense'])
 })
 
 test('the meter stylesheet pins the compact container rules', () => {

@@ -1,4 +1,4 @@
-"""Optional central membership-plan catalogue ("Spend Sense Live Updates").
+"""Optional central membership-plan catalogue ("SpendSense Live Updates").
 
 Mirrors the Model News central-feed discipline from :mod:`wolfmark_ledger.news`
 one level down: the bundled ``catalogue/plans.json`` is always the default,
@@ -201,12 +201,12 @@ def queue_due_refresh(*, data_dir: Optional[Path | str] = None) -> bool:
         _BACKGROUND_REFRESHES.add(key)
     try:
         thread = Thread(target=_background_refresh, args=(key, data_dir),
-                        name="spend-sense-plans-refresh", daemon=True)
+                        name="spendsense-plans-refresh", daemon=True)
         thread.start()
     except Exception:  # noqa: BLE001 - a refresh must never fail the cached read
         with _BACKGROUND_LOCK:
             _BACKGROUND_REFRESHES.discard(key)
-        log.warning("spend-sense: plans background refresh could not start")
+        log.warning("spendsense: plans background refresh could not start")
         return False
     return True
 
@@ -217,7 +217,7 @@ def _background_refresh(key: str, data_dir: Optional[Path | str]) -> None:
     try:
         fetch_central(data_dir=data_dir)
     except Exception:  # noqa: BLE001 - preserve the local catalogue on every failure
-        log.warning("spend-sense: plans background refresh failed")
+        log.warning("spendsense: plans background refresh failed")
     finally:
         with _BACKGROUND_LOCK:
             _BACKGROUND_REFRESHES.discard(key)
@@ -279,7 +279,7 @@ def fetch_central(*, data_dir: Optional[Path | str] = None,
             fetched = {"book": book, "problems": problems}
         except Exception as exc:  # noqa: BLE001 - any fetch failure keeps bundled plans working
             failure = exc
-            log.warning("spend-sense: plans feed fetch failed: %s", exc)
+            log.warning("spendsense: plans feed fetch failed: %s", exc)
         with _locked(target):
             if failure is not None:
                 current = load_cache(target)

@@ -2,7 +2,7 @@
 
 Phase A found the failure mode this guards: the Desktop resolves a contributed
 route with `.find()` over every `routes` contribution, first match wins. Two
-plugins claiming `/spend-sense` means the first-loaded page keeps the path, the
+plugins claiming `/spendsense` means the first-loaded page keeps the path, the
 second page is unreachable, and the winning page then calls its own namespace
 against whichever backend is selected — which is how a `-test` backend answered
 `404 {"detail":"Plugin not found"}` for a pane the user believed was the test one.
@@ -48,7 +48,7 @@ class TestBuildIdentity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.out = Path(cls.tmp.name) / "spend-sense-test"
+        cls.out = Path(cls.tmp.name) / "spendsense-test"
         cls.production_hash = sha(PRODUCTION)
         result = subprocess.run([sys.executable, str(BUILD), "--out", str(cls.out)],
                                 capture_output=True, text=True, timeout=180)
@@ -99,13 +99,13 @@ class TestBuildIdentity(unittest.TestCase):
 
     # -- identity the app routes and the user reads ------------------------
     def test_the_id_differs(self):
-        self.assertEqual(declared_id(self.release), "spend-sense")
-        self.assertEqual(declared_id(self.source), "spend-sense-test")
+        self.assertEqual(declared_id(self.release), "spendsense")
+        self.assertEqual(declared_id(self.source), "spendsense-test")
 
     def test_the_route_path_differs(self):
         # The one that actually caused the Phase A failure.
-        self.assertEqual(declared_route(self.release), "/spend-sense")
-        self.assertEqual(declared_route(self.source), "/spend-sense-test")
+        self.assertEqual(declared_route(self.release), "/spendsense")
+        self.assertEqual(declared_route(self.source), "/spendsense-test")
         self.assertNotEqual(declared_route(self.source), declared_route(self.release))
 
     def test_every_visible_label_differs(self):
@@ -127,22 +127,48 @@ class TestBuildIdentity(unittest.TestCase):
     def test_the_route_is_used_consistently(self):
         # The route constant drives the matcher, the navigate call, the page data
         # and the nav data; a half-renamed route would strand the page.
-        self.assertEqual(self.source.count("const LEDGER_ROUTE = '/spend-sense-test'"), 1)
+        self.assertEqual(self.source.count("const LEDGER_ROUTE = '/spendsense-test'"), 1)
         self.assertGreaterEqual(self.source.count("LEDGER_ROUTE"), 4)
-        self.assertNotIn("'/spend-sense'", self.source)
+        self.assertNotIn("'/spendsense'", self.source)
+
+    def test_legacy_compatibility_identities_are_scoped_to_the_test_build(self):
+        # A test build must neither redirect the production legacy route nor
+        # copy the production pre-unification storage namespace.
+        self.assertIn("const LEGACY_LEDGER_ROUTE = '/spendsense-test-legacy'", self.source)
+        self.assertIn("const LEGACY_STORAGE_ID = 'spendsense-test-legacy'", self.source)
+        self.assertNotIn("const LEGACY_LEDGER_ROUTE = '/spend-sense'", self.source)
+        self.assertNotIn("const LEGACY_STORAGE_ID = 'spend-sense'", self.source)
+        backend_store = (self.out / "wolfmark_ledger" / "store.py").read_text(encoding="utf-8")
+        self.assertIn('LEGACY_PLUGIN_NAME = "spendsense-test-legacy"', backend_store)
+        self.assertNotIn('LEGACY_PLUGIN_NAME = "spend-sense"', backend_store)
+
+    def test_production_identities_cannot_be_test_ids(self):
+        # Claiming spend-sense as a test id would point the generated
+        # backend at the retained production legacy stores. A "-legacy"
+        # suffix is likewise reserved: "<id>-legacy" is every build's
+        # compatibility namespace, so it must never be another build's
+        # primary id (erase would cross-delete between shared profiles).
+        for reserved in ("spendsense", "spend-sense", "spendsense-phase-b-legacy"):
+            with tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(
+                    [sys.executable, str(BUILD), "--out", str(Path(directory) / "out"),
+                     "--test-id", reserved],
+                    capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(result.returncode, 0, reserved)
+                self.assertIn("distinct safe plugin name", result.stdout + result.stderr)
 
     def test_a_custom_test_id_gets_its_own_route(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "custom-test-build"
             result = subprocess.run([sys.executable, str(BUILD), "--out", str(out),
-                                     "--test-id", "spend-sense-phase-b"],
+                                     "--test-id", "spendsense-phase-b"],
                                     capture_output=True, text=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stderr)
             source = (out / "desktop" / "plugin.js").read_text(encoding="utf-8")
-            self.assertEqual(declared_route(source), "/spend-sense-phase-b")
+            self.assertEqual(declared_route(source), "/spendsense-phase-b")
             manifest = json.loads((out / "dashboard" / "manifest.json").read_text())
-            self.assertEqual(manifest["tab"]["path"], "/spend-sense-phase-b")
-            self.assertEqual(manifest["name"], "spend-sense-phase-b")
+            self.assertEqual(manifest["tab"]["path"], "/spendsense-phase-b")
+            self.assertEqual(manifest["name"], "spendsense-phase-b")
 
     # -- the backend namespace follows the id ------------------------------
     def test_the_manifest_name_matches_the_plugin_id(self):
@@ -173,8 +199,8 @@ class TestBuildIdentity(unittest.TestCase):
     def test_dashboard_entry_uses_test_identity(self):
         manifest = json.loads((self.out / "dashboard" / "manifest.json").read_text())
         source = (self.out / "dashboard" / manifest["entry"]).read_text()
-        self.assertIn("registry.register('spend-sense-test'", source)
-        self.assertNotIn("registry.register('spend-sense'", source)
+        self.assertIn("registry.register('spendsense-test'", source)
+        self.assertNotIn("registry.register('spendsense'", source)
 
     def test_test_backend_storage_and_reset_are_separate(self):
         # All paths and sentinels are inside a new TemporaryDirectory.
@@ -194,17 +220,17 @@ def plugin_db(name, filename):
 ps.plugin_db = plugin_db
 sys.modules['plugins'] = plugins; sys.modules['plugins.plugin_storage'] = ps
 from wolfmark_ledger import store, membership_store, billing, user_data, news
-prod = home / 'plugin-data' / 'spend-sense'; prod.mkdir(parents=True)
+prod = home / 'plugin-data' / 'spendsense'; prod.mkdir(parents=True)
 for name in ('usage.db','memberships.json','membership-seats.json','billing-profiles.json','news-settings.json','news-local.json'):
     (prod / name).write_text('production sentinel')
-assert store.event_db_path() == home / 'plugin-data' / 'spend-sense-test' / 'usage.db'
+assert store.event_db_path() == home / 'plugin-data' / 'spendsense-test' / 'usage.db'
 store.connect_writer()
-assert seen == [('spend-sense-test','usage.db')]
-assert membership_store.store_path().parent.name == 'spend-sense-test'
-assert membership_store.seat_store_path().parent.name == 'spend-sense-test'
-assert billing.profiles_path().parent.name == 'spend-sense-test'
-assert news.settings_path().parent.name == 'spend-sense-test'
-assert news.items_path().parent.name == 'spend-sense-test'
+assert seen == [('spendsense-test','usage.db')]
+assert membership_store.store_path().parent.name == 'spendsense-test'
+assert membership_store.seat_store_path().parent.name == 'spendsense-test'
+assert billing.profiles_path().parent.name == 'spendsense-test'
+assert news.settings_path().parent.name == 'spendsense-test'
+assert news.items_path().parent.name == 'spendsense-test'
 news.save_settings(True)
 assert (store.event_db_path().parent / 'news-settings.json').exists()
 assert all((prod / name).read_text() == 'production sentinel' for name in ('news-settings.json','news-local.json'))

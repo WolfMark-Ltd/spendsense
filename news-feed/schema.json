@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://spendsense.wolfmark.co.uk/feed/v1/schema.json",
-  "title": "Spend Sense Model News feed",
+  "title": "SpendSense Model News feed",
   "description": "Public, user-agnostic model and subscription announcements. This feed must never contain user-specific information.",
   "type": "object",
   "required": ["version", "generated_at", "items"],

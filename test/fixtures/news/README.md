@@ -3,7 +3,7 @@
 Synthetic fixtures in exactly the shape `/news/refresh` (POST) returns today,
 used by `test/news-layout.test.mjs` to render the real `NewsPage` from
 `desktop/plugin.js`. **No real user data, no secrets, no network:** every
-model ID, price, plan and URL is invented; `announcements.spend-sense.example`
+model ID, price, plan and URL is invented; `announcements.spendsense.example`
 is a reserved-looking but non-existent host.
 
 ## How they were made

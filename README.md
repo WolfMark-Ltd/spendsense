@@ -1,27 +1,27 @@
 <!-- markdownlint-disable MD033 -->
 <p align="center">
-  <img src="assets/branding/spend-sense-hermes-catalog-v4-1200x600.png" alt="Spend Sense — a Hermes plugin by WolfMark" width="720" />
+  <img src="assets/branding/spendsense-hermes-catalog-v4-1200x600.png" alt="SpendSense — a Hermes plugin by WolfMark" width="720" />
 </p>
 
 <p align="center">
   <a href="https://github.com/WolfMark-Ltd/spendsense/actions/workflows/ci.yml"><img src="https://github.com/WolfMark-Ltd/spendsense/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/Hermes-%3E%3D0.22.5-informational" alt="Requires Hermes 0.22.5 or newer" />
   <img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="GPL-3.0 license" />
-  <img src="https://img.shields.io/badge/version-0.7.0-informational" alt="Version 0.7.0" />
+  <img src="https://img.shields.io/badge/version-0.7.1-informational" alt="Version 0.7.1" />
   <a href="https://coderabbit.ai"><img src="https://img.shields.io/coderabbit/prs/github/WolfMark-Ltd/spendsense?label=Reviewed%20by%20CodeRabbit&logo=coderabbit" alt="Reviewed by CodeRabbit" /></a>
   <a href="https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source"><img src="https://www.greptile.com/badge.svg" alt="Greptile: The War on Bugs" /></a>
   <a href="https://github.com/WolfMark-Ltd/spendsense"><img src="https://img.shields.io/github/stars/WolfMark-Ltd/spendsense?logo=github" alt="GitHub stars" /></a>
 </p>
 
-<h1 align="center">Spend Sense</h1>
+<h1 align="center">SpendSense</h1>
 
 <p align="center"><strong>What you pay. What you use. What it's worth.</strong></p>
 
-> **Independent community plugin by WolfMark Ltd — not an official Nous Research product.** SpendSense is open source (GPL-3.0) and installable today from [this GitHub repository](https://github.com/WolfMark-Ltd/spendsense). The version declared in this source tree is `0.7.0`. What has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) — the declared source version may be newer than the latest published release, so check that page before describing any version as released. SpendSense is not yet listed in the Hermes Plugin Catalog, so there is no catalogue installation to use yet. Installing from GitHub gets current source code: pin a full commit SHA for a known-good install, and follow the [quick-start guide](docs/quickstart.md). Back up your Hermes profile data before installing or upgrading. Found a bug or have an idea? [Open a GitHub issue](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose). Maintainers: see [RELEASING.md](RELEASING.md).
+> **Independent community plugin by WolfMark Ltd — not an official Nous Research product.** SpendSense is open source (GPL-3.0) and installable today from [this GitHub repository](https://github.com/WolfMark-Ltd/spendsense). The version declared in this source tree is `0.7.1`. What has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) — the declared source version may be newer than the latest published release, so check that page before describing any version as released. SpendSense is not yet listed in the Hermes Plugin Catalog, so there is no catalogue installation to use yet. Installing from GitHub gets current source code: pin a full commit SHA for a known-good install, and follow the [quick-start guide](docs/quickstart.md). Back up your Hermes profile data before installing or upgrading. Found a bug or have an idea? [Open a GitHub issue](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose). Maintainers: see [RELEASING.md](RELEASING.md).
 
 ## Overview
 
-Spend Sense is a Hermes plugin that shows what your AI usage is actually costing you. It records usage locally as it happens, prices it against published rates, and keeps your subscription plans, prepaid wallets, and API routes in one place — so you always know what you used, what your plan covered, and what the same work would have cost pay-as-you-go.
+SpendSense is a Hermes plugin that shows what your AI usage is actually costing you. It records usage locally as it happens, prices it against published rates, and keeps your subscription plans, prepaid wallets, and API routes in one place — so you always know what you used, what your plan covered, and what the same work would have cost pay-as-you-go.
 
 - **Live session view** — tokens, rates, cache performance, and estimated savings for the focused session, right inside Hermes Desktop.
 - **Recorded ledger** — every eligible call timestamped and stored locally, independent of open sessions or restarts.
@@ -54,13 +54,13 @@ Desktop and backend components should be tested together. Backend analytics requ
 
 ### From Hermes Desktop (recommended)
 
-Install from inside Hermes Desktop using the repository URL below. This places both halves in one step: the agent backend (hooks, ledger, API) into the connected backend, and the Spend Sense UI into the app's local `desktop-plugins` folder — the UI half is what makes the sidebar entry appear.
+Install from inside Hermes Desktop using the repository URL below. This places both halves in one step: the agent backend (hooks, ledger, API) into the connected backend, and the SpendSense UI into the app's local `desktop-plugins` folder — the UI half is what makes the sidebar entry appear.
 
 - Repository: `https://github.com/WolfMark-Ltd/spendsense`
 - Leave the commit pin empty for the latest code, or pin a validated SHA for a known-good install.
 - Choose the profile to install for, then Install. Until catalogue admission the dialog warns the source is unverified — check the repository URL matches before proceeding.
 
-Keep the existing `spend-sense` plugin ID and `/spend-sense` route — changing them would orphan existing namespaces and storage. Do not install it over an existing plugin without a verified backup.
+The plugin identity is `spendsense` everywhere (backend ID, Desktop ID, installer preview and the `/spendsense` route), with `SpendSense` as the display name. Do not install it over an existing plugin without a verified backup. Upgrading an install that predates this unification (plugin ID `spend-sense`, route `/spend-sense`) needs the short migration in [Backup, upgrade and recovery](docs/quickstart.md#upgrading-a-pre-unification-install-spend-sense-id) — never run the old and new plugins at the same time.
 
 ### From the command line
 
@@ -68,10 +68,10 @@ For servers and headless setups:
 
 ```bash
 hermes plugins install WolfMark-Ltd/spendsense
-hermes plugins enable spend-sense
+hermes plugins enable spendsense
 ```
 
-To upgrade a command-line install, check first with the read-only `hermes plugins check-updates`, then apply with `hermes plugins update spend-sense` — only from a verified backup of the profile's plugin data (see [Backup, upgrade and recovery](docs/quickstart.md#backup-upgrade-and-recovery)).
+To upgrade a command-line install, check first with the read-only `hermes plugins check-updates`, then apply with `hermes plugins update spendsense` — only from a verified backup of the profile's plugin data (see [Backup, upgrade and recovery](docs/quickstart.md#backup-upgrade-and-recovery)).
 
 To validate a source tree before installing (recommended for exact-commit installs):
 
@@ -82,11 +82,11 @@ hermes plugins validate ./spendsense --install-deps
 
 Review every validation warning. Note the Desktop app loads its UI from its own local folder, so if your Desktop app runs on another machine, complete the install from inside the app instead.
 
-SpendSense is **not yet admitted to the Hermes Plugin Catalog**, so do not use a catalogue install command (such as `hermes plugins install spend-sense`) — install from GitHub as above until admission is confirmed. A catalogue listing, when it happens, will be pinned by commit SHA after review. See [RELEASING.md](RELEASING.md) for the release and catalogue-admission checklist.
+SpendSense is **not yet admitted to the Hermes Plugin Catalog**, so do not use a catalogue install command (such as `hermes plugins install spendsense`) — install from GitHub as above until admission is confirmed. A catalogue listing, when it happens, will be pinned by commit SHA after review. See [RELEASING.md](RELEASING.md) for the release and catalogue-admission checklist.
 
 ### More than one machine?
 
-Spend Sense is local-first: each Hermes records only the usage it sees, and memberships and billing rules live with that install. If you run Hermes on several machines — a laptop and a server, for example — install Spend Sense on each one you want accounted. There is no sync between installs; each holds its own ledger.
+SpendSense is local-first: each Hermes records only the usage it sees, and memberships and billing rules live with that install. If you run Hermes on several machines — a laptop and a server, for example — install SpendSense on each one you want accounted. There is no sync between installs; each holds its own ledger.
 
 ## Features
 
@@ -98,9 +98,9 @@ Spend Sense is local-first: each Hermes records only the usage it sees, and memb
 | **Costs in one place** | Declared membership fees sit alongside current cost estimates, with optional advanced rules for prepaid wallets, per-route allowances, and custom token rates. |
 | **Projects** | Backend usage associated with the session workspace observed when each call completed, with per-project API-equivalent and estimated-expenditure figures, requests, tokens, cache figures and model/provider breakdowns in the Projects tab and in project Reports. Calls without an association stay **Unattributed**, and shared membership fees are never split across projects. Project association is explicitly scoped — it is not proof of the workspace a call started in. |
 | **Subscription economics** | Monthly-equivalent fees compared with the API-equivalent value of usage attributed to each subscription, per currency, with renewal dates, a monthly trend and partial/unavailable states instead of misleading totals. Non-USD fees convert only with a dated rate you supply. |
-| **Memberships** | Discover the provider accounts Hermes is configured for, confirm which plan each account is on, add fee overrides, and mark allowances as exhausted. On request, Spend Sense can read account usage through Hermes itself to prefill plan hints and quota windows. Each card also shows allowance weather: cycle position, provider-reported consumption, and — for USD cost rules with reliable coverage — consumption pace with a projected exhaustion date. |
+| **Memberships** | Discover the provider accounts Hermes is configured for, confirm which plan each account is on, add fee overrides, and mark allowances as exhausted. On request, SpendSense can read account usage through Hermes itself to prefill plan hints and quota windows. Each card also shows allowance weather: cycle position, provider-reported consumption, and — for USD cost rules with reliable coverage — consumption pace with a projected exhaustion date. |
 | **Reports** | Generate a local 7- or 30-day digest of usage, costs, fees and allowances as Markdown, then review, copy or save it. Nothing is scheduled, uploaded or sent anywhere. |
-| **Model News** | New models, API price changes and subscription updates detected from your local catalogues, with API-equivalent impact estimates from your own usage — plus optional public Spend Sense announcements. |
+| **Model News** | New models, API price changes and subscription updates detected from your local catalogues, with API-equivalent impact estimates from your own usage — plus optional public SpendSense announcements. |
 | **Offline-capable pricing** | No direct pricing calls of its own: Hermes' local models.dev pricing cache when available, with a bundled offline rate snapshot as fallback. |
 
 ## The problem
@@ -119,25 +119,25 @@ Provider dashboards show their own slice, after the fact. None of them answer th
 - Which model and route is eating my budget?
 - Is prompt caching saving me money, or costing me a write premium?
 
-Spend Sense answers those from the usage Hermes already sees, on your own machine, without sending your usage anywhere.
+SpendSense answers those from the usage Hermes already sees, on your own machine, without sending your usage anywhere.
 
 ## How it works
 
 1. **Collect.** Hermes observer hooks (`post_api_request`, `post_auxiliary_call`, `api_request_error`) hand SpendSense accounting metadata for each call: provider, model, route, token buckets, outcome, timestamps and session identifiers. When Hermes supplies it, SpendSense also records the session workspace or repository path observed when the call completes, for project association. Prompts, responses and credentials are never recorded.
 2. **Store locally — in two separate stores.** Backend calls go into a profile-scoped SQLite store (`usage.db`) in the gateway profile's plugin-data directory, alongside JSON sidecars for memberships, seats, entitlements, billing profiles, budgets and FX rates; these survive plugin upgrades. Separately, Hermes Desktop keeps its own `ledger.v2` record in the Desktop app's local storage on the Desktop machine, priced at capture time. The two stores never sync and need separate backups: if your Hermes gateway is a remote server, the backend store lives on that server, not on your laptop.
 3. **Price.** Each recorded call is priced from the best available catalogue — Hermes' models.dev cache first, then the bundled snapshot. The Desktop ledger uses the rates captured at the time; backend analytics use the currently available catalogue. They are related, but they are not the same view and are not presented as one figure. Backend pricing never borrows a rate across providers (unmatched usage stays unpriced); Desktop capture may instead use a clearly labelled models.dev fallback rate from another provider when the serving provider has none, with the fallback source named in the pane.
-4. **Present.** The Desktop plugin registers a live session pane, a status-bar chip, a sidebar entry and the full `/spend-sense` page with nine tabs — Overview, Usage, Costs, Projects, Memberships, Reports, Model News, Settings and About & Support — rendered from the local backend. The core views need no network.
+4. **Present.** The Desktop plugin registers a live session pane, a status-bar chip, a sidebar entry and the full `/spendsense` page with nine tabs — Overview, Usage, Costs, Projects, Memberships, Reports, Model News, Settings and About & Support — rendered from the local backend. The core views need no network.
 
 ### Membership discovery
 
 Memberships can mark an account **API Only**, or identify it as a subscription, prepaid credits, or not yet confirmed. API Only hides recurring membership fees from totals while retaining the saved plan and fee revisions for a later switch back. Prepaid top-ups are not recurring membership fees; configure any advanced cost rules separately in Costs. These choices do not change recorded usage or model pricing.
 
-Back up the profile's Spend Sense plugin data before upgrading. Releases older than 0.6.0 may not recognise membership fields; restoring a compatible pre-upgrade backup may be necessary, and edits made after that backup will not be present in it.
+Back up the profile's SpendSense plugin data before upgrading. Releases older than 0.6.0 may not recognise membership fields; restoring a compatible pre-upgrade backup may be necessary, and edits made after that backup will not be present in it. If your existing install predates the `spendsense` identity unification (it shows as `spend-sense`), follow [Upgrading a pre-unification install](docs/quickstart.md#upgrading-a-pre-unification-install-spend-sense-id) instead of a plain update — the old and new plugins must never run at the same time.
 
 Seat quantities are stored separately in `membership-seats.json`, and
 route-to-account relationships in `membership-entitlements.json`, alongside
 `memberships.json`, `billing-profiles.json`, `budgets.json` and `fx-rates.json`
-in the profile's Spend Sense plugin-data directory. Back up all of them together
+in the profile's SpendSense plugin-data directory. Back up all of them together
 with the plugin stopped; restore them together to the same profile with the
 plugin stopped. If a file was absent when the backup was taken, it should also
 be absent after restoration.
@@ -174,7 +174,7 @@ and run `python scripts/recover-inline-seat-history.py COPY OUTPUT`, where
 matching profile. Retain the original and back up all profile files first.
 Do not overwrite a newer sidecar with an older recovery export.
 
-Discovery parses Hermes' local `auth.json` credential pool in memory on the gateway host and derives only provider families, route slugs and configured-slot counts (credential presence) from it. Those derived counts and presence flags may appear in discovery/membership data; the credential values themselves are never returned, logged, or written to the usage ledger or any SpendSense store — they remain only in Hermes' own auth storage. (Directly parsing `auth.json` is catalogue Rule 11 territory: see Requirements and compatibility.) A slot proves an account is configured — not which plan it is on — so Spend Sense suggests a plan where it can and asks you to confirm it. That human confirmation is deliberate: a wrong plan silently reprices every past month.
+Discovery parses Hermes' local `auth.json` credential pool in memory on the gateway host and derives only provider families, route slugs and configured-slot counts (credential presence) from it. Those derived counts and presence flags may appear in discovery/membership data; the credential values themselves are never returned, logged, or written to the usage ledger or any SpendSense store — they remain only in Hermes' own auth storage. (Directly parsing `auth.json` is catalogue Rule 11 territory: see Requirements and compatibility.) A slot proves an account is configured — not which plan it is on — so SpendSense suggests a plan where it can and asks you to confirm it. That human confirmation is deliberate: a wrong plan silently reprices every past month.
 
 A user-triggered native usage read runs `hermes usage` for a provider. Hermes may then contact that provider using credentials Hermes manages.
 
@@ -209,7 +209,7 @@ Unpriced usage is reported as unpriced. Unknown is never shown as zero, and know
 
 SpendSense has no account of its own, sends no telemetry, and never uploads your usage history to WolfMark. It keeps **two separate local stores** inside your own Hermes environment, which do not sync:
 
-- **Backend store (gateway host).** A profile-scoped SQLite ledger (`usage.db`) plus JSON sidecars in the profile's `plugin-data/spend-sense/` directory. If your Hermes gateway runs on a remote server, this store lives on that server.
+- **Backend store (gateway host).** A profile-scoped SQLite ledger (`usage.db`) plus JSON sidecars in the profile's `plugin-data/spendsense/` directory. If your Hermes gateway runs on a remote server, this store lives on that server.
 - **Desktop store (Desktop machine).** A `ledger.v2` record in Hermes Desktop's app-level local storage, holding the Desktop-recorded history priced at capture time. It is covered by neither the backend directory backup nor the Settings recovery export; see the [quick-start guide](docs/quickstart.md#backup-upgrade-and-recovery) for its cold-copy backup procedure.
 
 What each store holds:
@@ -232,7 +232,7 @@ Retention and deletion:
 
 ## Requirements and compatibility
 
-- Hermes `>= 0.22.5`, per the plugin manifest (`requires_hermes`). Current source (version `0.7.0`, Desktop/backend contract 5) was validated with Hermes v0.23.5, including `hermes plugins validate`; the validator currently warns about private Hermes imports (catalogue Rule 9: `agent.account_usage._USAGE_FETCHERS` and `hermes_cli.models_pricing`), and membership discovery still parses `auth.json` directly for credential-slot counts (catalogue Rule 11: no direct credential-store file access). Both blockers require supported Hermes APIs and are reasons catalogue admission cannot be claimed yet — see [RELEASING.md](RELEASING.md). Newer Hermes builds can change plugin APIs; pin a validated commit SHA and check release notes for the build you run.
+- Hermes `>= 0.22.5`, per the plugin manifest (`requires_hermes`). Current source (version `0.7.1`, Desktop/backend contract 5) was validated with Hermes v0.23.5, including `hermes plugins validate`; the validator currently warns about private Hermes imports (catalogue Rule 9: `agent.account_usage._USAGE_FETCHERS` and `hermes_cli.models_pricing`), and membership discovery still parses `auth.json` directly for credential-slot counts (catalogue Rule 11: no direct credential-store file access). Both blockers require supported Hermes APIs and are reasons catalogue admission cannot be claimed yet — see [RELEASING.md](RELEASING.md). Newer Hermes builds can change plugin APIs; pin a validated commit SHA and check release notes for the build you run.
 - Desktop and backend components must be installed as a matched pair from the same revision and tested together. Backend analytics require the agent component to be active on the relevant Hermes profile. The pairing contract, mismatch behaviour and rollback are described in [RELEASING.md](RELEASING.md) and [Troubleshooting](docs/troubleshooting.md).
 - Coverage depends on what Hermes supplies and what the plugin observed. Some provider and runtime paths report incomplete token, cache or classification evidence; SpendSense leaves those gaps unmeasured and names the reason instead of guessing. See [Upstream and provider limits](docs/troubleshooting.md#upstream-and-provider-limits).
 
@@ -343,7 +343,7 @@ Do not run integration tests against production data.
 
 ## Attribution and licence
 
-Spend Sense is built by WolfMark Ltd and derived from [Token & Cost Meter](https://github.com/IT-dreamer/token-cost-meter) by AFei (IT-dreamer), originally licensed under Apache-2.0. The combined Spend Sense software distribution is licensed under GPL-3.0. That project licence does not replace the original Apache-2.0 licence or attribution for the upstream component. Both licence texts and applicable notices are included in this repository. See [LICENSE](LICENSE), [NOTICE](NOTICE) and [Apache-2.0](licenses/Apache-2.0.txt).
+SpendSense is built by WolfMark Ltd and derived from [Token & Cost Meter](https://github.com/IT-dreamer/token-cost-meter) by AFei (IT-dreamer), originally licensed under Apache-2.0. The combined SpendSense software distribution is licensed under GPL-3.0. That project licence does not replace the original Apache-2.0 licence or attribution for the upstream component. Both licence texts and applicable notices are included in this repository. See [LICENSE](LICENSE), [NOTICE](NOTICE) and [Apache-2.0](licenses/Apache-2.0.txt).
 
 The [branding assets](BRANDING.md) have separate terms. Screenshots in this repository use synthetic demo data rendered in the test harness — they are not captures of a live account — and are labelled as such where they appear. Native screenshots of a validated build are added at release cut, after redaction review.
 
@@ -351,7 +351,7 @@ The [branding assets](BRANDING.md) have separate terms. Screenshots in this repo
 
 Cache hit rate is cache-read prompt tokens divided by covered prompt tokens (fresh input, cache reads and cache writes). Nerd Mode uses timestamped backend calls in the chosen period and filters; the live pane uses the current Desktop conversation. Coverage shows how much of each scope has usable cache information. Gateway percentages rounded by Hermes are reconstructed estimates. Unknown and older data are not silently treated as confirmed zeroes.
 
-Hermes v0.22.5 normalises absent provider cache fields to zero before sending its plugin hook and removes raw usage from the hook payload. A zero-read/zero-write hook record therefore cannot prove a cache miss. As an optional upstream enhancement, Hermes could provide, for each cache-read and cache-write counter, an explicit presence/provenance indicator (including confirmed zero versus missing), plus the exact canonical token counts. Spend Sense needs only these accounting fields and would not need prompts, responses or credentials. Historical records cannot be retrospectively disambiguated.
+Hermes v0.22.5 normalises absent provider cache fields to zero before sending its plugin hook and removes raw usage from the hook payload. A zero-read/zero-write hook record therefore cannot prove a cache miss. As an optional upstream enhancement, Hermes could provide, for each cache-read and cache-write counter, an explicit presence/provenance indicator (including confirmed zero versus missing), plus the exact canonical token counts. SpendSense needs only these accounting fields and would not need prompts, responses or credentials. Historical records cannot be retrospectively disambiguated.
 
 Desktop CSV exports retain `cache_saved_usd` as the legacy gross cache-read savings field for compatibility. The separate `net_cache_savings_usd` field includes cache-write premiums and is blank when a complete net value is unavailable; the export keeps that stricter complete-value contract even though the pane shows a measured subtotal.
 

@@ -6,8 +6,8 @@ Two origins, one schema:
   :func:`wolfmark_ledger.pricing.load_catalogue`, the supported read path)
   plus diffs of the bundled membership plan catalogue. The first snapshot
   is a baseline and produces no news. Nothing here touches the network.
-* **central** — a public, curated Spend Sense feed fetched over HTTPS only
-  when the profile opts in with "Spend Sense Live Updates". No user data
+* **central** — a public, curated SpendSense feed fetched over HTTPS only
+  when the profile opts in with "SpendSense Live Updates". No user data
   is sent; see :func:`fetch_central`.
 
 All state lives in profile-scoped plugin storage next to the other JSON
@@ -71,7 +71,7 @@ def _plugin_data_dir() -> Path:
     try:
         from plugins.plugin_storage import plugin_data_dir
 
-        return plugin_data_dir("spend-sense")
+        return plugin_data_dir("spendsense")
     except Exception:
         pass
     try:
@@ -80,7 +80,7 @@ def _plugin_data_dir() -> Path:
         base = Path(get_hermes_home())
     except Exception:
         base = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
-    return base / "plugin-data" / "spend-sense"
+    return base / "plugin-data" / "spendsense"
 
 
 def _resolve(name: str, data_dir: Optional[Path | str] = None) -> Path:

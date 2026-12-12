@@ -33,8 +33,8 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
-const ID = 'spend-sense'
-const PLUGIN_VERSION = '0.7.0'
+const ID = 'spendsense'
+const PLUGIN_VERSION = '0.7.1'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 5
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -54,7 +54,14 @@ const CATALOG_STALE_MS = 10 * 60 * 1000
 const M = 1_000_000
 const CACHE_HIT_PCT_ROUNDING_TOLERANCE = 0.005
 const CACHE_READ_ROUNDING_TOKEN_TOLERANCE = 0.5
-const LEDGER_ROUTE = '/spend-sense'
+const LEDGER_ROUTE = '/spendsense'
+/** Pre-unification route (plugin id `spend-sense`). Bookmarks and hashes
+ * using it are redirected to LEDGER_ROUTE on sight; see legacyRouteTarget. */
+const LEGACY_LEDGER_ROUTE = '/spend-sense'
+/** Plugin id before unification. Desktop storage keys are
+ * `hermes.plugin.<id>.<key>`, so the old namespace is only reachable as raw
+ * localStorage entries; migrateLegacyStorage copies it once, guarded. */
+const LEGACY_STORAGE_ID = 'spend-sense'
 /** "All Hermes" backend windows. The API caps at 365 days. */
 const RANGE_DAYS = { today: 1, week: 7, month: 30, all: 365 }
 const VIEW_ALL = 'all'
@@ -2228,6 +2235,116 @@ function saveLedger(next) {
   }
 }
 
+/* ------------------------------------------ legacy storage (WP70) ------ */
+
+/** Raw localStorage handle, or null where the host exposes none (tests,
+ * restricted contexts). The host scopes ctx.storage to this plugin id, so
+ * the pre-unification namespace is only reachable through raw keys. */
+function rawStorage() {
+  try {
+    return (typeof window !== 'undefined' && window.localStorage) || null
+  } catch {
+    return null
+  }
+}
+
+function storagePrefix(id) {
+  return `hermes.plugin.${id}.`
+}
+
+function rawKeysWithPrefix(store, prefix) {
+  const keys = []
+  for (let i = 0; i < store.length; i++) {
+    const key = store.key(i)
+    if (key && key.startsWith(prefix)) keys.push(key)
+  }
+  return keys
+}
+
+/**
+ * One-time copy of Desktop-local storage from the pre-unification plugin id
+ * (`spend-sense`) to this id (`spendsense`). Runs before anything reads or
+ * writes the new namespace and only when that namespace is completely empty:
+ * a non-empty current namespace is never overwritten, a failed copy is
+ * rolled back so a later launch can retry, and an interrupted copy (marker
+ * left behind) is recovered before retrying. Legacy keys are retained, so
+ * rolling back to a `spend-sense` build still finds its ledger and
+ * preferences; the preference-reset flow clears only its matching legacy
+ * preference copies (see clearLegacyStorageCopies).
+ */
+/** Suffix of the in-progress marker written into the current namespace
+ * before copying and removed only after verification. Its presence on a
+ * later launch means a previous copy was interrupted (process death, not
+ * merely an exception): the planned targets it lists are migration-owned
+ * and are removed before the copy is retried. Keys outside the plan are
+ * never touched. */
+const MIGRATION_MARKER_SUFFIX = 'migration-incomplete'
+
+function migrateLegacyStorage() {
+  const store = rawStorage()
+  if (!store || LEGACY_STORAGE_ID === ID) return { copied: 0, skipped: 'unavailable' }
+  const legacyPrefix = storagePrefix(LEGACY_STORAGE_ID)
+  const currentPrefix = storagePrefix(ID)
+  const markerKey = currentPrefix + MIGRATION_MARKER_SUFFIX
+  const written = []
+  try {
+    const legacyKeys = rawKeysWithPrefix(store, legacyPrefix)
+    if (!legacyKeys.length) return { copied: 0, skipped: 'no-legacy-data' }
+    // Recover an interrupted copy first: drop exactly the planned targets
+    // (and the marker), then fall through. Anything else already in the
+    // current namespace still blocks the copy below, untouched.
+    let planned = null
+    try {
+      const raw = store.getItem(markerKey)
+      if (raw !== null) {
+        const parsed = JSON.parse(raw)
+        planned = Array.isArray(parsed) ? parsed.filter(s => typeof s === 'string') : []
+      }
+    } catch { planned = [] }
+    if (planned !== null) {
+      for (const suffix of planned) {
+        try { store.removeItem(currentPrefix + suffix) } catch { /* best-effort recovery */ }
+      }
+      try { store.removeItem(markerKey) } catch { /* best-effort recovery */ }
+    }
+    if (rawKeysWithPrefix(store, currentPrefix).length) return { copied: 0, skipped: 'current-nonempty' }
+    const entries = legacyKeys.map(key => [key, store.getItem(key)])
+    // Record the plan before copying anything, so a process stopped
+    // mid-copy is distinguishable from a completed migration on restart.
+    store.setItem(markerKey, JSON.stringify(entries.map(([key]) => key.slice(legacyPrefix.length))))
+    written.push(markerKey)
+    for (const [key, value] of entries) {
+      const target = currentPrefix + key.slice(legacyPrefix.length)
+      store.setItem(target, value)
+      written.push(target)
+      if (store.getItem(target) !== value) throw new Error(`storage copy verification failed for ${target}`)
+    }
+    store.removeItem(markerKey)
+    return { copied: written.length - 1, skipped: null }
+  } catch (err) {
+    for (const target of written) {
+      try { store.removeItem(target) } catch { /* best-effort rollback */ }
+    }
+    return { copied: 0, skipped: 'failed', error: String((err && err.message) || err) }
+  }
+}
+
+/** Remove retained pre-unification copies for the given storage suffixes
+ * (all of them when omitted). Callers scope this to exactly what their own
+ * reset removes: resetting display preferences must never delete the
+ * retained legacy ledger that rollback depends on. */
+function clearLegacyStorageCopies(suffixes) {
+  const store = rawStorage()
+  if (!store || LEGACY_STORAGE_ID === ID) return
+  const prefix = storagePrefix(LEGACY_STORAGE_ID)
+  const keys = Array.isArray(suffixes)
+    ? suffixes.map(suffix => prefix + suffix)
+    : rawKeysWithPrefix(store, prefix)
+  for (const key of keys) {
+    try { store.removeItem(key) } catch { /* best-effort */ }
+  }
+}
+
 /**
  * Provider/model identity is per ACTIVE selection, not per session. A session
  * that switches model mid-conversation keeps the same id, so the cache key must
@@ -2620,7 +2737,7 @@ async function exportLedger(kind, t) {
     const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }))
     const a = document.createElement('a')
     a.href = url
-    a.download = `spend-sense-${dayKey()}.csv`
+    a.download = `spendsense-${dayKey()}.csv`
     document.body.appendChild(a)
     a.click()
     a.remove()
@@ -2654,15 +2771,38 @@ function isLedgerRoute(route) {
   return route === LEDGER_ROUTE || route.startsWith(`${LEDGER_ROUTE}?`) || route.startsWith(`${LEDGER_ROUTE}/`)
 }
 
+/** The /spendsense route a pre-unification hash should land on, or null when
+ * the route is not a legacy ledger route. Query and sub-path suffixes carry
+ * over; lookalikes such as `/spend-senses` never match. */
+function legacyRouteTarget(route) {
+  if (typeof route !== 'string') return null
+  if (route === LEGACY_LEDGER_ROUTE) return LEDGER_ROUTE
+  if (route.startsWith(`${LEGACY_LEDGER_ROUTE}?`) || route.startsWith(`${LEGACY_LEDGER_ROUTE}/`)) {
+    return LEDGER_ROUTE + route.slice(LEGACY_LEDGER_ROUTE.length)
+  }
+  return null
+}
+
+/** True for either spelling of the ledger page (used for return-to logic so a
+ * legacy hash never becomes the "close" destination). */
+function isAnyLedgerRoute(route) {
+  return isLedgerRoute(route) || legacyRouteTarget(route) !== null
+}
+
 function rememberRoute() {
   const route = currentRoute()
-  if (!isLedgerRoute(route)) returnTo = route
+  if (!isAnyLedgerRoute(route)) returnTo = route
 }
 
 /** Entering the page from anywhere: the route we LEFT is the one to return to. */
 function onHashChange(e) {
+  const target = legacyRouteTarget(currentRoute())
+  if (target) {
+    host.navigate(target)
+    return
+  }
   const old = e && typeof e.oldURL === 'string' && e.oldURL.includes('#') ? e.oldURL.split('#').slice(1).join('#') || '/' : null
-  if (old && !isLedgerRoute(old) && isLedgerRoute(currentRoute())) returnTo = old
+  if (old && !isAnyLedgerRoute(old) && isLedgerRoute(currentRoute())) returnTo = old
   else rememberRoute()
 }
 
@@ -2672,7 +2812,7 @@ function openLedger() {
 }
 
 function closeLedger() {
-  const target = returnTo && !isLedgerRoute(returnTo) ? returnTo : '/'
+  const target = returnTo && !isAnyLedgerRoute(returnTo) ? returnTo : '/'
   host.navigate(target)
 }
 
@@ -3912,7 +4052,7 @@ function rangeNotes(t, totals, storageError) {
 }
 
 /**
- * Spend Sense marque (assets/branding/spend-sense-marque-v2.svg), inlined
+ * SpendSense marque (assets/branding/spendsense-marque-v2.svg), inlined
  * because the desktop plugin loader forbids relative asset imports. Rendered
  * small and decorative beside existing titles, and prominent only in the About
  * & Support hero — with fixed dimensions so it cannot shift surrounding
@@ -3921,7 +4061,7 @@ function rangeNotes(t, totals, storageError) {
  */
 const BRAND_MARK_PATH = 'M 352.000000 84.000000 L 208.000000 84.000000 C 200.573938 84.000000 193.452029 86.949992 188.201010 92.201010 L 92.201010 188.201010 C 86.949992 193.452029 84.000000 200.573938 84.000000 208.000000 L 84.000000 224.000000 C 84.000000 233.958678 89.289516 243.167920 97.891611 248.185809 L 265.891611 346.185809 C 279.249065 353.977657 296.393961 349.465842 304.185809 336.108389 C 311.977657 322.750935 307.465842 305.606039 294.108389 297.814191 L 126.108389 199.814191 L 112.000000 224.000000 L 140.000000 224.000000 L 140.000000 208.000000 L 112.000000 208.000000 L 131.798990 227.798990 L 227.798990 131.798990 L 208.000000 140.000000 L 352.000000 140.000000 C 367.463973 140.000000 380.000000 127.463973 380.000000 112.000000 C 380.000000 96.536027 367.463973 84.000000 352.000000 84.000000 Z M 160.000000 428.000000 L 304.000000 428.000000 C 311.426062 428.000000 318.547971 425.050008 323.798990 419.798990 L 419.798990 323.798990 C 425.050008 318.547971 428.000000 311.426062 428.000000 304.000000 L 428.000000 288.000000 C 428.000000 278.041322 422.710484 268.832080 414.108389 263.814191 L 246.108389 165.814191 C 232.750935 158.022343 215.606039 162.534158 207.814191 175.891611 C 200.022343 189.249065 204.534158 206.393961 217.891611 214.185809 L 385.891611 312.185809 L 400.000000 288.000000 L 372.000000 288.000000 L 372.000000 304.000000 L 400.000000 304.000000 L 380.201010 284.201010 L 284.201010 380.201010 L 304.000000 372.000000 L 160.000000 372.000000 C 144.536027 372.000000 132.000000 384.536027 132.000000 400.000000 C 132.000000 415.463973 144.536027 428.000000 160.000000 428.000000 Z'
 function BrandMark({ size = 20, id = 'mark' }) {
-  const gradientId = `spend-sense-brand-${id}`
+  const gradientId = `spendsense-brand-${id}`
   return jsxs('svg', { viewBox: '0 0 512 512', width: size, height: size, 'aria-hidden': true, focusable: 'false',
     style: { flexShrink: 0 }, children: [
       jsx('defs', { children: jsxs('linearGradient', { id: gradientId, x1: 84, y1: 256, x2: 428, y2: 256,
@@ -4797,7 +4937,7 @@ function analyticsExplorerCsv(rows) {
 function downloadAnalyticsCsv(rows) {
   try {
     const url = URL.createObjectURL(new Blob([analyticsExplorerCsv(rows)], {type:'text/csv;charset=utf-8'}))
-    const a = document.createElement('a'); a.href = url; a.download = `spend-sense-models-${dayKey()}.csv`
+    const a = document.createElement('a'); a.href = url; a.download = `spendsense-models-${dayKey()}.csv`
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10_000)
   } catch { /* host without download: table remains visible */ }
 }
@@ -8226,10 +8366,10 @@ function SettingsPage() {
         throw new Error('The user-data export is incomplete.')
       }
       const bundle = {
-        product: 'Spend Sense',
+        product: 'SpendSense',
         version: PLUGIN_VERSION,
         exported_at: new Date().toISOString(),
-        note: 'This contains Spend Sense membership, seat history, route entitlement relationships, budget and advanced-rule data. It contains no provider credential secrets or recorded usage ledger.',
+        note: 'This contains SpendSense membership, seat history, route entitlement relationships, budget and advanced-rule data. It contains no provider credential secrets or recorded usage ledger.',
         memberships: accountDoc.accounts,
         membership_store: accountDoc.membership_store,
         seat_history: accountDoc.seat_store,
@@ -8257,6 +8397,9 @@ function SettingsPage() {
     }
     try {
       for (const key of ['range', 'view', 'group', 'basis', 'automatic-model-options']) storage?.delete?.(key)
+      // Only the matching preference copies: the retained legacy ledger is
+      // the rollback path and is not display-preference data.
+      clearLegacyStorageCopies(['range', 'view', 'group', 'basis', 'automatic-model-options'])
       $range.set('today')
       $view.set(VIEW_ALL)
       $group.set('route')
@@ -12047,7 +12190,7 @@ function MembershipsPage() {
       const body = { scope_id: draft.scope_id, scope_kind: draft.scope_kind,
         label: draft.scope_kind === 'account' ? null : draft.label,
         reset_at: value?.reset_at || null,
-        note: 'Manually reported from Spend Sense; not provider-confirmed.' }
+        note: 'Manually reported from SpendSense; not provider-confirmed.' }
       return run(account.id, `/membership/accounts/${encodeURIComponent(account.id)}/exhaustion`, body)
         .then(result => {
           if (result?.ok && $exhaustionDraft.get() === draft && membershipIdentityCurrent(identity)) {
@@ -12342,7 +12485,7 @@ async function digestDownload(report, t, onFeedback) {
     url = URL.createObjectURL(new Blob([report.markdown], { type: 'text/markdown;charset=utf-8' }))
     const a = document.createElement('a')
     a.href = url
-    a.download = report.filename || 'spend-sense-digest.md'
+    a.download = report.filename || 'spendsense-digest.md'
     document.body.appendChild(a)
     a.click()
     a.remove()
@@ -12730,7 +12873,7 @@ function downloadProjectsCsv(data, t) {
     row.api_expenditure_basis === 'exact' && !row.api_expenditure_usd_high && !row.api_expenditure_lower ? row.api_expenditure_usd : ''])
   const csv = [head, ...rows].map(row => row.map(csvCell).join(',')).join('\n') + '\n'
   const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}))
-  const a = document.createElement('a'); a.href = url; a.download = `spend-sense-projects-${dayKey()}.csv`
+  const a = document.createElement('a'); a.href = url; a.download = `spendsense-projects-${dayKey()}.csv`
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
 function projectTable(rows, columns, t) {
@@ -12801,7 +12944,7 @@ function projectReport(data, days, t, allProjects = data.projects || []) {
   const md = markdownLiteral
   const table = (cols, values) => [cols.map(md).join(' | '), cols.map(() => '---').join(' | '), ...values.map(row => row.map(md).join(' | '))].join('\n')
   const markdown = `# ${md(t('projectReport'))}\n\n${days}d\n\n## ${md(t('projectComparison'))}\n\n${table(columns,rows)}\n\n## ${md(t('projectMonthly'))}\n\n${table(monthColumns,monthRows)}\n\n## ${md(t('projectModels'))}\n\n${table(modelColumns,modelRows)}\n\n## ${md(t('usageMethodologyTitle'))}\n\n${md(t('projectMethod'))}\n`
-  return { markdown, filename: `spend-sense-projects-${days}d.md`, generated_at: new Date().toISOString(), period: { label: `${days}d` }, sections: [
+  return { markdown, filename: `spendsense-projects-${days}d.md`, generated_at: new Date().toISOString(), period: { label: `${days}d` }, sections: [
     { id:'projects', heading:t('projectComparison'), kind:'table', columns, rows,
       row_meta:(data.projects || []).map(project => ({project, label:labels.get(project.id)})) },
     { id:'months', heading:t('projectMonthly'), kind:'table', columns:monthColumns, rows:monthRows,
@@ -17326,7 +17469,7 @@ const I18N = {
     backendPairRevision: revision => `Backend revision ${revision}.`,
     backendPairRevisionUnknown: 'Backend revision is not recorded for this install.',
     backendPairFix: 'Update both halves together: install the backend at the same revision as this Desktop bundle, or restore the matching pair from your last rollback archive. Restart the backend before reloading Desktop.',
-    backendPairVerify: digest => `On the machine running Desktop, confirm the bundle: sha256sum ~/.hermes/desktop-plugins/spend-sense/plugin.js should print ${digest}.`,
+    backendPairVerify: digest => `On the machine running Desktop, confirm the bundle: sha256sum ~/.hermes/desktop-plugins/spendsense/plugin.js should print ${digest}.`,
     backendPairDataSafe: 'Detecting a mismatch changes no data — nothing is migrated or rewritten. Saves may fail until both halves match, so update them before editing memberships, budgets or settings.',
     // Fee-override reasons (mirrors REASON_LABELS).
     memReasonDiscount: 'Discount',
@@ -19203,7 +19346,7 @@ const I18N = {
     backendPairRevision: revision => `后端修订版本 ${revision}。`,
     backendPairRevisionUnknown: '此安装未记录后端修订版本。',
     backendPairFix: '请同时更新前后端：将后端安装到此 Desktop 版本对应的修订版本，或从最近的回滚归档还原匹配的一对。重新加载 Desktop 前先重启后端。',
-    backendPairVerify: digest => `在运行 Desktop 的机器上核对版本包：sha256sum ~/.hermes/desktop-plugins/spend-sense/plugin.js 应输出 ${digest}。`,
+    backendPairVerify: digest => `在运行 Desktop 的机器上核对版本包：sha256sum ~/.hermes/desktop-plugins/spendsense/plugin.js 应输出 ${digest}。`,
     backendPairDataSafe: '检测到不一致不会更改任何数据——不会迁移或改写。在两端匹配前，保存可能失败；请先更新两端，再修改会员、预算或设置。',
     // 费用覆盖原因（与 REASON_LABELS 对应）。
     memReasonDiscount: '折扣',
@@ -20505,23 +20648,42 @@ export default {
     osApi = ctx.os || null
     $backendCompatibility.set([])
     rest = wrapBackendTransport(typeof ctx.rest === 'function' ? ctx.rest : null)
+    // One-time guarded copy of pre-unification Desktop storage; must precede
+    // every read/write of the current namespace below. A failed copy pauses
+    // recording and preference persistence (below) so the current namespace
+    // stays empty and the copy remains retryable on the next launch instead
+    // of being stranded by a later small write.
+    const migration = migrateLegacyStorage()
+    const migrationFailed = migration.skipped === 'failed'
     const loaded = readStoredLedger(ctx.storage)
-    $ledgerReadError.set(!!loaded.error)
-    $ledgerLoadDiagnostics.set(loaded.diagnostics)
-    $ledger.set(loaded.error ? emptyLedger() : loaded.ledger)
-    if (!loaded.error && loaded.migrated) saveLedger(loaded.ledger)
+    const loadFailed = !!loaded.error || migrationFailed
+    $ledgerReadError.set(loadFailed)
+    $ledgerLoadDiagnostics.set(migrationFailed && !loaded.error
+      ? ledgerDiagnostics('unknown', 'storage-unavailable', 'paused', 'blocked')
+      : loaded.diagnostics)
+    if (migrationFailed) {
+      try {
+        host.notify({ kind: 'warning', message: 'SpendSense could not copy your previous Desktop history, so recording is paused until the copy succeeds. Restart Hermes Desktop to retry.' })
+      } catch { /* notify is best-effort */ }
+    }
+    $ledger.set(loadFailed ? emptyLedger() : loaded.ledger)
+    if (!loadFailed && loaded.migrated) saveLedger(loaded.ledger)
     $range.set(ctx.storage.get('range', 'today'))
     $view.set(ctx.storage.get('view', VIEW_ALL))
     $group.set(ctx.storage.get('group', 'route'))
     $basis.set(ctx.storage.get('basis', 'hybrid'))
     $automaticModelOptions.set(Boolean(ctx.storage.get('automatic-model-options', false)))
     $ratesOpen.set(Boolean(ctx.storage.get('rates-open', false)))
-    ctx.onDispose($ratesOpen.listen(v => ctx.storage.set('rates-open', Boolean(v))))
-    ctx.onDispose($range.listen(v => ctx.storage.set('range', v)))
-    ctx.onDispose($view.listen(v => ctx.storage.set('view', v)))
-    ctx.onDispose($group.listen(v => ctx.storage.set('group', v)))
-    ctx.onDispose($basis.listen(v => ctx.storage.set('basis', v)))
-    ctx.onDispose($automaticModelOptions.listen(v => ctx.storage.set('automatic-model-options', Boolean(v))))
+    // Persist preferences only when the legacy copy succeeded; a failed
+    // copy must leave the namespace untouched so the next launch can retry.
+    if (!migrationFailed) {
+      ctx.onDispose($ratesOpen.listen(v => ctx.storage.set('rates-open', Boolean(v))))
+      ctx.onDispose($range.listen(v => ctx.storage.set('range', v)))
+      ctx.onDispose($view.listen(v => ctx.storage.set('view', v)))
+      ctx.onDispose($group.listen(v => ctx.storage.set('group', v)))
+      ctx.onDispose($basis.listen(v => ctx.storage.set('basis', v)))
+      ctx.onDispose($automaticModelOptions.listen(v => ctx.storage.set('automatic-model-options', Boolean(v))))
+    }
     ctx.onDispose(() => {
       pluginLifetime++
       storage = null
@@ -20535,6 +20697,9 @@ export default {
 
     // Remember where the user came from however they reach the page
     // (status chip, sidebar nav, palette), so "close" returns there.
+    // A pre-unification hash (initial load) redirects to /spendsense first.
+    const initialLegacyTarget = legacyRouteTarget(currentRoute())
+    if (initialLegacyTarget) host.navigate(initialLegacyTarget)
     rememberRoute()
     window.addEventListener('hashchange', onHashChange)
     ctx.onDispose(() => window.removeEventListener('hashchange', onHashChange))
@@ -20698,6 +20863,14 @@ export const __test = {
   providerMatches,
   closeLedger,
   isLedgerRoute,
+  isAnyLedgerRoute,
+  legacyRouteTarget,
+  migrateLegacyStorage,
+  clearLegacyStorageCopies,
+  ID,
+  LEDGER_ROUTE,
+  LEGACY_LEDGER_ROUTE,
+  LEGACY_STORAGE_ID,
   ledgerCsv,
   onHashChange,
   openLedger,

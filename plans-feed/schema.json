@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://spendsense.wolfmark.co.uk/feed/v1/plans-schema.json",
-  "title": "Spend Sense membership-plan feed",
+  "title": "SpendSense membership-plan feed",
   "description": "Public, user-agnostic membership plans with verification states. This feed must never contain user-specific information.",
   "type": "object",
   "required": ["version", "catalogue_version", "generated_at", "plans"],

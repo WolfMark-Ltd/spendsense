@@ -2,7 +2,7 @@
 
 Get from zero to your first usage reading in about fifteen minutes. This guide covers installing SpendSense from Hermes Desktop, confirming it works, reading your first figures, and keeping your data safe.
 
-SpendSense is an independent open-source plugin by WolfMark Ltd (not an official Nous Research product). Current source is version `0.7.0` and is installable from [GitHub](https://github.com/WolfMark-Ltd/spendsense); what has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) (the declared source version may be newer than the latest published release), and it is not yet listed in the Hermes Plugin Catalog. Back up your Hermes profile data before installing or upgrading, and report problems as [GitHub issues](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose).
+SpendSense is an independent open-source plugin by WolfMark Ltd (not an official Nous Research product). Current source is version `0.7.1` and is installable from [GitHub](https://github.com/WolfMark-Ltd/spendsense); what has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) (the declared source version may be newer than the latest published release), and it is not yet listed in the Hermes Plugin Catalog. Back up your Hermes profile data before installing or upgrading, and report problems as [GitHub issues](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose).
 
 ## Before you install
 
@@ -25,7 +25,7 @@ This is the recommended route. One install places both halves: the agent backend
 3. Leave the commit pin empty for the latest code, or pin a validated SHA for a known-good install.
 4. Choose the profile to install for, then Install.
 
-For servers and headless setups, the [README](../README.md#from-the-command-line) has command-line instructions. The command-line install places the backend half; Hermes reconciles the Desktop half into `desktop-plugins/` separately. If your Desktop app runs on another machine than the backend, complete the install from inside the app: the Desktop UI loads from the app's own local folder. Until SpendSense is admitted to the Hermes Plugin Catalog, always install from the GitHub repository above — not by the catalogue name `spend-sense`.
+For servers and headless setups, the [README](../README.md#from-the-command-line) has command-line instructions. The command-line install places the backend half; Hermes reconciles the Desktop half into `desktop-plugins/` separately. If your Desktop app runs on another machine than the backend, complete the install from inside the app: the Desktop UI loads from the app's own local folder. Until SpendSense is admitted to the Hermes Plugin Catalog, always install from the GitHub repository above — not by the catalogue name `spendsense`.
 
 ### The unverified-source warning
 
@@ -46,7 +46,7 @@ If you see **"The SpendSense backend is not reachable"** or **"Backend usage cou
 
 To prove recording works, use Hermes for a genuine task on this profile, then return to Overview → Most-used models. That ranking counts recorded backend calls only: model rows with call counts mean the collector is writing. Still empty after real usage means recording is not happening — check you are on the installed profile, then report it.
 
-Settings → Diagnostics also reports the live backend revision, contract and expected Desktop digest. An unauthenticated request to `/api/plugins/spend-sense/health` returns `401 Unauthorized` or redirects to login, depending on host configuration — either is Hermes' normal authentication gate, not a SpendSense fault. Pairing details are covered in [Troubleshooting](troubleshooting.md#advanced-verification-and-repair).
+Settings → Diagnostics also reports the live backend revision, contract and expected Desktop digest. An unauthenticated request to `/api/plugins/spendsense/health` returns `401 Unauthorized` or redirects to login, depending on host configuration — either is Hermes' normal authentication gate, not a SpendSense fault. Pairing details are covered in [Troubleshooting](troubleshooting.md#advanced-verification-and-repair).
 
 Note: the dashboard web view intentionally shows only "Open SpendSense in Hermes Desktop to view your usage." The full interface is the Desktop plugin.
 
@@ -156,7 +156,7 @@ For anything else, open a [GitHub issue](https://github.com/WolfMark-Ltd/spendse
 
 There are two stores to back up, separately. Neither syncs to the other, and neither backup substitutes for the other.
 
-**Backend store (gateway host).** Profile data lives under the profile's plugin-data directory (`<hermes home>/plugin-data/spend-sense/`) on the Hermes gateway host, which may be a remote server. Back it up **with the plugin stopped** (stop the backend serving that profile first, so `usage.db` and its WAL sidecars are consistent), and restore files together to the same profile — if a file was absent when the backup was taken, it should also be absent after restoration.
+**Backend store (gateway host).** Profile data lives under the profile's plugin-data directory (`<hermes home>/plugin-data/spendsense/`) on the Hermes gateway host, which may be a remote server. (Installs predating the identity unification keep the same files under `plugin-data/spend-sense/` until migrated — see [Upgrading a pre-unification install](#upgrading-a-pre-unification-install-spend-sense-id).) Back it up **with the plugin stopped** (stop the backend serving that profile first, so `usage.db` and its WAL sidecars are consistent), and restore files together to the same profile — if a file was absent when the backup was taken, it should also be absent after restoration.
 
 **Desktop ledger (Desktop machine).** The Desktop-recorded ledger (`ledger.v2`) lives in Hermes Desktop's app-level local storage (Electron LevelDB under the Desktop app's user-data directory), not in the plugin-data directory, and neither the directory backup above nor the Settings export below preserves it. Back it up cold:
 
@@ -184,7 +184,27 @@ Two more safety nets:
 - **Settings reset.** Reset clears memberships, route entitlements, budgets and advanced rules for the current profile. Captured usage records, Hermes data, provider credentials and catalogues are left untouched.
 - **Erase captured backend usage.** Settings offers a separate, explicitly confirmed erasure of the backend usage ledger (`usage.db`) and its reconciliation baseline. Memberships, plans, fees, billing rules, budgets, FX rates, news and display preferences stay. The Desktop-recorded ledger is separate and is not touched by this action. Expired rows are pruned at startup and when calls are recorded; hosts exposing Hermes idle maintenance also prune every six hours while idle. Hosts without that API may retain expired rows until startup or the next call. Erasure removes newer history on demand.
 
-When upgrading: back up **both** stores first (backend directory with the plugin stopped, and the cold Desktop LevelDB copy), keep the existing `spend-sense` plugin ID and `/spend-sense` route (changing them orphans stored data), and never install over an existing plugin without a verified backup. Install both halves from the same revision, restart the process serving Desktop's API, fully reopen Desktop, then confirm the pairing and history using [Troubleshooting](troubleshooting.md#check-the-repair-before-calling-it-complete). Releases older than 0.6.0 may not recognise newer membership fields, so keep the pre-upgrade backup until the new version is confirmed working; if you downgrade, restore the matching pre-upgrade files with the plugin stopped rather than mixing versions.
+When upgrading a current (`spendsense`) install: back up **both** stores first (backend directory with the plugin stopped, and the cold Desktop LevelDB copy), and never install over an existing plugin without a verified backup. Install both halves from the same revision, restart the process serving Desktop's API, fully reopen Desktop, then confirm the pairing and history using [Troubleshooting](troubleshooting.md#check-the-repair-before-calling-it-complete). Releases older than 0.6.0 may not recognise newer membership fields, so keep the pre-upgrade backup until the new version is confirmed working; if you downgrade, restore the matching pre-upgrade files with the plugin stopped rather than mixing versions.
+
+### Upgrading a pre-unification install (`spend-sense` ID)
+
+Releases before the identity unification used plugin ID `spend-sense`, route `/spend-sense`, backend data in `plugin-data/spend-sense/`, and Desktop storage under the old ID. Current releases use `spendsense` for all of these (display name `SpendSense`). There is no in-place update across the rename: `hermes plugins update spend-sense` cannot become `spendsense`. Migrate deliberately, in this order:
+
+1. **Back up both stores** exactly as above (backend directory with the plugin stopped; cold Desktop LevelDB copy with Desktop fully quit). Verify the backups — file lists and, for the backend, `PRAGMA quick_check` on `usage.db`.
+2. **Stop the old plugin.** Disable/remove the `spend-sense` backend plugin on the gateway host and remove its Desktop folder (`desktop-plugins/spend-sense/`). The old and new plugins must never be enabled at the same time: two collectors would record every call twice, into two different stores.
+3. **Copy the backend data** on the gateway host (backend still stopped), using the helper shipped with the new release — dry-run first, then apply:
+
+   ```bash
+   python3 scripts/migrate-identity.py --home <hermes-home>            # dry-run
+   python3 scripts/migrate-identity.py --home <hermes-home> --apply    # copy + verify
+   ```
+
+   The helper copies `plugin-data/spend-sense/` to `plugin-data/spendsense/`, refuses to run if the destination already holds data, verifies every file hash and the SQLite row counts, and leaves the legacy directory untouched. On POSIX it creates the migrated directories owner-only (0700) with copied files at 0600. If it refuses because the destination exists, stop and reconcile by hand — never merge or overwrite.
+4. **Install the new release** from the same revision for both halves (`spendsense`), restart the process serving Desktop's API, and fully reopen Desktop. The Desktop plugin copies its pre-unification local storage (ledger and preferences) into the new namespace on first load, but only when the new namespace is still empty; the old keys are retained. Old `/spend-sense` bookmarks and hashes redirect to `/spendsense` automatically.
+5. **Verify before deleting anything:** Settings diagnostics show the expected revision/contract with no pairing mismatch; backend history, memberships, fees, budgets, billing rules and FX are present; Desktop-recorded history is visible; a new ordinary turn records exactly once. Keep the legacy backend directory and both backups until this passes.
+6. **Rollback** (if verification fails): rollback returns **both** stores to their pre-migration state. First preserve the new stores: with everything stopped, copy `plugin-data/spendsense/` aside (timestamped) and take a fresh cold copy of the Desktop LevelDB directory. Then disable/remove `spendsense`, reinstall the previous `spend-sense` release, and restart/reopen as above. Backend data needs no restore — the legacy directory was never moved, so the old release reads it exactly as before migration. Desktop history likewise resumes from the retained pre-unification keys. Records made under `spendsense` after migration exist only in the preserved new stores: they are **not** carried back automatically (neither backend calls nor Desktop-only recordings are merged into the legacy stores). Restore the preserved new stores — or the fresh cold LevelDB copy — only by staying on, or returning to, the `spendsense` identity. This retained-copy rollback requires those copies to remain intact: erasing usage under `spendsense` also erases the legacy backend copy, and resetting display preferences removes the matching legacy preference keys. After such an erase or reset, exact pre-migration recovery requires the pre-upgrade backups and an explicit decision to restore deleted data. Deleting the copied `plugin-data/spendsense/` directory is only necessary once you have decided to stay on the old identity for good.
+
+Fresh installs need none of this: they start directly under `spendsense`.
 
 ## Next steps
 

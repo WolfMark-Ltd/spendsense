@@ -165,7 +165,7 @@ for (const locale of ['en', 'zh']) {
     assert.ok(text().includes('12.34'), 'economics comparison loaded')
     failing.add('/economics/summary')
     await React.act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'economics-summary'] })
+      await queryClient.invalidateQueries({ queryKey: ['spendsense', 'economics-summary'] })
     })
     await flush()
     assert.ok(text().includes('12.34'), 'last comparison retained after the failed refresh')
@@ -180,7 +180,7 @@ test('economics retry recovers and clears the stale notice', async () => {
   await boot('costs')
   failing.add('/economics/summary')
   await React.act(async () => {
-    await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'economics-summary'] })
+    await queryClient.invalidateQueries({ queryKey: ['spendsense', 'economics-summary'] })
   })
   await flush()
   assert.ok(text().includes(T.I18N.en.econStale), 'stale notice shown')
@@ -215,7 +215,7 @@ test('failed billing refresh retains cached figures with a stale alert', async (
   assert.ok(text().includes('48.50'), 'billing figures loaded')
   failing.add('/billing/summary')
   await React.act(async () => {
-    await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'billing-summary'] })
+    await queryClient.invalidateQueries({ queryKey: ['spendsense', 'billing-summary'] })
   })
   await flush()
   assert.ok(text().includes('48.50'), 'cached figures retained after the failed refresh')
@@ -266,7 +266,7 @@ test('a reused connection id does not show the previous store', async () => {
   respond = path => path === '/health'
     ? { ok: true, contract: 4, version: 'test', db_present: true, store_id: STORE_B }
     : original(path)
-  const usageKey = ['spend-sense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
+  const usageKey = ['spendsense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
   queryClient.setQueryData(usageKey, { ok: true, totals: { calls: 4 } })
   try {
     assert.equal($testConnectionId.get(), 'gateway-a')
@@ -298,7 +298,7 @@ test('missing store id and a failed health check do not verify the previous stor
     assert.ok(!text().includes('48.50'), 'a health payload without store_id does not reveal the cache')
     failing.add('/health')
     await React.act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'health'] })
+      await queryClient.invalidateQueries({ queryKey: ['spendsense', 'health'] })
     })
     await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
     assert.ok(!text().includes('48.50'), 'a failed health check does not reveal the cache')
@@ -363,16 +363,16 @@ test('a changed store id drops the cached read', async () => {
   }
   try {
     await React.act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'health'] })
+      await queryClient.invalidateQueries({ queryKey: ['spendsense', 'health'] })
     })
     await flush()
     assert.ok(text().includes('48.50'), 'the first store observation keeps the loaded figures')
-    const usageKey = ['spend-sense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
+    const usageKey = ['spendsense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
     queryClient.setQueryData(usageKey, { ok: true, totals: { calls: 4 } })
     generation = 1
     calls.length = 0
     await React.act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'health'] })
+      await queryClient.invalidateQueries({ queryKey: ['spendsense', 'health'] })
     })
     await flush()
     assert.ok(calls.some(call => call === '/billing/summary'), 'the new store refetches billing')
@@ -386,7 +386,7 @@ test('returning to a visited profile reverifies its cache and ignores the other 
   setLocale('en')
   await boot('costs')
   assert.ok(text().includes('48.50'), 'profile A loaded')
-  const usageKey = ['spend-sense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
+  const usageKey = ['spendsense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
   queryClient.setQueryData(usageKey, { ok: true, totals: { calls: 4 } })
   const original = respond
   let releaseHealth
@@ -430,7 +430,7 @@ test('returning to a visited profile reverifies its cache and ignores the other 
       ? { ok: true, contract: 4, version: 'test', db_present: true }
       : original(path)
     await React.act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'health'] })
+      await queryClient.invalidateQueries({ queryKey: ['spendsense', 'health'] })
     })
     await flush()
     assert.ok(!text().includes('48.50'), 'a health payload without store_id does not reveal the cached profile')
@@ -438,7 +438,7 @@ test('returning to a visited profile reverifies its cache and ignores the other 
       ? { ok: true, contract: 4, version: 'test', db_present: true, store_id: STORE_B }
       : original(path)
     await React.act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ['spend-sense', 'health'] })
+      await queryClient.invalidateQueries({ queryKey: ['spendsense', 'health'] })
     })
     await flush()
     assert.ok(!text().includes('48.50'), 'a replaced store does not keep the cached profile')
@@ -458,7 +458,7 @@ test('returning to a visited connection reverifies a replaced store', async () =
   setLocale('en')
   await boot('costs')
   assert.ok(text().includes('48.50'), 'connection A loaded')
-  const usageKey = ['spend-sense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
+  const usageKey = ['spendsense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
   queryClient.setQueryData(usageKey, { ok: true, totals: { calls: 4 } })
   const original = respond
   let releaseBilling
@@ -493,7 +493,7 @@ test('a first store id does not verify a cache whose store was unknown', async (
   try {
     await boot('costs')
     assert.ok(text().includes('48.50'), 'the profile loaded without a store id')
-    const usageKey = ['spend-sense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
+    const usageKey = ['spendsense', 'analytics', T.analyticsScope($testProfile.get(), $testGateway.get(), $testConnectionId.get()), 30, '', '', '', '', '', '']
     queryClient.setQueryData(usageKey, { ok: true, totals: { calls: 7 } })
     billedUsd = 1.25
     respond = path => path === '/health'

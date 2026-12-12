@@ -1,6 +1,6 @@
 # Release and update checklist
 
-Current source declares `0.7.0`. Whether any given version has actually
+Current source declares `0.7.1`. Whether any given version has actually
 been published is determined by [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases):
 the declared source version may be newer than the latest published release.
 Do not describe a source version as released unless a matching release
@@ -8,12 +8,13 @@ exists there. A release, catalogue submission and
 any production installation require separate authorisation. SpendSense is an
 independent WolfMark Ltd community plugin, not an official Nous Research
 product, and it is not yet admitted to the Hermes Plugin Catalog — do not
-advertise catalogue installation (`hermes plugins install spend-sense`) until
+advertise catalogue installation (`hermes plugins install spendsense`) until
 admission is confirmed.
 
 1. Review the exact commit, its dependencies, licences, privacy disclosures and
-   changes to persistent data. Keep the existing plugin ID and route unless a
-   tested migration has been explicitly agreed.
+   changes to persistent data. Plugin identity is `spendsense` (route
+   `/spendsense`) — keep it unless a tested migration has been explicitly
+   agreed, as for the `spend-sense` → `spendsense` unification below.
 2. Run the Python, browserless Node and Chromium suites in README and validate that exact commit with
    `hermes plugins validate /path/to/plugin --install-deps`. Review every warning.
 3. On an isolated Hermes profile, test both Desktop and backend together, including
@@ -75,7 +76,7 @@ assets have separate terms in BRANDING.md.
 
 ## Release identity and the pairing contract
 
-The current source declares `0.7.0` in `plugin.yaml`, `PLUGIN_VERSION`,
+The current source declares `0.7.1` in `plugin.yaml`, `PLUGIN_VERSION`,
 `dashboard/manifest.json`, `plugin_api.VERSION` and the README version badge.
 PR #125 merged as `0.6.45`; PR #126 was cut from `0.6.44` main before that
 merge and reused the number, so the release identity advanced to `0.6.46`
@@ -120,6 +121,11 @@ documentation references and version-pinned tests only — `API_CONTRACT` and
 or data format changes. No GitHub release is published by the alignment
 itself; check [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases)
 for publication state.
+The WP70 identity-unification PR (#208) is the sole final alignment PR for
+`0.7.1` (+1 patch over the published `0.7.0`, by explicit owner approval):
+it lands the version declarations, badges, documentation references and
+version-pinned tests together, with `API_CONTRACT` and
+`REQUIRED_BACKEND_CONTRACT` unchanged at 5.
 
 To verify installed file identity and runtime compatibility, check the three facts
 below alongside the version labels. Earlier builds shared `0.6.0`.
@@ -172,7 +178,7 @@ without installation evidence. Check the actual Hermes build and installed bytes
   a gateway restart. Afterwards check `build` in `/health` and the installed
   bundle digest; matching version labels do not establish compatibility.
 - A rollback restores the backend tree, the Desktop half and **only** the
-  `spend-sense` entry of `.install-metadata.json`. `plugin-data` is replaced only
+  `spendsense` entry of `.install-metadata.json`. `plugin-data` is replaced only
   when the older build cannot read it, and the outgoing copy is moved aside,
   never deleted. Installer clones are shallow: fetch the older pin into the
   installed tree (`git fetch origin <40-character SHA>`) before checking it
@@ -180,6 +186,49 @@ without installation evidence. Check the actual Hermes build and installed bytes
 - When the halves disagree, SpendSense shows a recovery block naming the backend
   revision, the contract found and required, the digest to compare and the two
   ways out. Membership, budget and usage data are untouched by a mismatch.
+
+### Plugin identity unification (`spend-sense` → `spendsense`)
+
+Releases before the unification installed as `spend-sense` (route
+`/spend-sense`, backend data in `plugin-data/spend-sense/`, Desktop folder
+`desktop-plugins/spend-sense/`); current releases install as `spendsense`
+throughout. There is no in-place update across the rename, and the two
+identities must never be enabled at the same time (two collectors would
+double-record). Maintainer procedure for a pre-unification install:
+
+1. Back up both stores with everything stopped (see the 0.7.0 candidate
+   steps below) and verify the backend backup (`quick_check`, row counts).
+2. Disable/remove the `spend-sense` backend plugin and its Desktop folder.
+3. On the gateway host, with the backend still stopped, run
+   `python3 scripts/migrate-identity.py --home <hermes-home>` (dry-run), then
+   again with `--apply`. It copies `plugin-data/spend-sense/` to
+   `plugin-data/spendsense/` (owner-only 0700 directories / 0600 files on
+   POSIX), refuses any non-empty destination, verifies
+   hashes and SQLite equivalence, and leaves the legacy copy in place.
+   `.install-metadata.json` keeps one entry per identity; the installer
+   manages the new `spendsense` entry on fresh install.
+4. Install the new release on both halves, restart the API owner, reopen
+   Desktop. Desktop storage copies from the old namespace on first load
+   only while the new namespace is empty (legacy keys retained), and
+   legacy `/spend-sense` hashes redirect to `/spendsense`.
+5. Verify the pairing triple, history and settings (checks below), then
+   keep the legacy directory and backups until acceptance passes.
+   Rollback returns both stores to their pre-migration state: with
+   everything stopped, first preserve the new stores (`plugin-data/spendsense/`
+   copied aside, plus a fresh cold LevelDB copy), then reinstall the
+   `spend-sense` release — backend data was never moved, and Desktop
+   history resumes from the retained legacy keys. Records made under
+   `spendsense` after migration stay only in the preserved new stores and
+   are not carried back automatically. Retained-copy rollback requires
+   the copies intact: erasing usage also erases the legacy backend copy,
+   and resetting preferences removes matching legacy preference keys, so
+   exact recovery after either needs the pre-upgrade backups and an
+   explicit restore decision.
+
+The user-facing version of this procedure lives in
+[quick start](docs/quickstart.md#upgrading-a-pre-unification-install-spend-sense-id);
+the disposable-home rehearsal belongs in
+[release verification](docs/release-verification.md).
 
 ### 0.7.0 candidate: matched Mac/VPS installation, rollback and owner acceptance
 
@@ -192,7 +241,9 @@ exact final alignment commit; record its full 40-character SHA here as
 matched `0.6.85` pair at
 `65dc5af04e507215220d1228c33ef8bc0759c85f`. Because the alignment is
 metadata-only on contract 5, both versions read the same stores; back up
-regardless.
+regardless. Both pins predate the identity unification below, so this
+procedure uses the historical `spend-sense` identity throughout — crossing
+to a `spendsense` candidate must go through the unification steps instead.
 
 Before touching either host:
 
@@ -208,7 +259,8 @@ Before touching either host:
    Stop **all** of them before copying: stopping only the API service leaves
    a running gateway or agent writing `usage.db` during the copy, which can
    leave the copied database and its WAL sidecars inconsistent. Copy the
-   whole profile `plugin-data/spend-sense/` directory, then restart every
+   whole profile `plugin-data/spend-sense/` directory (the identity both
+   pins above declare), then restart every
    process you stopped. Afterwards, note a pre-upgrade spot baseline for the
    active profile and a fixed period (for example 30-day calls, tokens and
    API-equivalent total from Usage) so preservation can be compared like for

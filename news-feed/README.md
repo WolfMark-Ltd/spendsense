@@ -1,6 +1,6 @@
-# Spend Sense Model News feed
+# SpendSense Model News feed
 
-Spend Sense can optionally download public Model News announcements. This page documents the public consumer contract; server-side collection and publication are maintained separately.
+SpendSense can optionally download public Model News announcements. This page documents the public consumer contract; server-side collection and publication are maintained separately.
 
 ## Endpoint and schema
 

@@ -1,7 +1,7 @@
 """Plugin-owned per-call usage store.
 
 The collector writes one row per provider attempt into
-``<hermes home>/plugin-data/spend-sense/usage.db`` using Hermes'
+``<hermes home>/plugin-data/spendsense/usage.db`` using Hermes'
 supported ``plugin_db`` helper (WAL, profile-scoped, survives plugin updates).
 The dashboard opens the same file read-only.
 
@@ -30,7 +30,10 @@ except ImportError:  # isolated capability probe loads store as top-level
 
 log = logging.getLogger(__name__)
 
-PLUGIN_NAME = "spend-sense"
+PLUGIN_NAME = "spendsense"
+#: Pre-unification namespace. Retained only so erase_ledger can also erase
+#: the legacy copy a migrated install still holds; nothing reads it.
+LEGACY_PLUGIN_NAME = "spend-sense"
 DB_FILENAME = "usage.db"
 RETENTION_DAYS = 180
 PRUNE_EVERY = 500
@@ -129,7 +132,7 @@ def _exclusive() -> Iterator[None]:
     collector already treats a failed write as fail-open.
     """
     if not _WRITE_LOCK.acquire(blocking=False):
-        log.debug("spend-sense: usage write dropped: store lock contended")
+        log.debug("spendsense: usage write dropped: store lock contended")
         raise WriteContended("store lock contended")
     try:
         yield
@@ -284,7 +287,7 @@ def _secure_paths(target: Path) -> None:
             if candidate.is_file():
                 os.chmod(candidate, 0o600)
     except OSError:
-        log.debug("spend-sense: could not restrict usage store permissions")
+        log.debug("spendsense: could not restrict usage store permissions")
 
 
 def _generation_path(target: Path) -> Path:
@@ -612,28 +615,46 @@ def erase_ledger(path: Optional[Path | str] = None) -> dict[str, Any]:
     and a busy store raises EraseBusy (loudly retried, never silently
     partial). Never touches Hermes state, credentials or any other profile
     data.
+
+    A migrated install may still hold the pre-unification copy under
+    ``plugin-data/spend-sense/``; erasing usage erases that copy too (its
+    rows count towards ``calls_deleted``), so a later rollback cannot
+    resurrect history the user deliberately erased.
     """
     global _WRITER, _WRITER_PATH, _WRITER_GENERATION, _INSERTS_SINCE_PRUNE
     target = Path(path) if path else event_db_path()
-    files = [target, Path(str(target) + "-wal"), Path(str(target) + "-shm"),
-             Path(str(target) + "-journal")]
-    calls_deleted = 0
-    try:
-        present = any(p.is_file() for p in files)
-    except OSError:
-        present = False
-    if present:
+
+    def _files_for(db_path: Path) -> list[Path]:
+        return [db_path, Path(str(db_path) + "-wal"), Path(str(db_path) + "-shm"),
+                Path(str(db_path) + "-journal")]
+
+    legacy_target = None
+    if target.parent.name == PLUGIN_NAME:
+        candidate = target.parent.parent / LEGACY_PLUGIN_NAME / DB_FILENAME
+        if candidate != target:
+            legacy_target = candidate
+    targets = [target] + ([legacy_target] if legacy_target is not None else [])
+
+    def _count_rows(db_path: Path) -> int:
         try:
-            conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=2)
+            conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
         except sqlite3.Error:
-            conn = None
-        if conn is not None:
-            try:
-                calls_deleted = int(conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0] or 0)
-            except sqlite3.Error:
-                calls_deleted = 0
-            finally:
-                conn.close()
+            return 0
+        try:
+            return int(conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0] or 0)
+        except sqlite3.Error:
+            return 0
+        finally:
+            conn.close()
+
+    calls_deleted = 0
+    for db_path in targets:
+        try:
+            present = any(p.is_file() for p in _files_for(db_path))
+        except OSError:
+            present = False
+        if present:
+            calls_deleted += _count_rows(db_path)
     # Brief bounded wait for in-flight hook writes; never hang the request.
     acquired = False
     for _ in range(20):
@@ -653,19 +674,33 @@ def erase_ledger(path: Optional[Path | str] = None) -> dict[str, Any]:
             _WRITER_PATH = None
             _WRITER_GENERATION = None
         removed: list[str] = []
-        for victim in files:
-            try:
-                victim.unlink()
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                raise EraseBusy(f"could not remove {victim.name}: {exc}") from exc
-            removed.append(victim.name)
-        # Bumped even when nothing was removed: a process could still hold
-        # an unlinked handle from an earlier erase whose marker write failed.
-        # An OSError here propagates (→ erase_uncertain): claiming success
-        # while other processes cannot see the erasure would be a lie.
+
+        def _remove_all(db_path: Path) -> None:
+            for victim in _files_for(db_path):
+                try:
+                    victim.unlink()
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    raise EraseBusy(f"could not remove {victim.name}: {exc}") from exc
+                removed.append(victim.name if db_path == target
+                               else f"{LEGACY_PLUGIN_NAME}/{victim.name}")
+
+        # Current store first, its generation bumped immediately after its
+        # files are gone (and even when nothing was removed: a process could
+        # still hold an unlinked handle from an earlier erase whose marker
+        # write failed). Other processes sharing the cached writer reopen on
+        # the generation mismatch instead of writing into the unlinked
+        # inode — including when erasing the legacy copy below then fails.
+        # An OSError from the marker write propagates (→ erase_uncertain):
+        # claiming success while other processes cannot see the erasure
+        # would be a lie.
+        _remove_all(target)
         _write_generation(target, _read_generation(target) + 1)
+        if legacy_target is not None:
+            _remove_all(legacy_target)
+            if legacy_target.parent.is_dir():
+                _write_generation(legacy_target, _read_generation(legacy_target) + 1)
         _INSERTS_SINCE_PRUNE = 0
     finally:
         _WRITE_LOCK.release()

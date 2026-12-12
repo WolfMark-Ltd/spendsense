@@ -101,7 +101,7 @@ const digestFixture = (days = 30, lang = 'en') => {
       notes: [zh ? '本地生成。' : 'Local only.'] },
   ],
   markdown: `# SpendSense digest\n\n- **Calls:** 3\n\nFull-report evidence and caveats remain in the Markdown export.\n`,
-  filename: `spend-sense-digest-2026-10-31-${days}d-${lang}.md`,
+  filename: `spendsense-digest-2026-10-31-${days}d-${lang}.md`,
   empty: false,
   }
 }
@@ -543,9 +543,9 @@ test('download starts the markdown file and reports the filename', async () => {
     await flush(2)
     assert.equal(downloads.length, 1)
     assert.match(downloads[0].href, /^blob:/)
-    assert.equal(downloads[0].filename, 'spend-sense-digest-2026-10-31-30d-en.md')
+    assert.equal(downloads[0].filename, 'spendsense-digest-2026-10-31-30d-en.md')
     assert.deepEqual(notices, [{ kind: 'success',
-      message: 'Markdown download requested: spend-sense-digest-2026-10-31-30d-en.md' }])
+      message: 'Markdown download requested: spendsense-digest-2026-10-31-30d-en.md' }])
     assert.equal(container.querySelector('[role="status"]')?.textContent, notices[0].message)
   } finally {
     host.notify = originalNotify

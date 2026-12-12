@@ -86,8 +86,14 @@ export HERMES_DASHBOARD_SESSION_TOKEN=ssqa-<case>-token-001
 hermes serve --host 127.0.0.1 --port 0 --skip-build </dev/null
 # wait for: HERMES_BACKEND_READY port=<PORT>, then export PORT=<PORT>
 curl --fail -s -H "Authorization: Bearer $HERMES_DASHBOARD_SESSION_TOKEN" \
-  http://127.0.0.1:$PORT/api/plugins/spend-sense/health
+  http://127.0.0.1:$PORT/api/plugins/${ID:-spendsense}/health
 ```
+(`$ID` is the plugin identity the tree under verification declares —
+`spendsense` for current candidates, `spend-sense` for a pre-unification
+`$PREV`; Stage 1 step 2 derives it. Everywhere below that names
+`plugin-data/spendsense/`, `plugins/spendsense` or
+`desktop-plugins/spendsense`, read `$ID` for the identity under
+verification.)
 
 `--port 0` auto-assigns a loopback port; `--skip-build` skips the web-UI
 build, which install verification does not need.
@@ -135,13 +141,19 @@ Export the per-case environment first (see the isolation contract), with
    ```bash
    hermes plugins install WolfMark-Ltd/spendsense --ref $REF --yes-deps --enable </dev/null
    ```
-2. Verify the backend half:
+2. Verify the backend half. The install folder and metadata entry follow
+   the `name:` the tree under verification declares — `spendsense` for
+   current candidates, the legacy `spend-sense` when Stage 3 verifies a
+   pre-unification `$PREV`:
    ```bash
-   test "$(git -C "$HERMES_HOME/plugins/spend-sense" rev-parse HEAD)" = "$REF"
-   test -z "$(git -C "$HERMES_HOME/plugins/spend-sense" status --short)"
+   ID=spendsense; [ -d "$HERMES_HOME/plugins/$ID" ] || ID=spend-sense
+   test "$(git -C "$HERMES_HOME/plugins/$ID" rev-parse HEAD)" = "$REF"
+   test -z "$(git -C "$HERMES_HOME/plugins/$ID" status --short)"
+   grep -q "^name: $ID" "$HERMES_HOME/plugins/$ID/plugin.yaml"
    ```
-   plus `plugin.yaml` declares the candidate and `.install-metadata.json`
-   names `spend-sense` pinned at `$REF` with the expected source URL.
+   When verifying `$REF` itself (not a Stage 3 `$PREV`), additionally assert
+   `ID` resolved to `spendsense`. Plus `.install-metadata.json` names `$ID`
+   pinned at `$REF` with the expected source URL.
 3. Set the expected digest for this fresh install, then reconcile the
    Desktop half by invoking Hermes' own reconciler directly — the same
    `reconcile_desktop_halves_report` function the backend's
@@ -172,7 +184,7 @@ Export the per-case environment first (see the isolation contract), with
    if not os.path.isfile(py):
        print('no venv python at %s' % py); sys.exit(1)
    print(py)")
-   "$VENV_PY" - "$HERMES_SRC" "$HERMES_HOME" <<'EOF'
+   "$VENV_PY" - "$HERMES_SRC" "$HERMES_HOME" "$ID" <<'EOF'
    import hashlib, json, sys
    from pathlib import Path
    sys.path.insert(0, sys.argv[1])
@@ -182,13 +194,13 @@ Export the per-case environment first (see the isolation contract), with
    if report.get("refused"):
        print("REFUSED:", json.dumps(report["refused"])); sys.exit(1)
    print("touched:", json.dumps(report.get("touched")))
-   pub = home / "desktop-plugins" / "spend-sense" / "plugin.js"
+   pub = home / "desktop-plugins" / sys.argv[3] / "plugin.js"
    print("published sha256:", hashlib.sha256(pub.read_bytes()).hexdigest() if pub.exists() else "ABSENT")
    EOF
-   test "$(shasum -a 256 "$HERMES_HOME/desktop-plugins/spend-sense/plugin.js" | cut -d' ' -f1)" \
+   test "$(shasum -a 256 "$HERMES_HOME/desktop-plugins/$ID/plugin.js" | cut -d' ' -f1)" \
      = "$EXPECTED_DESKTOP_SHA"
    ```
-   Expect `touched: ["<home>/desktop-plugins/spend-sense"]`, no `REFUSED`,
+   Expect `touched: ["<home>/desktop-plugins/$ID"]`, no `REFUSED`,
    and the published digest equal to the expected digest. Later stages
    reuse this same snippet; only the case (hence `$HERMES_HOME`) and the
    expected digest change.
@@ -223,25 +235,33 @@ data; the isolated home starts with no credentials.
 5. Record several usage rows via the installed collector with distinct
    synthetic `api_request_ids` and catalogue-priced models; confirm via
    `GET /analytics?days=30` (calls, tokens, `list_usd`, full pricing).
-6. Snapshot: `shasum` of every `plugin-data/spend-sense/*.json`, a logical
+6. Snapshot: `shasum` of every `plugin-data/$ID/*.json`, a logical
    dump of `usage.db` rows (event, provider, model, tokens, outcome —
    compare content, never raw database bytes, which legitimately change
    with WAL/checkpoint activity), and the `GET` payloads for accounts,
    budgets, billing, FX and analytics.
-7. Take a cold backup copy of `plugin-data/spend-sense/` with the server
+7. Take a cold backup copy of `plugin-data/$ID/` with the server
    stopped. This is the restore point for every later stage.
 
 ## Stage 3 — Upgrade from the previous release
 
-Use a second isolated home installed at `$PREV` (Stage 1 with `$REF` set to `$PREV` and `$EXPECTED_DESKTOP_SHA` set to `$PREV_DESKTOP_SHA`), seeded per
+Use a second isolated home installed at `$PREV` (Stage 1 with `$REF` set to `$PREV` and `$EXPECTED_DESKTOP_SHA` set to `$PREV_DESKTOP_SHA`; Stage 1's `$ID` follows the identity `$PREV` declares — `spend-sense` before the unification), seeded per
 Stage 2, then moved to `$REF`:
+
+**Identity crossing.** When `$PREV` declares `spend-sense` and `$REF`
+declares `spendsense`, steps 3–5 below do not apply directly: there is no
+in-place update across the rename. Route the move through Stage 8A
+instead (disable/remove the legacy plugin, copy `plugin-data/spend-sense/`
+to `plugin-data/spendsense/` with the migration helper, then install
+`$REF`), and only then continue with steps 4–5 against the new identity.
+The steps as written are for same-identity upgrades and rollbacks.
 
 1. `hermes plugins check-updates` (read-only). Note: a pinned plugin
    reports `up to date` with no Latest version — pin moves are always
    manual.
-2. `hermes plugins update spend-sense` must refuse a pinned plugin and
-   print the force-ref command. That refusal protects the pin; it proves
-   nothing about installed bytes.
+2. `hermes plugins update $ID` (the identity `$PREV` declares) must refuse
+   a pinned plugin and print the force-ref command. That refusal protects
+   the pin; it proves nothing about installed bytes.
 3. Apply the documented move:
    ```bash
    hermes plugins install https://github.com/WolfMark-Ltd/spendsense.git \
@@ -286,9 +306,9 @@ level and label the evidence honestly:
    Set `$EXPECTED_DESKTOP_SHA` to that build's digest (Stage 0 command
    with `$MISMATCH_SHA`) before reconciling:
    ```bash
-   git clone https://github.com/WolfMark-Ltd/spendsense.git "$HERMES_HOME/plugins/spend-sense"
-   git -C "$HERMES_HOME/plugins/spend-sense" checkout -q $MISMATCH_SHA
-   hermes plugins adopt spend-sense && hermes plugins enable spend-sense
+   git clone https://github.com/WolfMark-Ltd/spendsense.git "$HERMES_HOME/plugins/spendsense"
+   git -C "$HERMES_HOME/plugins/spendsense" checkout -q $MISMATCH_SHA
+   hermes plugins adopt spendsense && hermes plugins enable spendsense
    ```
 2. **File skew (native).** Stage a mixed pair (new `plugin.js` bytes beside
    an old backend, or vice versa) and show the published digest differs
@@ -315,7 +335,7 @@ detection in isolation:
    published digest and marker `sourceMtimeMs`, then stop the isolated
    backend: the probe edits the installed tree, so no backend may be
    running while its bytes are unapproved.
-2. Change the source `$HERMES_HOME/plugins/spend-sense/desktop/plugin.js`
+2. Change the source `$HERMES_HOME/plugins/spendsense/desktop/plugin.js`
    bytes and pin its mtime backwards (`touch -t`), simulating a
    timestamp-preserving restore or checkout.
 3. Reconcile via the Stage 1 snippet: expect `touched: []` — the stale
@@ -338,7 +358,7 @@ possible and every release must re-verify this stage.
 1. **Invalid pin.** Install with a bogus `--ref`: expect a clean git error,
    nothing installed, `plugins/` unchanged.
 2. **Kill mid-install.** Start a fresh install, terminate the process
-   mid-clone, then inspect: no `spend-sense` directory may exist yet; only
+   mid-clone, then inspect: no `spendsense` directory may exist yet; only
    a staging directory (`plugins/.install-*`, owner-only) may remain.
    Re-running the same install must succeed with a clean tree at the exact
    SHA. Note any orphaned `.install-*` staging as hygiene debt — the
@@ -356,7 +376,7 @@ possible and every release must re-verify this stage.
 ## Stage 8 — Rollback and re-upgrade
 
 Roll back per [RELEASING.md](../RELEASING.md): the backend tree, the
-Desktop half, and only the `spend-sense` entry of `.install-metadata.json`.
+Desktop half, and only the `spendsense` entry of `.install-metadata.json`.
 `plugin-data` is replaced only when the older build cannot read it.
 
 1. Stop the isolated backend. In the installed clone:
@@ -365,7 +385,7 @@ Desktop half, and only the `spend-sense` entry of `.install-metadata.json`.
                                # commit is usually absent until fetched
    git checkout -q $PREV
    ```
-   then set `spend-sense.revision` to `$PREV` in
+   then set `spendsense.revision` to `$PREV` in
    `$HERMES_HOME/plugins/.install-metadata.json` (that entry only).
 2. Set `EXPECTED_DESKTOP_SHA=$PREV_DESKTOP_SHA`, restart the
    backend, reconcile via the Stage 1 snippet, and confirm the previous
@@ -376,6 +396,89 @@ Desktop half, and only the `spend-sense` entry of `.install-metadata.json`.
 4. Set `EXPECTED_DESKTOP_SHA=$APPROVED_DESKTOP_SHA` and re-upgrade
    with the native Stage 3 move, restart, reconcile via the Stage 1
    snippet, and re-verify the full preservation comparison.
+
+## Stage 8A — Pre-unification identity migration rehearsal (disposable data)
+
+Exercises the `spend-sense` → `spendsense` upgrade on a disposable home
+seeded in the old layout. Synthetic data only — never rehearse against a
+live profile. The seed stands in for a pre-unification install:
+
+```bash
+export LEGACY_HOME=$QA/iso-legacy/hermes-home
+mkdir -p "$LEGACY_HOME/plugin-data/spend-sense"
+# Seed through the candidate's real store code (run from the candidate
+# checkout) so the fixture carries the supported schema and stays inside
+# the 180-day retention window.
+HERMES_HOME="$LEGACY_HOME" PYTHONPATH=. python3 - <<'EOF'
+import json, os, time
+from pathlib import Path
+from wolfmark_ledger import billing, membership_store, store
+store.PLUGIN_NAME = "spend-sense"  # seed under the legacy namespace
+now = time.time()
+for i in range(2):
+    assert store.record({"event_id": f"ev-{i}", "ts": now - i,
+                         "provider": "openai", "model": "gpt-fixture",
+                         "outcome": "ok", "input_tokens": 100,
+                         "output_tokens": 10})
+writer = store.connect_writer(); writer.commit(); writer.close()
+base = Path(os.environ["HERMES_HOME"]) / "plugin-data" / "spend-sense"
+membership_store.save_account(
+    {"id": "acct-fixture", "family": "openai", "route_slugs": ["openai"]},
+    base / "memberships.json")
+billing.save_profile({"id": "rule-fixture", "provider": "openai", "kind": "api"},
+                     base / "billing-profiles.json")
+(base / "fx-rates.json").write_text(json.dumps({"version": 1, "rates": [
+    {"currency": "EUR", "usd_per_unit": 1.09, "as_of": "2026-12-01",
+     "source": "fixture"}]}))
+EOF
+```
+
+1. Dry-run must list the files and copy nothing (no `spendsense` directory
+   appears); `--apply` must copy and verify (hashes, `quick_check`, row
+   counts), leaving the legacy directory byte-identical:
+
+   ```bash
+   python3 scripts/migrate-identity.py --home "$LEGACY_HOME"
+   python3 scripts/migrate-identity.py --home "$LEGACY_HOME" --apply
+   diff -r "$LEGACY_HOME/plugin-data/spend-sense" "$LEGACY_HOME/plugin-data/spendsense"
+   ls -ld "$LEGACY_HOME/plugin-data/spendsense"  # drwx------ on POSIX
+   ```
+   On POSIX the migrated directories are owner-only (0700) and copied
+   files owner-only (0600); on Windows permissions are left to ACLs.
+2. A second `--apply` must refuse (non-empty destination) and change
+   nothing. Planting a sentinel file in the destination and re-running
+   must also refuse without touching it.
+3. Install `$REF` into this home (Stage 1 steps): the plugin folder is
+   `plugins/spendsense`, the Desktop half publishes to
+   `desktop-plugins/spendsense`, `/health` answers under
+   `/api/plugins/spendsense/health`, and the migrated rows/settings read
+   back identically. The legacy `plugin-data/spend-sense/` directory is
+   still present and untouched; no `spend-sense` plugin is enabled
+   alongside `spendsense` at any point.
+4. Desktop side (manual, Stage 11 surfaces): seed the Desktop app's local
+   storage with `hermes.plugin.spend-sense.*` keys (ledger + one
+   preference), launch the new Desktop plugin once, and confirm the
+   history/preference appear under the new namespace while the legacy keys
+   remain; seed a conflicting `hermes.plugin.spendsense.*` key first in a
+   second case and confirm nothing is overwritten. A legacy
+   `#/spend-sense` hash must land on `/spendsense`.
+5. Rollback: rollback returns both stores to their pre-migration state.
+   First preserve the new stores (copy `plugin-data/spendsense/` aside;
+   fresh cold Desktop copy), then reinstall `$PREV` as `spend-sense`
+   (Stage 8 shape); backend data reads from the untouched legacy directory
+   with no restore step, and Desktop data resumes from the retained legacy
+   keys. Records made under `spendsense` after migration remain only in
+   the preserved new stores and are not carried back automatically —
+   confirm one such record exists in the preserved copy and is absent
+   from the legacy store after rollback. Retained-copy rollback requires
+   the copies intact: erasing usage also erases the legacy backend copy,
+   and resetting preferences removes matching legacy preference keys, so
+   exact recovery after either needs the pre-upgrade backups and an
+   explicit restore decision (verify that qualification in the docs).
+
+Pass criteria: copy verified equivalent, refusals change nothing, no
+duplicate collectors at any point, rollback needs no data restore and
+returns both stores to their pre-migration state.
 
 ## Stage 9 — Captured-data deletion scope
 
@@ -404,7 +507,7 @@ installs, logs, caches, sessions, locks, WAL sidecars):
 
 ## Stage 10 — File permissions and platform notes
 
-1. POSIX homes: the Hermes home and `plugin-data/spend-sense/` must be
+1. POSIX homes: the Hermes home and `plugin-data/spendsense/` must be
    `0700`; JSON stores, `usage.db*` and the generation marker `0600`
    (empty `.lock` files at `0644` carry no data). SpendSense heals
    world-readable stores on writer connect — verify a `0644` store from an
@@ -462,7 +565,7 @@ their state — both change what public installation can rely on:
 - `NousResearch/hermes-agent#157234` — unified Git preview shows the
   manifest package name for both halves. While open, the install preview
   labels the Desktop half with the repository name (`spendsense`) while
-  the installed folder correctly uses the package name (`spend-sense`):
+  the installed folder correctly uses the package name (`spendsense`):
   cosmetic only, no functional impact.
 
 Verify against the installed Hermes source (`desktop_plugin_halves.py`

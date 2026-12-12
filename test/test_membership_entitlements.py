@@ -271,14 +271,14 @@ class EntitlementStoreTests(unittest.TestCase):
                                     plan_id="anthropic.claude-pro", identity="source"))
         current = self.card(source["id"])
         app = FastAPI()
-        app.include_router(plugin_api.router, prefix="/api/plugins/spend-sense")
+        app.include_router(plugin_api.router, prefix="/api/plugins/spendsense")
         body = {"arrangement": "included", "owner_account_id": owner["id"],
                 "rev": current["rev"], "route_rev": current["route_entitlement_rev"]}
         with patch.object(membership_store, "store_path", return_value=self.path), \
                 patch.object(membership_api, "active_catalogue", return_value=(self.book, "bundled")), \
                 TestClient(app) as client:
             response = client.put(
-                f"/api/plugins/spend-sense/membership/accounts/{source['id']}/arrangement", json=body)
+                f"/api/plugins/spendsense/membership/accounts/{source['id']}/arrangement", json=body)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["route_entitlement_rev"], self.card(source["id"])["route_entitlement_rev"])
 

@@ -773,7 +773,7 @@ test('baseline query is lazy and separate, rapid actions preserve every exact fi
  const baseline = globalThis.analyticsQueries[1]
  await baseline.queryFn().catch(() => {})
  assert.equal(T.readCaptureIdentity(baseline.queryKey), T.membershipIdentityNow())
- const ledgerKey = ['spend-sense', 'ledger', T.membershipDataIdentity(T.membershipIdentityNow()), baseline.queryKey[4], 'hybrid']
+ const ledgerKey = ['spendsense', 'ledger', T.membershipDataIdentity(T.membershipIdentityNow()), baseline.queryKey[4], 'hybrid']
  assert.equal(T.readCaptureIdentity(ledgerKey), '')
  assert.ok(text(tree).includes('NOT included in period'))
 })

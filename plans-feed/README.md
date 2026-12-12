@@ -1,6 +1,6 @@
-# Spend Sense public plans feed
+# SpendSense public plans feed
 
-Spend Sense can optionally download public subscription-plan data for its membership interface. This page documents the public consumer contract; server-side collection and publication are maintained separately.
+SpendSense can optionally download public subscription-plan data for its membership interface. This page documents the public consumer contract; server-side collection and publication are maintained separately.
 
 ## Endpoint and schema
 

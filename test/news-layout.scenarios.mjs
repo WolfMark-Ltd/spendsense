@@ -39,7 +39,7 @@ export function buildNewsScenarios({ realistic: REALISTIC, variants: VARIANTS })
     previous: { input: 2.0, output: 8.0, cache_read: 0.2, cache_write: 2.0 },
     current: { input: 1.5, output: 6.0, cache_read: 0.15, cache_write: 1.5 },
     observed_at: '2026-11-09T08:00:00Z', effective_at: '2026-11-08',
-    source_url: 'https://announcements.spend-sense.example/feed/ev-shared-local',
+    source_url: 'https://announcements.spendsense.example/feed/ev-shared-local',
     provenance: 'Synthetic local diff (evidence variant)', confidence: 'observed',
     relevance: { relevant: false, reasons: [] },
   }
@@ -47,7 +47,7 @@ export function buildNewsScenarios({ realistic: REALISTIC, variants: VARIANTS })
     ...evidenceSharedLocal,
     origin: 'central',
     observed_at: '2026-11-10T10:00:00Z', effective_at: '2026-11-09',
-    source_url: 'https://announcements.spend-sense.example/feed/ev-shared-central',
+    source_url: 'https://announcements.spendsense.example/feed/ev-shared-central',
     provenance: 'Synthetic central feed (evidence variant)', confidence: 'curated',
   }
   const EVIDENCE_HIST_RATES_PREV = { input: 2.04, output: 8.16, cache_read: 0.204, cache_write: 2.56 }
@@ -62,7 +62,7 @@ export function buildNewsScenarios({ realistic: REALISTIC, variants: VARIANTS })
     tiers_before: evidenceHistTiers(EVIDENCE_HIST_RATES_PREV),
     tiers_after: evidenceHistTiers(EVIDENCE_HIST_RATES_CUR),
     observed_at: '2026-11-08T11:00:00Z', effective_at: '2026-11-07',
-    source_url: 'https://announcements.spend-sense.example/feed/hist-pair',
+    source_url: 'https://announcements.spendsense.example/feed/hist-pair',
     provenance: 'Synthetic local diff (history variant)', confidence: 'observed',
     relevance: { relevant: false, reasons: [] },
   }
@@ -75,7 +75,7 @@ export function buildNewsScenarios({ realistic: REALISTIC, variants: VARIANTS })
     tiers_before: evidenceHistTiers(EVIDENCE_HIST_RATES_PREV),
     tiers_after: evidenceHistTiers(EVIDENCE_HIST_RATES_CUR),
     observed_at: '2026-11-08T09:30:00Z', effective_at: '2026-11-07',
-    source_url: 'https://announcements.spend-sense.example/feed/hist-pair',
+    source_url: 'https://announcements.spendsense.example/feed/hist-pair',
     provenance: 'Synthetic central feed (history variant)', confidence: 'curated',
     relevance: { relevant: false, reasons: [] },
   }
@@ -85,7 +85,7 @@ export function buildNewsScenarios({ realistic: REALISTIC, variants: VARIANTS })
     summary: 'hist-model (evidenceco) list price changed.',
     previous: EVIDENCE_HIST_RATES_CUR, current: { input: 1.0, output: 4.0, cache_read: 0.1, cache_write: 1.0 },
     observed_at: '2026-11-10T12:00:00Z',
-    source_url: 'https://announcements.spend-sense.example/feed/hist-newer',
+    source_url: 'https://announcements.spendsense.example/feed/hist-newer',
     provenance: 'Synthetic local diff (history variant)', confidence: 'observed',
     relevance: { relevant: false, reasons: [] },
   }

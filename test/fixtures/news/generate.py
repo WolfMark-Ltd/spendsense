@@ -150,9 +150,9 @@ PLANS_DOC_OLD = {
     ],
     "sources": [
         {"id": "src-anthropic-plans",
-         "url": "https://announcements.spend-sense.example/plans/claude-max-20x"},
+         "url": "https://announcements.spendsense.example/plans/claude-max-20x"},
         {"id": "src-google-plans",
-         "url": "https://announcements.spend-sense.example/plans/gemini-code-assist-pro"},
+         "url": "https://announcements.spendsense.example/plans/gemini-code-assist-pro"},
     ],
 }
 
@@ -220,27 +220,27 @@ FEED_ITEMS = [
     feed_entry(
         "central-2026-11-07-moonshotai-kimi-k2-5-rate-cut", "price_reduction",
         "moonshotai", "kimi-k2.5", "2026-11-07T08:40:00Z",
-        "https://announcements.spend-sense.example/feed/moonshotai-kimi-k2-5-rate-cut",
+        "https://announcements.spendsense.example/feed/moonshotai-kimi-k2-5-rate-cut",
         summary_code="news_sum_price_change_feed", effective="2026-11-07",
         previous=rate(0.60, 2.50, 0.06, 0.60), current=rate(0.45, 1.90, 0.045, 0.475)),
     # claude-opus thinking variant, newly listed on the announcements feed.
     feed_entry(
         "central-2026-11-09-anthropic-claude-opus-4-1-20250805-thinking", "new_model",
         "anthropic", "claude-opus-4-1-20250805-thinking", "2026-11-09T16:05:00Z",
-        "https://announcements.spend-sense.example/feed/claude-opus-4-1-20250805-thinking",
+        "https://announcements.spendsense.example/feed/claude-opus-4-1-20250805-thinking",
         summary_code="news_sum_new_model_feed", effective="2026-11-09",
         current=rate(4.50, 22.50, 0.45, 4.50), confidence="verified"),
     # Namespaced IDs must render verbatim, never stripped or merged.
     feed_entry(
         "central-2026-11-09-openrouter-anthropic-claude-sonnet-4-5", "new_model",
         "openrouter", "openrouter/anthropic/claude-sonnet-4.5", "2026-11-09T21:30:00Z",
-        "https://announcements.spend-sense.example/feed/openrouter-claude-sonnet-4-5",
+        "https://announcements.spendsense.example/feed/openrouter-claude-sonnet-4-5",
         summary_code="news_sum_new_model_feed", effective="2026-11-08",
         current=rate(0.90, 4.50, 0.09, 0.90)),
     feed_entry(
         "central-2026-11-09-deepinfra-deepseek-v4-pro", "new_model",
         "deepinfra", "deepseek-ai/deepseek-v4-pro", "2026-11-09T18:00:00Z",
-        "https://announcements.spend-sense.example/feed/deepseek-v4-pro",
+        "https://announcements.spendsense.example/feed/deepseek-v4-pro",
         summary_code="news_sum_new_model_feed", effective="2026-11-09",
         current=rate(0.27, 1.10, None, None)),
     # Near-duplicate control, cross-origin: the LOCAL diff found the same
@@ -249,7 +249,7 @@ FEED_ITEMS = [
     feed_entry(
         "central-2026-11-10-google-gemini-3-flash-cut-0843", "price_reduction",
         "google", "gemini-3-flash", "2026-11-10T07:59:50Z",
-        "https://announcements.spend-sense.example/feed/gemini-3-flash-cut-b",
+        "https://announcements.spendsense.example/feed/gemini-3-flash-cut-b",
         summary_code="news_sum_price_change_feed",
         previous=rate(0.50, 2.00, 0.05, None), current=rate(0.30, 1.20, 0.03, None)),
     # Same-event variant: identical transition observed at the SAME instant as
@@ -258,7 +258,7 @@ FEED_ITEMS = [
     feed_entry(
         "central-2026-11-10-deepseek-deepseek-v4-listing", "new_model",
         "deepseek", "deepseek-v4", OBSERVED,
-        "https://announcements.spend-sense.example/feed/deepseek-v4-listing",
+        "https://announcements.spendsense.example/feed/deepseek-v4-listing",
         summary_code="news_sum_new_model_feed",
         current=rate(0.28, 1.15, 0.028, 0.28)),
     # Repeated identical before→after transition with a different source and
@@ -268,13 +268,13 @@ FEED_ITEMS = [
     feed_entry(
         "central-2026-11-06-mistral-large-3-pricing-update", "price_increase",
         "mistral", "mistral-large-3", "2026-11-06T12:00:00Z",
-        "https://announcements.spend-sense.example/feed/mistral-large-3-pricing-update",
+        "https://announcements.spendsense.example/feed/mistral-large-3-pricing-update",
         summary_code="news_sum_price_change_feed", effective="2026-11-01",
         previous=rate(2.50, 7.50, None, None), current=rate(3.00, 9.00, None, None)),
     feed_entry(
         "central-2026-11-06-mistral-large-3-pricing-update-2", "price_increase",
         "mistral", "mistral-large-3", "2026-11-06T12:00:30Z",
-        "https://announcements.spend-sense.example/feed/mistral-large-3-pricing-update-2",
+        "https://announcements.spendsense.example/feed/mistral-large-3-pricing-update-2",
         summary_code="news_sum_price_change_feed", effective="2026-11-05",
         previous=rate(2.50, 7.50, None, None), current=rate(3.00, 9.00, None, None)),
 ]
@@ -444,7 +444,7 @@ def main():
     central_cut = next(item for item in central_items if item["model"] == "gemini-3-flash")
     local_cut = next(item for item in local_items if item["model"] == "gemini-3-flash")
     local_cut["observed_at"] = central_cut["observed_at"]          # 07:59:50Z
-    local_cut["source_url"] = ("https://announcements.spend-sense.example"
+    local_cut["source_url"] = ("https://announcements.spendsense.example"
                                "/feed/gemini-3-flash-cut-a")
 
     # Friendly display name, exactly as the final backend copies it from the

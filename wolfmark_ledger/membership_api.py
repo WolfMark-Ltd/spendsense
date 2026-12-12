@@ -351,7 +351,7 @@ def refresh_plans_payload(*, data_dir: Optional[Path | str] = None,
                           fetch: bool = True) -> dict[str, Any]:
     """User-triggered plans refresh: central fetch if due, then the payload.
 
-    The central feed is fetched only when "Spend Sense Live Updates" is
+    The central feed is fetched only when "SpendSense Live Updates" is
     enabled and the cache is stale; any fetch failure keeps the previous
     cache and is reported in the payload. Stored memberships, fees and
     selections are never altered. Pass ``fetch=False`` for a read-only

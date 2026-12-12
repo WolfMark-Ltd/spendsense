@@ -35,7 +35,7 @@
             "observed_at": "2026-11-03T00:00:00+00:00",
             "previous": null,
             "provider": "sample-provider",
-            "provenance": "Spend Sense curation",
+            "provenance": "SpendSense curation",
             "source_url": "https://example.com/pricing",
             "summary": "Sample Subscription Pro rises to USD 25/month from 1 December."}],
  "note": "Sample fixture for tests and documentation only. Providers, models and prices are invented examples, not real announcements.",

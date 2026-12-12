@@ -128,7 +128,7 @@ test('wxRuleRow without a limit shows spend only', () => {
 })
 
 test('weatherQuery keys by identity and native flag', () => {
-  assert.deepEqual(S.weatherQuery('id-a', false).queryKey.slice(0, 3), ['spend-sense', 'allowance-weather', 'id-a'])
+  assert.deepEqual(S.weatherQuery('id-a', false).queryKey.slice(0, 3), ['spendsense', 'allowance-weather', 'id-a'])
   assert.equal(S.weatherQuery('id-a', true).queryKey[3], 'native')
   assert.equal(S.weatherQuery('id-a', false).queryKey[3], 'stored')
   assert.notEqual(S.weatherQuery('id-a', false).queryKey[2], S.weatherQuery('id-b', false).queryKey[2])

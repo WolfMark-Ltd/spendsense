@@ -823,8 +823,8 @@ test('Model News candidate-design assertions (real NewsPage DOM hooks; WP11_REQU
     `same-ID local+central records dedupe to exactly one event (${shared.eventCount})`)
   const SHARED_TOKENS = [
     'evidence-shared-event-1',
-    'https://announcements.spend-sense.example/feed/ev-shared-local',
-    'https://announcements.spend-sense.example/feed/ev-shared-central',
+    'https://announcements.spendsense.example/feed/ev-shared-local',
+    'https://announcements.spendsense.example/feed/ev-shared-central',
     '2026-11-09T08:00:00Z', '2026-11-10T10:00:00Z',
     '2026-11-08', '2026-11-09',
     'Synthetic local diff (evidence variant)', 'Synthetic central feed (evidence variant)',
@@ -847,7 +847,7 @@ test('Model News candidate-design assertions (real NewsPage DOM hooks; WP11_REQU
     EVIDENCE_HIST_CENTRAL_ID,
     // The settled proof: same NONEMPTY source_url AND same NONEMPTY
     // effective_at (no invented link field) — one shared URL for the pair.
-    'https://announcements.spend-sense.example/feed/hist-pair',
+    'https://announcements.spendsense.example/feed/hist-pair',
     '2026-11-08T11:00:00Z', '2026-11-08T09:30:00Z',
     '2026-11-07',
     'Synthetic local diff (history variant)', 'Synthetic central feed (history variant)',

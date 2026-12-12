@@ -1,6 +1,6 @@
 # Hermes-native route inventory
 
-All Spend Sense provider families, their Hermes route slugs, verification
+All SpendSense provider families, their Hermes route slugs, verification
 state, official sources, and automation tier for Live Intelligence checks.
 
 Source of truth for prices remains `plans.json` (catalogue `2026-12-02.1`:
