@@ -2,7 +2,7 @@
 
 Get from zero to your first usage reading in about fifteen minutes. This guide covers installing SpendSense from Hermes Desktop, confirming it works, reading your first figures, and keeping your data safe.
 
-SpendSense is an independent open-source plugin by WolfMark Ltd (not an official Nous Research product). Current source is version `0.7.1` and is installable from [GitHub](https://github.com/WolfMark-Ltd/spendsense); what has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) (the declared source version may be newer than the latest published release), and it is not yet listed in the Hermes Plugin Catalog. Back up your Hermes profile data before installing or upgrading, and report problems as [GitHub issues](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose).
+SpendSense is an independent open-source plugin by WolfMark Ltd (not an official Nous Research product). Current source is version `0.7.4` and is installable from [GitHub](https://github.com/WolfMark-Ltd/spendsense); what has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) (the declared source version may be newer than the latest published release), and it is not yet listed in the Hermes Plugin Catalog. Back up your Hermes profile data before installing or upgrading, and report problems as [GitHub issues](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose).
 
 ## Before you install
 

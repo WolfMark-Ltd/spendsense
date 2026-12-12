@@ -44,6 +44,7 @@ from wolfmark_ledger import catalogue_revisions as R
 from wolfmark_ledger import catalogue_sources as S
 from wolfmark_ledger import membership as M
 from wolfmark_ledger import terminal_text as T
+from wolfmark_ledger.generator_output import publish
 
 BASELINES_DIR_NAME = "baselines"
 REVIEWED = "reviewed"
@@ -328,26 +329,30 @@ def check(catalogue_dir, *, offline_dir=None, families=None, source_ids=None,
     }
 
 
+def _json_text(document: dict) -> str:
+    return json.dumps(document, indent=2, sort_keys=True) + "\n"
+
+
 def write_report(report: dict, out_path) -> Path:
     out = Path(out_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    publish((out, _json_text(report)), create=True)
     return out
 
 
 def write_candidates(report: dict, candidates_dir) -> list:
-    """Write each candidate baseline as a reviewable file. Returns paths."""
-    written = []
+    """Validate every candidate name before staging any of the baselines."""
     if not report.get("candidates"):
-        return written
+        return []
     target = Path(candidates_dir)
-    target.mkdir(parents=True, exist_ok=True)
-    for sid in sorted(report["candidates"]):
-        path = target / f"{sid}.json"
-        path.write_text(json.dumps(report["candidates"][sid], indent=2, sort_keys=True)
-                        + "\n", encoding="utf-8")
-        written.append(path)
-    return written
+    outputs = []
+    for sid, candidate in sorted(report["candidates"].items()):
+        name = f"{sid}.json"
+        path = target / name
+        if path.name != name or path.parent != target or any(c in name for c in (":", "\\")):
+            raise ValueError(f"candidate source id is not a plain file name: {sid!r}")
+        outputs.append((path, _json_text(candidate)))
+    publish(*outputs, create=True)
+    return [path for path, _ in outputs]
 
 
 def _summary(report: dict) -> str:
