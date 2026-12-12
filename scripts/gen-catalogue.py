@@ -14,11 +14,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from wolfmark_ledger.generator_output import publish  # noqa: E402
+
 DEFAULT_OUT = ROOT / "catalogue" / "rates.json"
 
 # Providers worth shipping: the routes Hermes users actually bill through.
@@ -101,8 +105,10 @@ def main() -> int:
         raise SystemExit(f"models.dev cache not found: {args.input}")
     catalog = json.loads(args.input.read_text(encoding="utf-8-sig"))
     out = build(catalog)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(out, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    try:
+        publish((args.output, json.dumps(out, indent=1, sort_keys=True) + "\n"), create=True)
+    except OSError as exc:
+        raise SystemExit(f"gen-catalogue: {exc}; snapshot not written") from None
     models = sum(len(v) for v in out["providers"].values())
     print(f"wrote {args.output} — {len(out['providers'])} providers, {models} models, "
           f"{args.output.stat().st_size / 1024:.0f} KiB")

@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from wolfmark_ledger.pricing import load_catalogue
+from wolfmark_ledger.generator_output import publish  # noqa: E402
 from wolfmark_ledger.terminal_text import escape_controls
 
 def main():
@@ -31,7 +32,11 @@ def main():
                 f"{totals['cache_write']} with a cache-write rate, {totals['tiers']} tiered.", "",
             "Providers absent from this catalogue fall back to the labelled tiers above, or",
             "report `unpriced`. There is no undocumented scraping and no credential access."]
-    Path(__file__).resolve().parent.parent.joinpath("PROVIDER-COVERAGE.md").write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
+    output = Path(__file__).resolve().parent.parent / "PROVIDER-COVERAGE.md"
+    try:
+        publish((output, "\n".join(out) + "\n"))
+    except OSError as exc:
+        sys.exit(f"provider-coverage: {exc}")
     print(f"wrote PROVIDER-COVERAGE.md: {len(rows)} providers, {totals['models']} models")
 
 if __name__ == "__main__":

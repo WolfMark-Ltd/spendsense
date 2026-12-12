@@ -15,9 +15,13 @@ import json
 import math
 import os
 import re
+from pathlib import Path
 import sys
 
-PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "desktop", "plugin.js")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PLUGIN = os.path.join(ROOT, "desktop", "plugin.js")
+sys.path.insert(0, ROOT)
+from wolfmark_ledger.generator_output import publish  # noqa: E402
 CACHE = os.path.expanduser("~/.hermes/models_dev_cache.json")
 
 # Providers worth shipping. models.dev has 200+; most are resellers whose rows
@@ -74,14 +78,17 @@ def main():
     table = build(catalog)
     literal = json.dumps(table, sort_keys=True, separators=(",", ":"))
 
-    with open(PLUGIN, encoding="utf-8") as handle:
-        source = handle.read()
-    pattern = re.compile(r"(const FALLBACK_RATES = /\* @generated \*/ )(\{.*?\})\n", re.S)
-    if not pattern.search(source):
-        sys.exit("could not find the FALLBACK_RATES literal in plugin.js")
-    source = pattern.sub(lambda m: m.group(1) + literal + "\n", source, count=1)
-    with open(PLUGIN, "w", encoding="utf-8") as handle:
-        handle.write(source)
+    def refresh(source):
+        pattern = re.compile(r"(const FALLBACK_RATES = /\* @generated \*/ )(\{.*?\})(\r?\n)", re.S)
+        result, count = pattern.subn(lambda m: m[1] + literal + m[3], source, count=1)
+        if not count:
+            sys.exit("could not find the FALLBACK_RATES literal in plugin.js")
+        return result
+
+    try:
+        publish((Path(PLUGIN), refresh))
+    except OSError as exc:
+        sys.exit(f"gen-rates: {exc}; plugin.js not written")
 
     print(f"wrote FALLBACK_RATES in desktop/plugin.js: {sum(len(v) for v in table.values())} models "
           f"across {len(table)} providers ({len(literal)} bytes)")
