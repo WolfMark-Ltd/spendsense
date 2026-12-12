@@ -1623,10 +1623,15 @@ const RANGES = {
 
 /* ----------------------------------------------------------------- export */
 
+/** Every C0 and C1 control (ESC, BEL, CR, LF, ...) as a visible `\xNN`, so exported text cannot drive a terminal. */
+function escapeControls(v) {
+  return String(v ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, c => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
+}
+
 /** CSV cell: quoted when needed, and neutralised against spreadsheet formula injection. */
 function csvCell(v) {
   if (v == null) return ''
-  let s = String(v)
+  let s = escapeControls(v)
   if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
@@ -12937,7 +12942,7 @@ function ProjectsPage() {
   ].filter(Boolean) }) })
 }
 function markdownLiteral(value) {
-  const text = String(value ?? '').replace(/\r/g, '').replace(/\n/g, ' ')
+  const text = escapeControls(value)
   return text.replace(/(@(?=[A-Za-z0-9._-]*\.[A-Za-z0-9]))|(https?):(?=\/\/)|[\\|<>*_`\[\]!~]|(?<=[Ww][Ww][Ww])\./gi,
     (char, mail, scheme) => mail ? '@<!-- -->' : scheme ? `${scheme}\\:` : `\\${char}`)
 }
@@ -12948,7 +12953,7 @@ function projectReport(data, days, t, allProjects = data.projects || []) {
   const columns = [t('projectTitle'), t('projectCalls'), t('projectTokens'), t('projectApi'), t('projectSpend'), t('projectCoverage')]
   const rows = (data.projects || []).map(row => [names.get(row.id), exactTokens(row.calls), fmtTokens(row.tokens), analyticsListDisplay(row,true), projectExpenditure(row), `${row.expenditure_calls ?? 0}/${row.calls ?? 0}`])
   const modelColumns = [t('projectModels'), t('projectProvider'), t('projectCalls'), t('projectApi')]
-  const modelRows = (data.by_model || []).map(row => [modelDisplayName(row.model), row.provider, exactTokens(row.calls), analyticsListDisplay(row,true)])
+  const modelRows = (data.by_model || []).map(row => [modelDisplayName(escapeControls(row.model)), row.provider, exactTokens(row.calls), analyticsListDisplay(row,true)])
   const monthColumns = [t('projectTitle'), t('projectMonth'), t('projectSpend'), t('projectCoverage')]
   const monthRows = (data.project_months || []).map(row => [names.get(row.id), row.month, projectExpenditure(row), `${row.expenditure_calls ?? 0}/${row.calls ?? 0}`])
   const md = markdownLiteral

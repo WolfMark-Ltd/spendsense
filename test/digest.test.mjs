@@ -59,6 +59,43 @@ test('digestQuery separates project selections while normalising their order', (
   assert.notDeepEqual(selected.queryKey, S.digestQuery('id-a', 7, 'en', ['a']).queryKey)
 })
 
+test('project report and analytics CSV keep terminal controls out of exported names', () => {
+  const ESC = '\u001b'
+  const model = `gpt-4o${ESC}[1A${ESC}[2K`
+  const provider = `relay${ESC}]0;rewritten`
+  const path = `/home/victim/src/proj${ESC}[2K${ESC}[1A`
+  const t = key => S.I18N.en[key]
+  const totals = {
+    calls: 1, tokens: 10, list_usd: 1, api_expenditure_usd: 1,
+    economics: { api_equivalent_basis: 'exact' },
+  }
+  const project = {
+    ...totals, id: 'a'.repeat(64), kind: 'repository', path,
+    expenditure_calls: 1,
+  }
+  const report = S.projectReport({
+    projects: [project],
+    project_months: [{ ...totals, id: project.id, month: '2026-10' }],
+    by_model: [{ ...totals, model, provider }],
+  }, 7, t)
+  const csv = S.analyticsExplorerCsv([{ model, provider, calls: 1, tokens: 10, list_usd: 1 }])
+  for (const [place, text] of [['project report', report.markdown], ['analytics csv', csv]]) {
+    const raw = [...text].filter(ch => {
+      const code = ch.codePointAt(0)
+      return code !== 10 && (code < 32 || code === 127 || (code >= 0x80 && code <= 0x9f))
+    })
+    assert.deepEqual(raw, [], `${place} still contains raw controls`)
+    // One backslash: the visible \\x1b text. Markdown then doubles that backslash.
+    assert.equal(text.includes('\\x1b'), true, `${place} did not show ESC as text`)
+    assert.match(text, /relay/)
+  }
+  assert.equal(report.markdown.includes('\\\\x1b'), true)
+  // The project report prints the display name; the CSV keeps the recorded id.
+  assert.match(report.markdown, /proj/)
+  assert.match(report.markdown, /GPT/)
+  assert.match(csv, /gpt-4o/)
+})
+
 test('uiLocale follows the rendered catalogue', () => {
   const en = key => S.I18N.en[key]
   const zh = key => S.I18N.zh[key]
