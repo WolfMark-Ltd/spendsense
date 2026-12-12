@@ -32,14 +32,15 @@ const usePluginI18n = noop, useQuery = noop, useValue = noop
 const jsx = noop, jsxs = noop
 `
 const stubBody = src
+  .replace(/\r\n/g, '\n')
   .replace(/import \{[^}]*\} from '@hermes\/plugin-sdk'\n/, stub)
   .replace(/import \{[^}]*\} from 'react'\n/, '')
   .replace(/import \{ jsx, jsxs \} from 'react\/jsx-runtime'\n/, '')
 globalThis.window = { location: { hash: '' }, addEventListener() {}, removeEventListener() {} }
 const stubDir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'tcm-dg-'))
 const stubFile = join(stubDir, 'plugin.mjs')
-writeFileSync(stubFile, stubBody)
-const S = (await import(pathToFileURL(stubFile).href)).__test
+writeFileSync(stubFile, stubBody + '\nexport { downloadProjectsCsv }\n')
+const { __test: S, downloadProjectsCsv } = await import(pathToFileURL(stubFile).href)
 
 test('digestQuery keys by identity, window and language', () => {
   const query = S.digestQuery('id-a', 7, 'en')
@@ -94,6 +95,53 @@ test('project report and analytics CSV keep terminal controls out of exported na
   assert.match(report.markdown, /proj/)
   assert.match(report.markdown, /GPT/)
   assert.match(csv, /gpt-4o/)
+})
+
+test('project Markdown and both CSV exports show every C0, DEL and C1 control', async ctx => {
+  const codes = Array.from({ length: 65 }, (_, i) => i < 32 ? i : i + 95)
+  const controls = String.fromCharCode(...codes)
+  const t = key => S.I18N.en[key]
+  const totals = { calls: 1, tokens: 10, list_usd: 1, economics: { api_equivalent_basis: 'exact' } }
+  const data = {
+    projects: ['snap', 'live'].map((name, i) => ({
+      ...totals, id: String(i).repeat(64), kind: 'repository', path: '/' + name + '/real' + controls + 'evil',
+    })),
+    by_model: [{ ...totals, model: 'demo' + controls + 'name', provider: 'route' + controls + 'id' }],
+  }
+  const markdown = S.projectReport(data, 30, t).markdown
+  const explorer = S.analyticsExplorerCsv(data.by_model)
+  const blobs = []
+  ctx.mock.method(URL, 'createObjectURL', blob => { blobs.push(blob); return 'blob:projects' })
+  ctx.mock.method(globalThis, 'setTimeout', callback => callback())
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  try {
+    globalThis.document = {
+      createElement: () => ({ click() {}, remove() {} }),
+      body: { appendChild() {} },
+    }
+    downloadProjectsCsv(data, t)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'document', previous)
+    else delete globalThis.document
+    ctx.mock.restoreAll()
+  }
+  assert.equal(blobs.length, 1)
+  const projects = await blobs[0].text()
+  for (const text of [markdown, projects]) {
+    for (const marker of ['/snap/real', '/live/real', 'evil']) assert.ok(text.includes(marker), marker)
+  }
+  assert.ok(markdown.toLowerCase().includes('demo'))
+  assert.ok(explorer.includes('demo'))
+  for (const text of [markdown, explorer]) {
+    for (const marker of ['name', 'route', 'id']) assert.ok(text.includes(marker), marker)
+  }
+  for (const [label, text] of Object.entries({ markdown, projects, explorer })) {
+    assert.doesNotMatch(text, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/, label)
+    for (const code of codes) {
+      const escape = '\\x' + code.toString(16).padStart(2, '0')
+      assert.ok(text.includes(escape), label + ' missing ' + escape)
+    }
+  }
 })
 
 test('uiLocale follows the rendered catalogue', () => {
