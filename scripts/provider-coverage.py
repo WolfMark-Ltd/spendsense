@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from wolfmark_ledger.pricing import load_catalogue
+from wolfmark_ledger.terminal_text import escape_controls
 
 def main():
     c = load_catalogue()
@@ -17,19 +18,20 @@ def main():
         totals["cache_write"] += write; totals["tiers"] += tiers
         rows.append((provider, len(models), read, write, tiers))
     out = ["# Provider pricing coverage", "",
-           f"Source: **{c.source}** · verified/as-of: `{c.as_of or 'unknown'}` · "
+           f"Source: **{escape_controls(c.source)}** · "
+           f"verified/as-of: `{escape_controls(c.as_of or 'unknown')}` · "
            f"providers: **{len(rows)}** · models: **{totals['models']}**", "",
            "`provider_catalogue` means the serving route's own row. Any row missing a",
            "rate for a provider is resolved only by the opt-in tiers (third_party →",
            "approximate) and is labelled as such; it is never presented as verified.", "",
            "| Provider | Models | Cache-read rate | Cache-write rate | Context tiers |",
            "|---|---:|---:|---:|---:|"]
-    out += [f"| `{p}` | {n} | {r} | {w} | {t} |" for p, n, r, w, t in rows]
+    out += [f"| `{escape_controls(p)}` | {n} | {r} | {w} | {t} |" for p, n, r, w, t in rows]
     out += ["", f"Totals: {totals['models']} models, {totals['cache_read']} with a cache-read rate, "
                 f"{totals['cache_write']} with a cache-write rate, {totals['tiers']} tiered.", "",
             "Providers absent from this catalogue fall back to the labelled tiers above, or",
             "report `unpriced`. There is no undocumented scraping and no credential access."]
-    Path(__file__).resolve().parent.parent.joinpath("PROVIDER-COVERAGE.md").write_text("\n".join(out) + "\n")
+    Path(__file__).resolve().parent.parent.joinpath("PROVIDER-COVERAGE.md").write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
     print(f"wrote PROVIDER-COVERAGE.md: {len(rows)} providers, {totals['models']} models")
 
 if __name__ == "__main__":
