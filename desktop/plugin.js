@@ -3972,7 +3972,7 @@ function CacheGauge({ t, view }) {
           jsxs('span', { className: 'wm-metric-label', children: [
             jsx('span', { children: t('readBenefitLabel') }, 't'),
             jsx(InfoTip, { id: 'read-benefit', label: t('infoLabel'),
-              text: [['billed','mixed'].includes(readBenefit?.basis)
+              text: [readBenefitExplanationKey(readBenefit) === 'readBenefitBilledExplanation'
                   ? t('readBenefitBilledExplanation')
                   : t('readBenefitSessionExplanation'), readBenefit?.available
                 ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens)) : '',
@@ -4650,8 +4650,17 @@ function readBenefitState(economics, totalCalls) {
   const valid = ['exact','lower_bound','upper_bound','billed','mixed'].includes(basis) && value != null &&
     Number.isSafeInteger(calls) && calls >= 0 && Number.isSafeInteger(tokens) && tokens >= 0 &&
     Number.isSafeInteger(totalCalls) && totalCalls > 0 && calls <= totalCalls
-  return valid ? { available: true, value, basis, calls, tokens, total: totalCalls,
-    partial: calls < totalCalls } : { available: false }
+  const bases = Array.isArray(economics?.read_benefit_bases)
+    ? economics.read_benefit_bases : []
+  return valid ? { available: true, value, basis, bases, calls, tokens,
+    total: totalCalls, partial: calls < totalCalls } : { available: false }
+}
+function readBenefitExplanationKey(benefit) {
+  // A total priced partly at provider billed rates keeps that basis named
+  // on every surface, including directional (bound) totals.
+  return ['billed','mixed'].includes(benefit?.basis)
+    || benefit?.bases?.includes('billed')
+    ? 'readBenefitBilledExplanation' : 'readBenefitExplanation'
 }
 function readBenefitDisplay(t, benefit, plain = false) {
   if (!benefit?.available) return '—'
@@ -5049,7 +5058,7 @@ function AnalyticsEconomics({data}) {
   const detail = showNetSavings
     ? [t('usageEconExplainRates'),t('usageEconExplainNet'),coverage,basisDetail].filter(Boolean).join(' ')
     : readBenefit.available
-      ? [t('readBenefitExplanation'),t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)),basisDetail].filter(Boolean).join(' ')
+      ? [t(readBenefitExplanationKey(readBenefit)),t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)),basisDetail].filter(Boolean).join(' ')
       : [t('usageEconExplainRates'),t('readBenefitUnavailable')].filter(Boolean).join(' ')
   const comparison = showNetSavings && finiteValue(e.uncached_usd) != null && finiteValue(e.cached_usd) != null
     ? jsx('div',{className:'wm-comparison',children:[[t('usageEconWithoutCache'),e.uncached_usd,CHART_COLORS[0]],[t('usageEconWithCache'),e.cached_usd,CHART_COLORS[1]]].map(([name,amount,color])=>jsxs('div',{className:'wm-comparerow',children:[jsxs('div',{className:'wm-comparelabel',children:[jsx('span',{children:name}),jsx('span',{className:'wm-mono',children:analyticMoney(amount)})]}),jsx('div',{className:'wm-comparetrack',role:'img','aria-label':t('usageEconBarAria', name, analyticMoney(amount)),children:finiteValue(amount)!=null?jsx('span',{style:{width:`${num(amount)/max*100}%`,background:color}}):null})]},name))}) : null
@@ -5212,7 +5221,7 @@ function AnalyticsDashboard({data,state,dispatch,query={},scope='',profile='',pr
   // of usage a membership already covered. Actual spend is the Overview's
   // expenditure card; it is never the figure on this surface.
   const apiLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('usageStatApiEquiv'),jsx(InfoTip,{id:'usage-api-equivalent',label:t('infoLabel'),text:[t('usageStatApiInfo'),apiPartial?t('usageCoverageRateBasis'):null].filter(Boolean).join(' '),wide:true})]})
-  const readBenefitLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('readBenefitLabel'),jsx(InfoTip,{id:'usage-read-benefit',label:t('infoLabel'),text:[t('readBenefitExplanation'),readBenefit.available?t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)):t('readBenefitUnavailable')].filter(Boolean).join(' '),wide:true})]})
+  const readBenefitLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('readBenefitLabel'),jsx(InfoTip,{id:'usage-read-benefit',label:t('infoLabel'),text:[t(readBenefitExplanationKey(readBenefit)),readBenefit.available?t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)):t('readBenefitUnavailable')].filter(Boolean).join(' '),wide:true})]})
   const header=jsxs('header',{className:'wm-topline',children:[jsxs('div',{children:[jsx('h1',{children:t('usageTitle')}),jsx('p',{className:'wm-subtle wm-usage-scope',children:subtitle})]}),
     jsxs('div',{className:'wm-topactions',children:[jsx(AnalyticsButton,{label:t('usageRefreshTip'),disabled:query.isFetching,onClick:refresh,children:query.isFetching?t('usageRefreshing'):t('usageRefresh')}),jsx(AnalyticsButton,{label:t('usageThisDesktopTip'),onClick:()=>$view.set(VIEW_DESKTOP),children:t('usageThisDesktop')})]})]})
   // Rule 62: the seven sections render openly in reading order, exactly as
@@ -7074,7 +7083,7 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
       value: savings === null ? '—' : savingsDisplay, children: cacheDetails }, 'cache'),
     jsx(CostsEvidenceDetail, { label: t('readBenefitLabel'),
       value: readBenefit.available ? readBenefitDisplay(t, readBenefit, true) : '—',
-      children: jsx('p', { children: [t('readBenefitExplanation'), readBenefit.available
+      children: jsx('p', { children: [t(readBenefitExplanationKey(readBenefit)), readBenefit.available
         ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens))
         : t('readBenefitUnavailable')].filter(Boolean).join(' ') }) }, 'readbenefit'),
     jsx(CostsEvidenceDetail, { label: t('costsFeesLabel'), value: feeValue,
