@@ -634,9 +634,6 @@ class ChargedProviderEstimateTests(ProviderNativeTestCase):
         self.assertEqual(valuation["api_expenditure_usd"], 0.0)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class NousCreditsDayFixture(unittest.TestCase):
     """The full 25 November Nous credits export, three key rows.
@@ -750,3 +747,32 @@ class CommandCodeCatalogueCoverage(ProviderNativeTestCase):
         self.assertEqual(result["pricing_miss"], "model_not_in_catalogue")
         self.assertIsNotNone(result["expenditure_usd"],
                              "the effective basis still prices the call")
+
+
+class ExpenditureQualificationTests(ProviderNativeTestCase):
+    def test_screenshot_expenditure_is_incomplete_with_reason(self):
+        self.inject({"nous": {"qwen/qwen3.8-flash":
+                              dict(ChargedProviderEstimateTests.QWEN_ROW)}})
+        ChargedProviderEstimateTests.add_screenshot_session(self)
+        valuation = self.summary(population="all")["valuation"]
+        self.assertEqual(valuation["api_expenditure_basis"], "incomplete")
+        self.assertEqual(valuation["api_expenditure_reason"],
+                         "write_rate_missing")
+
+    def test_mixed_billed_and_list_benefit_is_labelled_mixed(self):
+        # A billed-basis benefit combined with a list-basis benefit in one
+        # total must not publish as plain "exact".
+        self.inject({"nous": {"qwen/qwen3.8-flash":
+                              dict(ChargedProviderEstimateTests.QWEN_ROW)}})
+        self.add_call(provider="nous", model="qwen/qwen3.8-flash", fresh=10,
+                      cache_read=100_000, output=10, event_id="mix-nous")
+        self.add_call(provider="commandcode",
+                      model="deepseek/deepseek-v4.1-flash", fresh=10,
+                      cache_read=400_000, output=10, event_id="mix-cc")
+        valuation = self.summary(population="all")["valuation"]
+        self.assertEqual(valuation["read_benefit_basis"], "mixed")
+        self.assertEqual(valuation["read_benefit_bases"], ["billed", "exact"])
+
+
+if __name__ == "__main__":
+    unittest.main()

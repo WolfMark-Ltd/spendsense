@@ -244,11 +244,10 @@ def _row_rate(provider: str, model: str, row: dict[str, Any], as_of: str) -> Opt
     if raw_read is not None and cache_read is None:
         return None
     # Same naming convention as input_cache_read. A present-but-invalid
-    # write rate rejects the row for the same reason as a bad read rate.
-    raw_write = row.get("input_cache_write")
-    cache_write = _per_mtok(raw_write)
-    if raw_write is not None and cache_write is None:
-        return None
+    # write rate is ignored rather than rejecting the row: the write term
+    # then estimates qualified incomplete, and a field whose units differ
+    # from expectation can never blank a previously working route.
+    cache_write = _per_mtok(row.get("input_cache_write"))
     raw_original = row.get("original")
     original: dict[str, Any] = raw_original if isinstance(raw_original, dict) else {}
     list_in = _per_mtok(original.get("prompt"))
@@ -260,8 +259,7 @@ def _row_rate(provider: str, model: str, row: dict[str, Any], as_of: str) -> Opt
     # Reject a malformed list basis as a unit while retaining independently
     # valid effective rates. Omitted cache metadata remains unknown.
     if (list_in is None or list_out is None
-            or (raw_list_read is not None and list_read is None)
-            or (raw_list_write is not None and list_write is None)):
+            or (raw_list_read is not None and list_read is None)):
         list_in = list_out = list_read = list_write = None
     return NativeRate(
         provider=provider,

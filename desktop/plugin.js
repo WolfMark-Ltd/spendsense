@@ -2940,12 +2940,18 @@ function useLive() {
           ? null : finiteValue(valuation.cache_hit_rate) * 100,
       cost: headlineValue,
       costHigh: apiValueHigh,
-      costKind: apiValue != null ? 'api_equivalent' : 'estimated_actual',
+      costKind: apiValue != null ? 'api_equivalent'
+        : valuation.api_expenditure_basis === 'exact' ? 'actual'
+        : 'estimated_actual',
       costSource: headlineValue == null ? 'none' : 'backend_summary',
       costBasis: apiValue != null ? (valuation.api_equivalent_basis || null)
-        : (valuation.provider_effective_basis || valuation.api_expenditure_basis || null),
+        : finiteValue(valuation.api_expenditure_usd) != null
+          ? (valuation.api_expenditure_basis || null)
+          : (valuation.provider_effective_basis || null),
       costPartial: apiValue != null ? valuation.api_equivalent_basis !== 'exact'
-        : (valuation.provider_effective_basis || valuation.api_expenditure_basis) !== 'exact',
+        : finiteValue(valuation.api_expenditure_usd) != null
+          ? valuation.api_expenditure_basis !== 'exact'
+          : valuation.provider_effective_basis !== 'exact',
       foreignSlug: null,
       fromHistory: true,
       model: summaryModel,
@@ -3714,7 +3720,9 @@ function CostKpi({ t, view }) {
     }, 'figure'),
     jsxs('div', { className: 'wm-kpi-source', children: [
       jsx('span', { children: view.costKind === 'estimated_actual'
-        ? t('estimatedActualCost') : t('apiEquivalent') }, 'label'),
+        ? t('estimatedActualCost')
+        : view.costKind === 'actual' ? t('actualCost')
+        : t('apiEquivalent') }, 'label'),
       jsx(InfoTip, {
         id: 'cost-source',
         label: t('infoLabel'),
@@ -3964,7 +3972,7 @@ function CacheGauge({ t, view }) {
           jsxs('span', { className: 'wm-metric-label', children: [
             jsx('span', { children: t('readBenefitLabel') }, 't'),
             jsx(InfoTip, { id: 'read-benefit', label: t('infoLabel'),
-              text: [readBenefit?.basis === 'billed'
+              text: [['billed','mixed'].includes(readBenefit?.basis)
                   ? t('readBenefitBilledExplanation')
                   : t('readBenefitSessionExplanation'), readBenefit?.available
                 ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens)) : '',
@@ -4639,7 +4647,7 @@ function readBenefitState(economics, totalCalls) {
   const calls = economics?.read_benefit_calls
   const tokens = economics?.read_benefit_tokens
   const basis = economics?.read_benefit_basis
-  const valid = ['exact','lower_bound','upper_bound','billed'].includes(basis) && value != null &&
+  const valid = ['exact','lower_bound','upper_bound','billed','mixed'].includes(basis) && value != null &&
     Number.isSafeInteger(calls) && calls >= 0 && Number.isSafeInteger(tokens) && tokens >= 0 &&
     Number.isSafeInteger(totalCalls) && totalCalls > 0 && calls <= totalCalls
   return valid ? { available: true, value, basis, calls, tokens, total: totalCalls,
@@ -17014,6 +17022,7 @@ const I18N = {
     meterUpdating: 'Updating…',
     apiEquivalent: 'API equivalent',
     estimatedActualCost: 'Estimated actual cost',
+    actualCost: 'Actual cost',
     notPublished: 'not published',
     sidebarCostPartial: 'partial estimate',
     sidebarEvidenceDetails: 'Evidence details',
@@ -18897,6 +18906,7 @@ const I18N = {
     meterUpdating: '更新中…',
     apiEquivalent: 'API 等值',
     estimatedActualCost: '实际费用估算',
+    actualCost: '实际费用',
     notPublished: '未公布',
     sidebarCostPartial: '部分估算',
     sidebarEvidenceDetails: '证据详情',

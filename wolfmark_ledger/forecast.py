@@ -149,7 +149,8 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
     charges = [measured(r) for r in cycle_rows]
     known = [v for v in charges if v is not None]
     complete = bool(ledger_available and observed_since is not None and observed_since <= cycle['since']
-                    and len(known) == len(cycle_rows))
+                    and len(known) == len(cycle_rows)
+                    and not any(r.get('expenditure_estimated') for r in cycle_rows))
     conversion = 1.0 if budget['currency'] == 'USD' else None
     citation = None
     if conversion is None and fx and not fx.get('error'):
@@ -212,7 +213,9 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
                    'measurement_coverage': metered / len(sample) if sample else 0,
                    'since': datetime.fromtimestamp(start, zone).isoformat()}
         forecast['samples'][str(days)] = samples
-        if active >= 3 and sample and priced == metered == len(sample) and span > 0:
+        if (active >= 3 and sample and priced == metered == len(sample)
+                and not any(r.get('expenditure_estimated') for r in sample)
+                and span > 0):
             forecast[f'burn_{days}'] = sum(actual) * conversion / span
     sample = forecast['samples']['30']
     if sample['active_days'] < 3:
@@ -398,9 +401,27 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                             *(int(item.get(key) or 0) for key in (
                                 'reasoning_tokens', 'prompt_tokens', 'total_tokens'))),
                         usage_reported=item.get('usage_reported'))
+                    # An input-rate-estimated cache component keeps the
+                    # spend figure visible but never counts as complete
+                    # pricing evidence for budgets or forecasts.
+                    estimated_component = False
+                    if metered_basis == 'effective':
+                        native_row = memo.native(provider, model, allow_fetch=True)
+                        if native_row is not None:
+                            er = native_row.effective_rate()
+                            estimated_component = bool(
+                                (item['cache_write_tokens'] > 0 and er.cache_write is None)
+                                or (item['cache_read_tokens'] > 0 and er.cache_read is None))
+                    elif metered_basis == 'catalogue':
+                        hit = memo.lookup(provider, model, at=item['ts'])
+                        if hit is not None:
+                            estimated_component = bool(
+                                (item['cache_write_tokens'] > 0 and hit.rate.cache_write is None)
+                                or (item['cache_read_tokens'] > 0 and hit.rate.cache_read is None))
                     rows.append({**item, 'list_usd': list_usd,
                                  'expenditure_usd': metered_usd,
                                  'expenditure_basis': metered_basis,
+                                 'expenditure_estimated': estimated_component,
                                  'actual_metered_usd': metered_usd,
                                  'measurement': 'actual_metered' if metered_usd is not None else 'unknown'})
                 available = True

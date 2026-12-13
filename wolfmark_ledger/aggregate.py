@@ -313,6 +313,12 @@ def _row_result(row: dict[str, Any], catalogue: Catalogue, mode: str) -> dict[st
     reported_usd = billed_usd if billed_kind == "actual" else None
     expenditure_usd, expenditure_basis = call_expenditure(
         billing_class=billed_kind, reported_usd=reported_usd, catalogue_usd=list_usd)
+    expenditure_reason = None
+    if expenditure_basis == "catalogue" and rate_info is not None:
+        if rate_info["cache_write_defaulted"]:
+            expenditure_reason = "write_rate_missing"
+        elif rate_info["cache_read_defaulted"]:
+            expenditure_reason = "read_rate_missing"
 
     return {
         "_session_id": str(row.get("session_id") or ""),
@@ -699,6 +705,7 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
     # dropped `nous`), it still evidences the undiscounted valuation. The
     # #119 gate applies unchanged — only a row with `original` backs the
     # standard list valuation, never the effective basis.
+    native_list_reason = None
     if list_usd is None and not failure and not missing and _native_row is not None:
         _list_rate = _native_row.list_rate()
         if _list_rate is not None:
@@ -711,6 +718,10 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
                 # cost bounds below, never suppressed into a blank figure.
                 list_usd = _list_priced.usd_upper
                 miss = ""
+                if _list_priced.cache_write_defaulted:
+                    native_list_reason = "write"
+                elif _list_priced.cache_read_defaulted:
+                    native_list_reason = "read"
     # Estimated effective provider cost: the provider's own billed rates where
     # it publishes them — looked up directly from the provider's own rows so a
     # catalogue card can never shadow an account-level discount. A cache
@@ -849,6 +860,11 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
     if effective_usd is None:
         cost_bounds = set()
         cost_causes = set()
+    if native_list_reason is not None:
+        # The native-list estimate carries its qualification even though
+        # there is no catalogue lookup to derive bounds from.
+        cost_bounds.add("incomplete")
+        cost_causes.add(native_list_reason)
 
     return {
         "_session_id": str(row.get("session_id") or ""),
@@ -899,6 +915,7 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
         "native_effective_tokens": tokens if native_effective_usd is not None else 0,
         "expenditure_usd": expenditure_usd,
         "expenditure_basis": expenditure_basis,
+        "expenditure_reason": expenditure_reason,
         "expenditure_usd_high": expenditure_usd_high,
         "tier_possible": tier_applied,
         "basis_usd": basis_usd,

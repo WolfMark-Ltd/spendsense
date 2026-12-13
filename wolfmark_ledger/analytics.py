@@ -623,6 +623,7 @@ class _AnalyticsAcc:
             read_benefit_basis, read_benefit_usd = None, None
         elif not self.read_benefit_directions:
             read_benefit_basis = ("billed" if self.read_benefit_bases == {"billed"}
+                                  else "mixed" if "billed" in self.read_benefit_bases
                                   else "exact")
             read_benefit_usd = round(self.read_benefit_usd, 6)
         elif self.read_benefit_directions == {"lower"}:
@@ -668,6 +669,7 @@ class _AnalyticsAcc:
                     # cannot be established.
                     "read_benefit_usd": read_benefit_usd,
                     "read_benefit_basis": read_benefit_basis,
+                    "read_benefit_bases": sorted(self.read_benefit_bases),
                     "read_benefit_calls": self.read_benefit_calls,
                     "read_benefit_tokens": self.read_benefit_tokens,
                     "savings_usd": savings_usd,
@@ -1313,6 +1315,7 @@ def build_session_summary(
                 "cached_usd": economics["cached_usd"],
                 "read_benefit_usd": economics["read_benefit_usd"],
                 "read_benefit_basis": economics["read_benefit_basis"],
+                "read_benefit_bases": economics.get("read_benefit_bases", []),
                 "read_benefit_calls": economics["read_benefit_calls"],
                 "read_benefit_tokens": economics["read_benefit_tokens"],
                 "savings_usd": economics["savings_usd"],
