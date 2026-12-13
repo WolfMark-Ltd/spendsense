@@ -448,7 +448,11 @@ class ReviewReportRegressions(unittest.TestCase):
                 self.assertNotEqual(F._catalogue_revision(book), fingerprint)
 
     def test_monthly_guardrails_do_not_treat_cache_fallbacks_as_complete_prices(self):
-        """Reject guessed cache prices while accepting documented zero cache prices."""
+        """Estimated cache prices publish qualified, never as complete.
+
+        Revised 13 Dec 2026 (Mark): a missing cache price estimates at the
+        input rate with incomplete evidence instead of suppressing spend;
+        documented zero remains a complete price."""
         B.mutate('total', if_rev=B.load(self.path)['rev'], budget=budget(amount=1), path=self.path)
         with closing(sqlite3.connect(self.events)) as conn, conn:
             conn.executescript(store._SCHEMA)
@@ -459,7 +463,8 @@ class ReviewReportRegressions(unittest.TestCase):
         for read, write in [(None, 2), (.1, None)]:
             book = Catalogue({'fixture': {'m': Rate(1, 1, read, write)}}, 'fixture', 'test', '', '1')
             result = F.build_report(path=self.path, event_db_path=self.events, now=NOW, catalogue=book)['statuses'][0]
-            self.assertIsNone(result['spend'])
+            self.assertIsNotNone(result['spend'])
+            self.assertFalse(result['complete'])
             self.assertEqual(result['level'], 'unavailable')
             self.assertFalse(result['forecast']['available'])
             self.assertEqual(result['forecast']['reason'], 'incomplete_pricing')
@@ -632,17 +637,23 @@ class PerCallTierForecastRegressions(unittest.TestCase):
         from wolfmark_ledger.pricing import Tier
         rate = Rate(10, 20, tiers=(Tier(500000, input=1, output=2, cache_read=.1, cache_write=2),))
         result, _ = self.report(rate, input_tokens=100000, cache_read_tokens=100000, cache_write_tokens=100000)
-        self.assertIsNone(result['spend'])
+        # Qualified estimate at the input rate, incomplete evidence: the
+        # non-applicable tier still cannot supply the missing prices.
+        self.assertIsNotNone(result['spend'])
         self.assertFalse(result['complete'])
         self.assertEqual(result['forecast']['reason'], 'incomplete_pricing')
 
-    def test_one_missing_effective_cache_price_keeps_the_call_unpriced(self):
-        """Keep a call incomplete if either used cache stream lacks an effective price."""
+    def test_one_missing_effective_cache_price_keeps_the_call_incomplete(self):
+        """Keep a call incomplete if either used cache stream lacks an effective price.
+
+        Revised 13 Dec 2026: the estimate publishes qualified incomplete
+        rather than leaving the call unpriced."""
         from wolfmark_ledger.pricing import Tier
         for read, write in [(None, 2), (.1, None)]:
             rate = Rate(10, 20, tiers=(Tier(200000, input=1, output=2, cache_read=read, cache_write=write),))
             result, _ = self.report(rate, input_tokens=100000, cache_read_tokens=100000, cache_write_tokens=100000)
-            self.assertIsNone(result['spend'])
+            self.assertIsNotNone(result['spend'])
+            self.assertFalse(result['complete'])
             self.assertEqual(result['forecast']['reason'], 'incomplete_pricing')
 
     def test_inconsistent_recorded_prompt_or_total_cannot_select_a_discounted_tier(self):
