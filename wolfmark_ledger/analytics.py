@@ -388,6 +388,7 @@ class _AnalyticsAcc:
         self.expenditure_calls = 0
         self.expenditure_high_usd = 0.0
         self.expenditure_bases: set[str] = set()
+        self.expenditure_reasons: set[str] = set()
 
     def add(self, row: dict[str, Any]) -> None:
         pricing = row.get("pricing") or {}
@@ -470,6 +471,8 @@ class _AnalyticsAcc:
             high = row.get("expenditure_usd_high")
             self.expenditure_high_usd += float(high) if high is not None else float(expenditure)
             self.expenditure_bases.add(row.get("expenditure_basis") or "unknown")
+            if row.get("expenditure_reason"):
+                self.expenditure_reasons.add(row["expenditure_reason"])
         high = row.get("_cost_high")
         if high is None:
             high = row.get("effective_usd")
@@ -520,10 +523,10 @@ class _AnalyticsAcc:
         # Shared billing-aware expenditure: money spent, composed per call
         # (reported debit > applicable effective rates > applicable catalogue
         # rate; subscription-included usage contributes a measured zero).
-        if covered and self.native_effective_reasons:
-            base["api_expenditure_reason"] = base["provider_effective_reason"]
-        else:
-            base["api_expenditure_reason"] = None
+        base["api_expenditure_reason"] = (
+            "write_rate_missing" if "write_rate_missing"
+            in self.expenditure_reasons
+            else "read_rate_missing" if self.expenditure_reasons else None)
         exp_covered = self.expenditure_calls
         base["api_expenditure_usd"] = (round(self.expenditure_usd, 6)
                                        if exp_covered else None)
@@ -533,6 +536,9 @@ class _AnalyticsAcc:
             covered_calls=exp_covered, calls=int(base.get("calls") or 0),
             covered_tokens=self.expenditure_tokens,
             total_tokens=int(base.get("tokens") or 0))
+        if (base["api_expenditure_basis"] == "exact"
+                and base["api_expenditure_reason"]):
+            base["api_expenditure_basis"] = "incomplete"
         read_state, read_reason = self.read_prov.state(self.known_read_tokens)
         write_state, write_reason = self.write_prov.state(self.known_write_tokens)
         # The retention-range high is only an established two-sided bound when

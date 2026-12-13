@@ -343,6 +343,7 @@ def _row_result(row: dict[str, Any], catalogue: Catalogue, mode: str) -> dict[st
         "list_usd_upper": list_upper,
         "expenditure_usd": expenditure_usd,
         "expenditure_basis": expenditure_basis,
+        "expenditure_reason": expenditure_reason,
         "tier_possible": tier_possible,
         "basis_usd": basis_usd,
         "basis_kind": basis_kind,
@@ -762,6 +763,17 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
         billing_class=billing_class, native_effective_usd=native_effective_usd,
         catalogue_usd=catalogue_price, failed=failure, tokens=usage_tokens,
         usage_reported=usage_reported)
+    # An estimated component qualifies the expenditure figure itself, not
+    # only the provider-effective subtotal. Included zeroes and reported
+    # charges stay exact.
+    expenditure_reason = None
+    if expenditure_basis == "effective":
+        expenditure_reason = native_effective_reason
+    elif expenditure_basis == "catalogue" and priced is not None:
+        if priced.cache_write_defaulted:
+            expenditure_reason = "write_rate_missing"
+        elif priced.cache_read_defaulted:
+            expenditure_reason = "read_rate_missing"
     expenditure_usd_high = None
     billed_usd = 0.0 if billing_class == "included" else None
     if mode == "billed":

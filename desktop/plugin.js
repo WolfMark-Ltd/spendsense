@@ -2896,7 +2896,7 @@ function useLive() {
     // actual cost instead of a bare dash, labelled as what it is. A
     // reported debit already takes precedence inside api_expenditure_usd.
     const actualValue = apiValue == null
-      ? (finiteValue(valuation.api_expenditure_usd) > 0
+      ? (finiteValue(valuation.api_expenditure_usd) != null
         ? finiteValue(valuation.api_expenditure_usd)
         : finiteValue(valuation.provider_effective_usd))
       : null
@@ -3964,7 +3964,9 @@ function CacheGauge({ t, view }) {
           jsxs('span', { className: 'wm-metric-label', children: [
             jsx('span', { children: t('readBenefitLabel') }, 't'),
             jsx(InfoTip, { id: 'read-benefit', label: t('infoLabel'),
-              text: [t('readBenefitSessionExplanation'), readBenefit?.available
+              text: [readBenefit?.basis === 'billed'
+                  ? t('readBenefitBilledExplanation')
+                  : t('readBenefitSessionExplanation'), readBenefit?.available
                 ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens)) : '',
                 readBenefit?.basis === 'lower_bound' ? t('savedLowerBoundNote')
                   : readBenefit?.basis === 'upper_bound' ? t('savedUpperBoundNote') : ''].filter(Boolean).join(' '),
@@ -4637,7 +4639,7 @@ function readBenefitState(economics, totalCalls) {
   const calls = economics?.read_benefit_calls
   const tokens = economics?.read_benefit_tokens
   const basis = economics?.read_benefit_basis
-  const valid = ['exact','lower_bound','upper_bound'].includes(basis) && value != null &&
+  const valid = ['exact','lower_bound','upper_bound','billed'].includes(basis) && value != null &&
     Number.isSafeInteger(calls) && calls >= 0 && Number.isSafeInteger(tokens) && tokens >= 0 &&
     Number.isSafeInteger(totalCalls) && totalCalls > 0 && calls <= totalCalls
   return valid ? { available: true, value, basis, calls, tokens, total: totalCalls,
@@ -17022,6 +17024,7 @@ const I18N = {
     readBenefitUnavailable: 'Read benefit unavailable for the selected calls.',
     readBenefitExplanation: 'API-equivalent value of recorded cache reads. Not net savings or provider charges.',
     readBenefitSessionExplanation: 'API-equivalent cache-read benefit for this runtime session. Not net savings or provider charges.',
+    readBenefitBilledExplanation: 'Cache-read benefit at the provider billed rates for this runtime session. Not net savings.',
     usageCompInfo: 'The chart uses recorded input, output and cache-read counts. Cache writes appear only when reported; missing counts are left out.',
     usageWritesUnknown: 'Cache-write tokens are unknown. Chart shares cover known streams only.',
     usageKnownStreams: 'tokens in known streams',
@@ -18904,6 +18907,7 @@ const I18N = {
     readBenefitUnavailable: '所选调用的读取收益不可用。',
     readBenefitExplanation: '已记录缓存读取的 API 等值。不代表净节省或服务商费用。',
     readBenefitSessionExplanation: '当前运行会话的 API 等值缓存读取收益。不代表净节省或服务商费用。',
+    readBenefitBilledExplanation: '当前运行会话按服务商实际费率计算的缓存读取收益。不代表净节省。',
     usageCompInfo: '图表使用已记录的输入、输出和缓存读取计数。仅在有报告时纳入缓存写入；缺失计数不会补为零。',
     usageWritesUnknown: '缓存写入令牌数未知。图表比例仅涵盖已知数据。',
     usageKnownStreams: '已知类别中的令牌',
