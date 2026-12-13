@@ -149,7 +149,9 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
     charges = [measured(r) for r in cycle_rows]
     known = [v for v in charges if v is not None]
     complete = bool(ledger_available and observed_since is not None and observed_since <= cycle['since']
-                    and len(known) == len(cycle_rows))
+                    and len(known) == len(cycle_rows)
+                    and not any(r.get('list_estimated' if estimated else 'expenditure_estimated')
+                                for r in cycle_rows))
     conversion = 1.0 if budget['currency'] == 'USD' else None
     citation = None
     if conversion is None and fx and not fx.get('error'):
@@ -212,7 +214,10 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
                    'measurement_coverage': metered / len(sample) if sample else 0,
                    'since': datetime.fromtimestamp(start, zone).isoformat()}
         forecast['samples'][str(days)] = samples
-        if active >= 3 and sample and priced == metered == len(sample) and span > 0:
+        if (active >= 3 and sample and priced == metered == len(sample)
+                and not any(r.get('list_estimated' if estimated else 'expenditure_estimated')
+                                for r in sample)
+                and span > 0):
             forecast[f'burn_{days}'] = sum(actual) * conversion / span
     sample = forecast['samples']['30']
     if sample['active_days'] < 3:
@@ -284,10 +289,9 @@ def _per_call_value(item: dict, book, rate_memo: RateMemo | None = None) -> floa
         return None
     effective, _ = _effective_rate(lookup.rate, prompt)
     priced = price(effective, **{key: item[key] for key in fields}, calls=1)
-    # These flags now describe the effective tier, including explicitly inherited
-    # base prices. A missing used cache price is still unknown, never guessed.
-    if priced.cache_read_defaulted or priced.cache_write_defaulted:
-        return None
+    # A missing used cache price keeps price()'s input-rate estimate, the
+    # same qualified estimate the aggregate publishes, rather than blanking
+    # a charged route's metered figure.
     return priced.usd
 
 
@@ -297,10 +301,9 @@ def _metered_per_call_value(item: dict, book, rate_memo: RateMemo | None = None,
 
     The native leg of the shared expenditure calculation — the provider's
     own rows, the applicable account-level rates even when a catalogue card
-    lists the same model. Native rows publish no cache-write price, so calls
-    with write tokens stay unpriced here and fall to the catalogue leg
-    through ``expenditure.call_expenditure`` — exactly as the aggregate
-    resolves them. The catalogue fallback, the subscription-included class
+    lists the same model. A cache component with no published price is
+    estimated at the input rate, exactly as the aggregate resolves it. The
+    catalogue fallback, the subscription-included class
     and recorded-debit precedence are applied there so every surface shares
     one result.
     """
@@ -328,13 +331,9 @@ def _metered_per_call_value(item: dict, book, rate_memo: RateMemo | None = None,
     if native is None:
         return None
     erate = native.effective_rate()
-    # The native leg prices only what the provider's own rates establish: a
-    # positive cache-read count with no published read price, or any
-    # cache-write tokens (native rows publish no write price), leaves the
-    # native leg empty — the catalogue leg covers those calls.
-    if (item['cache_read_tokens'] > 0 and erate.cache_read is None) \
-            or item['cache_write_tokens'] > 0:
-        return None
+    # A cache component with no published rate is estimated at the input
+    # rate by _per_mtok_amount, matching the aggregate's expenditure leg:
+    # a charged route with cache writes still carries an estimated figure.
     if erate.input is None or erate.output is None:
         return None
     amount, _ = _per_mtok_amount(erate, item['input_tokens'], item['output_tokens'],
@@ -404,9 +403,38 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                             *(int(item.get(key) or 0) for key in (
                                 'reasoning_tokens', 'prompt_tokens', 'total_tokens'))),
                         usage_reported=item.get('usage_reported'))
+                    # An input-rate-estimated cache component keeps the
+                    # spend figure visible but never counts as complete
+                    # pricing evidence for budgets or forecasts.
+                    estimated_component = False
+                    if metered_basis == 'effective':
+                        native_row = memo.native(provider, model, allow_fetch=True)
+                        if native_row is not None:
+                            er = native_row.effective_rate()
+                            estimated_component = bool(
+                                (item['cache_write_tokens'] > 0 and er.cache_write is None)
+                                or (item['cache_read_tokens'] > 0 and er.cache_read is None))
+                    list_estimated = False
+                    if list_usd is not None:
+                        # Whichever measurement a budget selects, an
+                        # input-rate fallback inside list_usd is estimated
+                        # evidence, checked at the call's context tier.
+                        hit = memo.lookup(provider, model, at=item['ts'])
+                        if hit is not None:
+                            prompt = (item['input_tokens']
+                                      + item['cache_read_tokens']
+                                      + item['cache_write_tokens'])
+                            tiered, _ = _effective_rate(hit.rate, prompt)
+                            list_estimated = bool(
+                                (item['cache_write_tokens'] > 0 and tiered.cache_write is None)
+                                or (item['cache_read_tokens'] > 0 and tiered.cache_read is None))
+                    if metered_basis == 'catalogue':
+                        estimated_component = list_estimated
                     rows.append({**item, 'list_usd': list_usd,
                                  'expenditure_usd': metered_usd,
                                  'expenditure_basis': metered_basis,
+                                 'expenditure_estimated': estimated_component,
+                                 'list_estimated': list_estimated,
                                  'actual_metered_usd': metered_usd,
                                  'measurement': 'actual_metered' if metered_usd is not None else 'unknown'})
                 available = True

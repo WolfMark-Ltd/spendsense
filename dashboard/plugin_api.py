@@ -56,7 +56,7 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-VERSION = "0.7.7"
+VERSION = "0.7.8"
 
 #: Pairing level between the two halves of one release. A ``VERSION`` string
 #: alone does not establish build compatibility; this integer is what a Desktop
@@ -515,8 +515,11 @@ def rates(provider: str | None = Query(None), model: str | None = Query(None),
             payload["effective_rate"] = {
                 "input": native.input, "output": native.output,
                 "cache_read": native.cache_read, "basis": "effective",
+                "cache_write": native.cache_write,
                 "list_input": native.list_input, "list_output": native.list_output,
-                "list_cache_read": native.list_cache_read, "as_of": native.as_of,
+                "list_cache_read": native.list_cache_read,
+                "list_cache_write": native.list_cache_write,
+                "as_of": native.as_of,
             }
     return payload
 

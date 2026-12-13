@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spendsense'
-const PLUGIN_VERSION = '0.7.7'
+const PLUGIN_VERSION = '0.7.8'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 5
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -399,9 +399,11 @@ async function ensureBackendRate(provider, model) {
     // basis: the metered account's real price, with the original comparison.
     if (result.effective_rate && result.effective_rate.input != null && result.effective_rate.output != null) {
       entry.effective = { input: result.effective_rate.input, output: result.effective_rate.output,
-        cache: result.effective_rate.cache_read,
+        cache: result.effective_rate.cache_read, write: result.effective_rate.cache_write ?? null,
         listInput: result.effective_rate.list_input, listOutput: result.effective_rate.list_output,
-        listCache: result.effective_rate.list_cache_read, asOf: result.effective_rate.as_of || '' }
+        listCache: result.effective_rate.list_cache_read,
+        listWrite: result.effective_rate.list_cache_write ?? null,
+        asOf: result.effective_rate.as_of || '' }
     }
     backendRateBook[key] = entry
     $backendRates.set({ ...backendRateBook })
@@ -2889,6 +2891,16 @@ function useLive() {
     const savings = summaryState.available ? summaryState : null
     const apiValue = finiteValue(valuation.api_equivalent_usd)
     const apiValueHigh = finiteValue(valuation.api_equivalent_usd_high)
+    // A charged route with billed rates but no list basis (Nous without an
+    // "original" block) has no API equivalent; headline its estimated
+    // actual cost instead of a bare dash, labelled as what it is. A
+    // reported debit already takes precedence inside api_expenditure_usd.
+    const actualValue = apiValue == null
+      ? (finiteValue(valuation.api_expenditure_usd) != null
+        ? finiteValue(valuation.api_expenditure_usd)
+        : finiteValue(valuation.provider_effective_usd))
+      : null
+    const headlineValue = apiValue ?? actualValue
     // The session surface reports the API-equivalent value, never the
     // membership-aware expenditure: a session running on a paid membership
     // would otherwise headline a spend of zero beside a large token count.
@@ -2926,11 +2938,20 @@ function useLive() {
       cacheHitPct: allCallsRate != null ? allCallsRate * 100
         : finiteValue(valuation.cache_hit_rate) == null
           ? null : finiteValue(valuation.cache_hit_rate) * 100,
-      cost: apiValue,
+      cost: headlineValue,
       costHigh: apiValueHigh,
-      costSource: apiValue == null ? 'none' : 'backend_summary',
-      costBasis: valuation.api_equivalent_basis || null,
-      costPartial: valuation.api_equivalent_basis !== 'exact',
+      costKind: apiValue != null ? 'api_equivalent'
+        : valuation.api_expenditure_basis === 'exact' ? 'actual'
+        : 'estimated_actual',
+      costSource: headlineValue == null ? 'none' : 'backend_summary',
+      costBasis: apiValue != null ? (valuation.api_equivalent_basis || null)
+        : finiteValue(valuation.api_expenditure_usd) != null
+          ? (valuation.api_expenditure_basis || null)
+          : (valuation.provider_effective_basis || null),
+      costPartial: apiValue != null ? valuation.api_equivalent_basis !== 'exact'
+        : finiteValue(valuation.api_expenditure_usd) != null
+          ? valuation.api_expenditure_basis !== 'exact'
+          : valuation.provider_effective_basis !== 'exact',
       foreignSlug: null,
       fromHistory: true,
       model: summaryModel,
@@ -3698,7 +3719,10 @@ function CostKpi({ t, view }) {
       children: [costText]
     }, 'figure'),
     jsxs('div', { className: 'wm-kpi-source', children: [
-      jsx('span', { children: t('apiEquivalent') }, 'label'),
+      jsx('span', { children: view.costKind === 'estimated_actual'
+        ? t('estimatedActualCost')
+        : view.costKind === 'actual' ? t('actualCost')
+        : t('apiEquivalent') }, 'label'),
       jsx(InfoTip, {
         id: 'cost-source',
         label: t('infoLabel'),
@@ -3948,7 +3972,9 @@ function CacheGauge({ t, view }) {
           jsxs('span', { className: 'wm-metric-label', children: [
             jsx('span', { children: t('readBenefitLabel') }, 't'),
             jsx(InfoTip, { id: 'read-benefit', label: t('infoLabel'),
-              text: [t('readBenefitSessionExplanation'), readBenefit?.available
+              text: [readBenefitExplanationKey(readBenefit) === 'readBenefitBilledExplanation'
+                  ? t('readBenefitBilledExplanation')
+                  : t('readBenefitSessionExplanation'), readBenefit?.available
                 ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens)) : '',
                 readBenefit?.basis === 'lower_bound' ? t('savedLowerBoundNote')
                   : readBenefit?.basis === 'upper_bound' ? t('savedUpperBoundNote') : ''].filter(Boolean).join(' '),
@@ -3971,7 +3997,7 @@ function RatesPanel({ t, view }) {
   const billed = view.effective || null
   const rates = billed ? {
     input: billed.input, output: billed.output, cache: billed.cache,
-    write: null, cacheWriteRates: []
+    write: billed.write ?? null, cacheWriteRates: []
   } : view.rates
   const cells = [
     { key: 'input', label: t('input'), value: fmtRate(rates?.input) },
@@ -3984,7 +4010,10 @@ function RatesPanel({ t, view }) {
       fmtRate(billed.listInput), fmtRate(billed.listOutput), fmtRate(billed.listCache)
     ].filter(v => v != null).join(' / ') })
   }
-  if (!billed && rates && rates.write != null) {
+  if (billed) {
+    cells.push({ key: 'write', label: t('cacheWrite'),
+      value: rates.write != null ? fmtRate(rates.write) : t('notPublished') })
+  } else if (rates && rates.write != null) {
     const options = Array.isArray(rates.cacheWriteRates) ? rates.cacheWriteRates : []
     cells.push({ key: 'write', label: t('cacheWrite'), value: options.length
       ? options.map(option => `${option.retention} ${fmtRate(option.rate)}`).join(' · ')
@@ -4618,11 +4647,20 @@ function readBenefitState(economics, totalCalls) {
   const calls = economics?.read_benefit_calls
   const tokens = economics?.read_benefit_tokens
   const basis = economics?.read_benefit_basis
-  const valid = ['exact','lower_bound','upper_bound'].includes(basis) && value != null &&
+  const valid = ['exact','lower_bound','upper_bound','billed','mixed'].includes(basis) && value != null &&
     Number.isSafeInteger(calls) && calls >= 0 && Number.isSafeInteger(tokens) && tokens >= 0 &&
     Number.isSafeInteger(totalCalls) && totalCalls > 0 && calls <= totalCalls
-  return valid ? { available: true, value, basis, calls, tokens, total: totalCalls,
-    partial: calls < totalCalls } : { available: false }
+  const bases = Array.isArray(economics?.read_benefit_bases)
+    ? economics.read_benefit_bases : []
+  return valid ? { available: true, value, basis, bases, calls, tokens,
+    total: totalCalls, partial: calls < totalCalls } : { available: false }
+}
+function readBenefitExplanationKey(benefit) {
+  // A total priced partly at provider billed rates keeps that basis named
+  // on every surface, including directional (bound) totals.
+  return ['billed','mixed'].includes(benefit?.basis)
+    || benefit?.bases?.includes('billed')
+    ? 'readBenefitBilledExplanation' : 'readBenefitExplanation'
 }
 function readBenefitDisplay(t, benefit, plain = false) {
   if (!benefit?.available) return '—'
@@ -5020,7 +5058,7 @@ function AnalyticsEconomics({data}) {
   const detail = showNetSavings
     ? [t('usageEconExplainRates'),t('usageEconExplainNet'),coverage,basisDetail].filter(Boolean).join(' ')
     : readBenefit.available
-      ? [t('readBenefitExplanation'),t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)),basisDetail].filter(Boolean).join(' ')
+      ? [t(readBenefitExplanationKey(readBenefit)),t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)),basisDetail].filter(Boolean).join(' ')
       : [t('usageEconExplainRates'),t('readBenefitUnavailable')].filter(Boolean).join(' ')
   const comparison = showNetSavings && finiteValue(e.uncached_usd) != null && finiteValue(e.cached_usd) != null
     ? jsx('div',{className:'wm-comparison',children:[[t('usageEconWithoutCache'),e.uncached_usd,CHART_COLORS[0]],[t('usageEconWithCache'),e.cached_usd,CHART_COLORS[1]]].map(([name,amount,color])=>jsxs('div',{className:'wm-comparerow',children:[jsxs('div',{className:'wm-comparelabel',children:[jsx('span',{children:name}),jsx('span',{className:'wm-mono',children:analyticMoney(amount)})]}),jsx('div',{className:'wm-comparetrack',role:'img','aria-label':t('usageEconBarAria', name, analyticMoney(amount)),children:finiteValue(amount)!=null?jsx('span',{style:{width:`${num(amount)/max*100}%`,background:color}}):null})]},name))}) : null
@@ -5183,7 +5221,7 @@ function AnalyticsDashboard({data,state,dispatch,query={},scope='',profile='',pr
   // of usage a membership already covered. Actual spend is the Overview's
   // expenditure card; it is never the figure on this surface.
   const apiLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('usageStatApiEquiv'),jsx(InfoTip,{id:'usage-api-equivalent',label:t('infoLabel'),text:[t('usageStatApiInfo'),apiPartial?t('usageCoverageRateBasis'):null].filter(Boolean).join(' '),wide:true})]})
-  const readBenefitLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('readBenefitLabel'),jsx(InfoTip,{id:'usage-read-benefit',label:t('infoLabel'),text:[t('readBenefitExplanation'),readBenefit.available?t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)):t('readBenefitUnavailable')].filter(Boolean).join(' '),wide:true})]})
+  const readBenefitLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('readBenefitLabel'),jsx(InfoTip,{id:'usage-read-benefit',label:t('infoLabel'),text:[t(readBenefitExplanationKey(readBenefit)),readBenefit.available?t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)):t('readBenefitUnavailable')].filter(Boolean).join(' '),wide:true})]})
   const header=jsxs('header',{className:'wm-topline',children:[jsxs('div',{children:[jsx('h1',{children:t('usageTitle')}),jsx('p',{className:'wm-subtle wm-usage-scope',children:subtitle})]}),
     jsxs('div',{className:'wm-topactions',children:[jsx(AnalyticsButton,{label:t('usageRefreshTip'),disabled:query.isFetching,onClick:refresh,children:query.isFetching?t('usageRefreshing'):t('usageRefresh')}),jsx(AnalyticsButton,{label:t('usageThisDesktopTip'),onClick:()=>$view.set(VIEW_DESKTOP),children:t('usageThisDesktop')})]})]})
   // Rule 62: the seven sections render openly in reading order, exactly as
@@ -7045,7 +7083,7 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
       value: savings === null ? '—' : savingsDisplay, children: cacheDetails }, 'cache'),
     jsx(CostsEvidenceDetail, { label: t('readBenefitLabel'),
       value: readBenefit.available ? readBenefitDisplay(t, readBenefit, true) : '—',
-      children: jsx('p', { children: [t('readBenefitExplanation'), readBenefit.available
+      children: jsx('p', { children: [t(readBenefitExplanationKey(readBenefit)), readBenefit.available
         ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens))
         : t('readBenefitUnavailable')].filter(Boolean).join(' ') }) }, 'readbenefit'),
     jsx(CostsEvidenceDetail, { label: t('costsFeesLabel'), value: feeValue,
@@ -16992,6 +17030,9 @@ const I18N = {
     scopeFallbackNote: reason => `Session scope unavailable (${reason})`,
     meterUpdating: 'Updating…',
     apiEquivalent: 'API equivalent',
+    estimatedActualCost: 'Estimated actual cost',
+    actualCost: 'Actual cost',
+    notPublished: 'not published',
     sidebarCostPartial: 'partial estimate',
     sidebarEvidenceDetails: 'Evidence details',
     sidebarPartialCoverage: 'Partial coverage',
@@ -17001,6 +17042,7 @@ const I18N = {
     readBenefitUnavailable: 'Read benefit unavailable for the selected calls.',
     readBenefitExplanation: 'API-equivalent value of recorded cache reads. Not net savings or provider charges.',
     readBenefitSessionExplanation: 'API-equivalent cache-read benefit for this runtime session. Not net savings or provider charges.',
+    readBenefitBilledExplanation: 'Cache-read benefit at the provider billed rates for this runtime session. Not net savings.',
     usageCompInfo: 'The chart uses recorded input, output and cache-read counts. Cache writes appear only when reported; missing counts are left out.',
     usageWritesUnknown: 'Cache-write tokens are unknown. Chart shares cover known streams only.',
     usageKnownStreams: 'tokens in known streams',
@@ -18872,6 +18914,9 @@ const I18N = {
     scopeFallbackNote: reason => `会话范围不可用（${reason}）`,
     meterUpdating: '更新中…',
     apiEquivalent: 'API 等值',
+    estimatedActualCost: '实际费用估算',
+    actualCost: '实际费用',
+    notPublished: '未公布',
     sidebarCostPartial: '部分估算',
     sidebarEvidenceDetails: '证据详情',
     sidebarPartialCoverage: '部分覆盖',
@@ -18881,6 +18926,7 @@ const I18N = {
     readBenefitUnavailable: '所选调用的读取收益不可用。',
     readBenefitExplanation: '已记录缓存读取的 API 等值。不代表净节省或服务商费用。',
     readBenefitSessionExplanation: '当前运行会话的 API 等值缓存读取收益。不代表净节省或服务商费用。',
+    readBenefitBilledExplanation: '当前运行会话按服务商实际费率计算的缓存读取收益。不代表净节省。',
     usageCompInfo: '图表使用已记录的输入、输出和缓存读取计数。仅在有报告时纳入缓存写入；缺失计数不会补为零。',
     usageWritesUnknown: '缓存写入令牌数未知。图表比例仅涵盖已知数据。',
     usageKnownStreams: '已知类别中的令牌',
