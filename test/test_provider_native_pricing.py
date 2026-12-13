@@ -771,7 +771,7 @@ class ExpenditureQualificationTests(ProviderNativeTestCase):
                       cache_read=400_000, output=10, event_id="mix-cc")
         valuation = self.summary(population="all")["valuation"]
         self.assertEqual(valuation["read_benefit_basis"], "mixed")
-        self.assertEqual(valuation["read_benefit_bases"], ["billed", "exact"])
+        self.assertEqual(valuation["read_benefit_bases"], ["billed", "list"])
 
 
 if __name__ == "__main__":

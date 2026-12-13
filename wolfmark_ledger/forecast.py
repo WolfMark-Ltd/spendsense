@@ -412,12 +412,19 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                             estimated_component = bool(
                                 (item['cache_write_tokens'] > 0 and er.cache_write is None)
                                 or (item['cache_read_tokens'] > 0 and er.cache_read is None))
-                    elif metered_basis == 'catalogue':
+                    if not estimated_component and list_usd is not None:
+                        # Whichever measurement a budget selects, an
+                        # input-rate fallback inside list_usd is estimated
+                        # evidence, checked at the call's context tier.
                         hit = memo.lookup(provider, model, at=item['ts'])
                         if hit is not None:
+                            prompt = (item['input_tokens']
+                                      + item['cache_read_tokens']
+                                      + item['cache_write_tokens'])
+                            tiered, _ = _effective_rate(hit.rate, prompt)
                             estimated_component = bool(
-                                (item['cache_write_tokens'] > 0 and hit.rate.cache_write is None)
-                                or (item['cache_read_tokens'] > 0 and hit.rate.cache_read is None))
+                                (item['cache_write_tokens'] > 0 and tiered.cache_write is None)
+                                or (item['cache_read_tokens'] > 0 and tiered.cache_read is None))
                     rows.append({**item, 'list_usd': list_usd,
                                  'expenditure_usd': metered_usd,
                                  'expenditure_basis': metered_basis,
