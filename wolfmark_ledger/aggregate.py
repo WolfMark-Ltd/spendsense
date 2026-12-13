@@ -704,27 +704,31 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
             _list_priced = price(
                 _list_rate, input_tokens=input_tokens, output_tokens=output_tokens,
                 cache_read_tokens=cache_read, cache_write_tokens=cache_write, calls=1)
-            if (_list_priced is not None and _list_priced.usd_upper is not None
-                    and not (_list_priced.cache_read_defaulted
-                             or _list_priced.cache_write_defaulted)):
+            if _list_priced is not None and _list_priced.usd_upper is not None:
+                # A missing cache component is estimated at the input rate
+                # (price()'s established fallback) and qualified through the
+                # cost bounds below, never suppressed into a blank figure.
                 list_usd = _list_priced.usd_upper
                 miss = ""
     # Estimated effective provider cost: the provider's own billed rates where
     # it publishes them — looked up directly from the provider's own rows so a
-    # catalogue card can never shadow an account-level discount — and only for
-    # tokens whose rates exist. A positive cache-read count with no published
-    # read price, or a positive cache-write count (native rows publish no
-    # write price), leaves the call out of the measured estimate instead of
-    # guessing an unsubstituted rate.
+    # catalogue card can never shadow an account-level discount. A cache
+    # component with no published rate is estimated at the input rate, the
+    # same fallback the catalogue valuation uses, and the estimate is
+    # qualified incomplete (native_effective_reason) rather than suppressed:
+    # a charged route must never present as if nothing was spent, and a
+    # missing price is never treated as zero.
     native_effective_usd = None
+    native_effective_reason = None
     if not failure and not missing:
         if _native_row is not None:
             erate = _native_row.effective_rate()
-            reads_unpriced = cache_read > 0 and erate.cache_read is None
-            writes_unpriced = cache_write > 0
-            if not reads_unpriced and not writes_unpriced:
-                native_effective_usd = _amount(erate, input_tokens, output_tokens,
-                                               cache_read, cache_write)[0]
+            if cache_write > 0 and erate.cache_write is None:
+                native_effective_reason = "write_rate_missing"
+            elif cache_read > 0 and erate.cache_read is None:
+                native_effective_reason = "read_rate_missing"
+            native_effective_usd = _amount(erate, input_tokens, output_tokens,
+                                           cache_read, cache_write)[0]
     # Shared billing-aware expenditure (money spent), independent of the list
     # valuation: included usage costs nothing extra; a recorded debit wins;
     # then the provider's applicable effective rates; then the verified
@@ -748,9 +752,11 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
     provisional_buckets = set(getattr(lookup, "provisional", ()) or ())
     bucket_counts = {"cache_read": cache_read, "cache_write": cache_write}
     if (effective_usd is not None and priced
-            and not (priced.cache_read_defaulted or priced.cache_write_defaulted)
             and not any(bucket in provisional_buckets and count > 0
                         for bucket, count in bucket_counts.items())):
+        # A defaulted cache component keeps price()'s input-rate estimate,
+        # qualified incomplete through the cost bounds: estimated actual
+        # expenditure with a named gap beats a blank on a charged route.
         catalogue_price = effective_usd
     expenditure_usd, expenditure_basis = call_expenditure(
         billing_class=billing_class, native_effective_usd=native_effective_usd,
@@ -877,6 +883,7 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
         "list_usd": list_usd,
         "list_usd_upper": list_usd,
         "native_effective_usd": native_effective_usd,
+        "native_effective_reason": native_effective_reason,
         "native_effective_tokens": tokens if native_effective_usd is not None else 0,
         "expenditure_usd": expenditure_usd,
         "expenditure_basis": expenditure_basis,

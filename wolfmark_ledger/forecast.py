@@ -284,10 +284,9 @@ def _per_call_value(item: dict, book, rate_memo: RateMemo | None = None) -> floa
         return None
     effective, _ = _effective_rate(lookup.rate, prompt)
     priced = price(effective, **{key: item[key] for key in fields}, calls=1)
-    # These flags now describe the effective tier, including explicitly inherited
-    # base prices. A missing used cache price is still unknown, never guessed.
-    if priced.cache_read_defaulted or priced.cache_write_defaulted:
-        return None
+    # A missing used cache price keeps price()'s input-rate estimate, the
+    # same qualified estimate the aggregate publishes, rather than blanking
+    # a charged route's metered figure.
     return priced.usd
 
 
@@ -297,10 +296,9 @@ def _metered_per_call_value(item: dict, book, rate_memo: RateMemo | None = None,
 
     The native leg of the shared expenditure calculation — the provider's
     own rows, the applicable account-level rates even when a catalogue card
-    lists the same model. Native rows publish no cache-write price, so calls
-    with write tokens stay unpriced here and fall to the catalogue leg
-    through ``expenditure.call_expenditure`` — exactly as the aggregate
-    resolves them. The catalogue fallback, the subscription-included class
+    lists the same model. A cache component with no published price is
+    estimated at the input rate, exactly as the aggregate resolves it. The
+    catalogue fallback, the subscription-included class
     and recorded-debit precedence are applied there so every surface shares
     one result.
     """
@@ -328,13 +326,9 @@ def _metered_per_call_value(item: dict, book, rate_memo: RateMemo | None = None,
     if native is None:
         return None
     erate = native.effective_rate()
-    # The native leg prices only what the provider's own rates establish: a
-    # positive cache-read count with no published read price, or any
-    # cache-write tokens (native rows publish no write price), leaves the
-    # native leg empty — the catalogue leg covers those calls.
-    if (item['cache_read_tokens'] > 0 and erate.cache_read is None) \
-            or item['cache_write_tokens'] > 0:
-        return None
+    # A cache component with no published rate is estimated at the input
+    # rate by _per_mtok_amount, matching the aggregate's expenditure leg:
+    # a charged route with cache writes still carries an estimated figure.
     if erate.input is None or erate.output is None:
         return None
     amount, _ = _per_mtok_amount(erate, item['input_tokens'], item['output_tokens'],

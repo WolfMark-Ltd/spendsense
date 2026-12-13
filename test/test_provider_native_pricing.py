@@ -447,29 +447,37 @@ class ProviderNativeTestCase(unittest.TestCase):
         self.assertIsNone(payload["valuation"]["provider_effective_usd"])
         self.assertIsNone(payload["valuation"]["provider_effective_basis"])
 
-    def test_unpriced_read_leaves_the_call_out_of_the_effective_estimate(self):
+    def test_unpriced_read_estimates_at_input_rate_qualified_incomplete(self):
         # A provider row without input_cache_read: reads are real tokens with
-        # no published rate, so the call cannot be a covered effective-cost
-        # population — a guessed cache rate would look exact.
+        # no published rate. The estimate prices them at the input rate (the
+        # catalogue fallback) and is qualified incomplete — never blank,
+        # never zero, never exact. (Revised 13 Dec 2026: the previous test
+        # enforced suppression, which left a charged route showing nothing.)
         self.inject({"nous": {"m": {"prompt": "0.0000000300",
                                     "completion": "0.0000001200"}}})
         self.add_call(provider="nous", model="m", fresh=1_000, cache_read=500, output=10)
         payload = self.summary(population="all")
         valuation = payload["valuation"]
-        self.assertIsNone(valuation["provider_effective_usd"])
-        self.assertIsNone(valuation["provider_effective_basis"])
-        self.assertEqual(valuation["provider_effective_calls"], 0)
+        expected = (1_000 * 0.03 + 500 * 0.03 + 10 * 0.12) / 1e6
+        self.assertAlmostEqual(valuation["provider_effective_usd"], expected, delta=1e-6)
+        self.assertEqual(valuation["provider_effective_basis"], "incomplete")
+        self.assertEqual(valuation["provider_effective_reason"], "read_rate_missing")
+        self.assertEqual(valuation["provider_effective_calls"], 1)
 
-    def test_positive_cache_writes_are_never_an_effective_estimate(self):
-        # Native rows publish no write price: a call with recorded writes is
-        # excluded from the measured estimate rather than priced at the input
-        # rate by a substitution.
+    def test_positive_cache_writes_estimate_qualified_incomplete(self):
+        # No published write price: writes are estimated at the input rate
+        # and the figure is qualified incomplete with the reason named.
+        # (Revised 13 Dec 2026: the previous test enforced exclusion, which
+        # blanked every figure on a charged Nous session with cache writes.)
         self.inject({"nous": {"deepseek/deepseek-v4.1-flash-1017": dict(NOUS_ROW)}})
         self.add_call(fresh=1_000, cache_read=500, cache_write_tokens=300, output=10)
         payload = self.summary(population="all")
         valuation = payload["valuation"]
-        self.assertIsNone(valuation["provider_effective_usd"])
-        self.assertIsNone(valuation["provider_effective_basis"])
+        expected = (1_000 * 0.03 + 500 * 0.0006 + 300 * 0.03 + 10 * 0.12) / 1e6
+        self.assertAlmostEqual(valuation["provider_effective_usd"], expected, delta=1e-6)
+        self.assertEqual(valuation["provider_effective_basis"], "incomplete")
+        self.assertEqual(valuation["provider_effective_reason"], "write_rate_missing")
+        self.assertAlmostEqual(valuation["api_expenditure_usd"], expected, delta=1e-6)
 
     def test_effective_basis_demands_call_coverage_not_only_tokens(self):
         # One covered call plus one missing-usage call with zero recorded
@@ -540,6 +548,90 @@ class ProviderNativeTestCase(unittest.TestCase):
         # commandcode has no native pricing source: no effective estimate.
         self.assertEqual(valuation["provider_effective_calls"], 0)
         self.assertIsNone(valuation["provider_effective_usd"])
+
+
+class ChargedProviderEstimateTests(ProviderNativeTestCase):
+    """13 Dec 2026 regression: a charged Nous session showed a bare dash.
+
+    Screenshot fixture: Qwen3.8 Flash via nous, billed rates input $0.15,
+    output $0.47, cache read $0.016 per MTok, no "original" block and no
+    published cache-write rate; 13 calls, fresh 78, cache read 1.13M,
+    cache write 116.1k, output 34.7k (91% cache).
+    """
+
+    QWEN_ROW = {"prompt": "0.0000001500", "completion": "0.0000004700",
+                "input_cache_read": "0.0000000160"}
+
+    def add_screenshot_session(self):
+        # Thirteen calls carrying the screenshot totals.
+        for index in range(13):
+            self.add_call(
+                provider="nous", model="qwen/qwen3.8-flash",
+                fresh=6, cache_read=86_923, cache_write_tokens=8_930,
+                output=2_669, event_id=f"shot-{index}")
+        # Top up rounding so totals match the screenshot exactly.
+        self.add_call(provider="nous", model="qwen/qwen3.8-flash", fresh=0,
+                      cache_read=1_130_000 - 13 * 86_923,
+                      cache_write_tokens=116_100 - 13 * 8_930,
+                      output=34_700 - 13 * 2_669, event_id="shot-topup")
+
+    def test_screenshot_session_shows_estimated_actual_cost(self):
+        self.inject({"nous": {"qwen/qwen3.8-flash": dict(self.QWEN_ROW)}})
+        self.add_screenshot_session()
+        valuation = self.summary(population="all")["valuation"]
+        # No list basis: API equivalent stays honestly absent, distinct
+        # from the estimated actual cost that now headlines.
+        self.assertIsNone(valuation["api_equivalent_usd"])
+        # Known components $0.034401 plus writes estimated at the input
+        # rate ($0.017415): a qualified estimate, not zero, not blank.
+        self.assertAlmostEqual(valuation["provider_effective_usd"], 0.051816,
+                               delta=1e-6)
+        self.assertEqual(valuation["provider_effective_basis"], "incomplete")
+        self.assertEqual(valuation["provider_effective_reason"],
+                         "write_rate_missing")
+        self.assertAlmostEqual(valuation["api_expenditure_usd"], 0.051816,
+                               delta=1e-6)
+        # Cache-read benefit survives on the billed basis, named as such:
+        # 1.13M x ($0.15 - $0.016) / 1M.
+        self.assertAlmostEqual(valuation["read_benefit_usd"], 0.15142,
+                               delta=1e-6)
+        self.assertEqual(valuation["read_benefit_basis"], "billed")
+
+    def test_published_write_rate_prices_exactly(self):
+        row = {**self.QWEN_ROW, "input_cache_write": "0.0000002000"}
+        self.inject({"nous": {"qwen/qwen3.8-flash": row}})
+        self.add_screenshot_session()
+        valuation = self.summary(population="all")["valuation"]
+        # Writes at the published $0.20/MTok: $0.034401 + $0.023220.
+        self.assertAlmostEqual(valuation["provider_effective_usd"], 0.057621,
+                               delta=1e-6)
+        self.assertEqual(valuation["provider_effective_basis"], "exact")
+        self.assertIsNone(valuation["provider_effective_reason"])
+
+    def test_other_native_provider_without_original_estimates(self):
+        # Novita is credential-scoped like Nous: same contract, no blank.
+        self.inject({"novita": {"m": dict(self.QWEN_ROW)}})
+        self.add_call(provider="novita", model="m", fresh=1_000,
+                      cache_read=10_000, cache_write_tokens=2_000, output=100)
+        valuation = self.summary(population="all")["valuation"]
+        expected = (1_000 * 0.15 + 10_000 * 0.016 + 2_000 * 0.15
+                    + 100 * 0.47) / 1e6
+        self.assertAlmostEqual(valuation["api_expenditure_usd"], expected,
+                               delta=1e-6)
+        self.assertEqual(valuation["provider_effective_basis"], "incomplete")
+
+    def test_included_usage_keeps_api_equivalent_not_expenditure(self):
+        # Subscription/included usage: API-equivalent value is shown and
+        # expenditure stays a measured zero, never the API value.
+        self.inject({})
+        self.add_call(provider="commandcode",
+                      model="deepseek/deepseek-v4.1-flash",
+                      fresh=10_000, cache_read=400_000, output=2_000)
+        valuation = self.summary(
+            population="all",
+            route_arrangements={"commandcode": "included"})["valuation"]
+        self.assertEqual(valuation["api_equivalent_usd"], 0.0039)
+        self.assertEqual(valuation["api_expenditure_usd"], 0.0)
 
 
 if __name__ == "__main__":

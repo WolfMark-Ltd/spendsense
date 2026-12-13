@@ -224,6 +224,21 @@ def _call_economics(row: dict[str, Any], book: Catalogue, *,
             allow_approximate=allow_approximate,
             at=row.get("last_seen"))
     if lookup is None:
+        # No list basis (a credential-scoped native row without "original"):
+        # the cache-read discount at the provider's own billed rates is
+        # still real money saved, so publish it on that named basis instead
+        # of blanking it. It never stands in for the list-basis metric.
+        native = _native
+        if native is not None and read_known and native.cache_read is not None:
+            benefit = (row["_cache_read"]
+                       * (float(native.input) - float(native.cache_read))
+                       / 1_000_000)
+            return {"uncached": None, "cached": None,
+                    "savings_low": 0.0, "savings_high": 0.0,
+                    "retention_range": False, "savings": [], "premium": None,
+                    "read_benefit": benefit,
+                    "read_benefit_direction": None,
+                    "read_benefit_basis": "billed"}, "price_evidence_missing"
         if row.get("pricing_miss") == "provider_not_in_catalogue":
             return None, "provider_price_catalogue_missing"
         return None, "price_evidence_missing"
@@ -366,6 +381,8 @@ class _AnalyticsAcc:
         self.native_effective_usd = 0.0
         self.native_effective_tokens = 0
         self.native_effective_calls = 0
+        self.native_effective_reasons: set[str] = set()
+        self.read_benefit_bases: set[str] = set()
         self.expenditure_usd = 0.0
         self.expenditure_tokens = 0
         self.expenditure_calls = 0
@@ -398,6 +415,8 @@ class _AnalyticsAcc:
                     self.read_benefit_usd += benefit
                     self.read_benefit_calls += 1
                     self.read_benefit_tokens += row["_cache_read"]
+                    self.read_benefit_bases.add(
+                        economics.get("read_benefit_basis") or "list")
             self.economics_gaps[row["_economics_gap"]] += 1
             self.excluded_tokens += prompt
         else:
@@ -422,6 +441,8 @@ class _AnalyticsAcc:
                 self.read_benefit_usd += benefit
                 self.read_benefit_calls += 1
                 self.read_benefit_tokens += row["_cache_read"]
+                self.read_benefit_bases.add(
+                    economics.get("read_benefit_basis") or "list")
         # Cost completeness covers every priced call, including those excluded
         # from the savings comparison above.
         for bound in row.get("_cost_bounds") or ():
@@ -436,6 +457,8 @@ class _AnalyticsAcc:
             self.native_effective_usd += float(native_effective)
             self.native_effective_tokens += int(row.get("native_effective_tokens") or 0)
             self.native_effective_calls += 1
+            if row.get("native_effective_reason"):
+                self.native_effective_reasons.add(row["native_effective_reason"])
         # Shared billing-aware expenditure: per-call composed, so adding
         # another provider never changes the pricing basis of calls already
         # recorded. Included calls contribute a measured zero.
@@ -483,9 +506,24 @@ class _AnalyticsAcc:
             covered_calls=covered, calls=int(base.get("calls") or 0),
             covered_tokens=self.native_effective_tokens,
             total_tokens=int(base.get("tokens") or 0))
+        if covered and self.native_effective_reasons:
+            # Full coverage with an estimated component is incomplete, not
+            # exact; partial coverage keeps its stronger qualification and
+            # the reason still names the estimated component.
+            if base["provider_effective_basis"] == "exact":
+                base["provider_effective_basis"] = "incomplete"
+            base["provider_effective_reason"] = (
+                "write_rate_missing" if "write_rate_missing"
+                in self.native_effective_reasons else "read_rate_missing")
+        else:
+            base["provider_effective_reason"] = None
         # Shared billing-aware expenditure: money spent, composed per call
         # (reported debit > applicable effective rates > applicable catalogue
         # rate; subscription-included usage contributes a measured zero).
+        if covered and self.native_effective_reasons:
+            base["api_expenditure_reason"] = base["provider_effective_reason"]
+        else:
+            base["api_expenditure_reason"] = None
         exp_covered = self.expenditure_calls
         base["api_expenditure_usd"] = (round(self.expenditure_usd, 6)
                                        if exp_covered else None)
@@ -578,7 +616,9 @@ class _AnalyticsAcc:
                 and not self.read_benefit_directions:
             read_benefit_basis, read_benefit_usd = None, None
         elif not self.read_benefit_directions:
-            read_benefit_basis, read_benefit_usd = "exact", round(self.read_benefit_usd, 6)
+            read_benefit_basis = ("billed" if self.read_benefit_bases == {"billed"}
+                                  else "exact")
+            read_benefit_usd = round(self.read_benefit_usd, 6)
         elif self.read_benefit_directions == {"lower"}:
             read_benefit_basis, read_benefit_usd = "lower_bound", round(self.read_benefit_usd, 6)
         elif self.read_benefit_directions == {"upper"}:
@@ -593,6 +633,8 @@ class _AnalyticsAcc:
                 "provider_effective_calls": base["provider_effective_calls"],
                 "provider_effective_tokens": base["provider_effective_tokens"],
                 "provider_effective_basis": base["provider_effective_basis"],
+                "provider_effective_reason": base["provider_effective_reason"],
+                "api_expenditure_reason": base["api_expenditure_reason"],
                 "pricing_provenance": base.get("pricing_provenance", "unpriced"),
                 "pricing_mix": base.get("pricing_mix", {}),
                 "pricing_gaps": dict(self.pricing_gaps),
@@ -1289,6 +1331,8 @@ def build_session_summary(
                 "provider_effective_calls": totals_raw["provider_effective_calls"],
                 "provider_effective_tokens": totals_raw["provider_effective_tokens"],
                 "provider_effective_basis": totals_raw["provider_effective_basis"],
+                "provider_effective_reason": totals_raw.get("provider_effective_reason"),
+                "api_expenditure_reason": totals_raw.get("api_expenditure_reason"),
                 "api_expenditure_usd": totals_raw["api_expenditure_usd"],
                 "expenditure_calls": totals_raw["expenditure_calls"],
                 "expenditure_tokens": totals_raw["expenditure_tokens"],

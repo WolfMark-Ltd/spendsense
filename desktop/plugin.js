@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spendsense'
-const PLUGIN_VERSION = '0.7.7'
+const PLUGIN_VERSION = '0.7.8'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 5
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -399,9 +399,11 @@ async function ensureBackendRate(provider, model) {
     // basis: the metered account's real price, with the original comparison.
     if (result.effective_rate && result.effective_rate.input != null && result.effective_rate.output != null) {
       entry.effective = { input: result.effective_rate.input, output: result.effective_rate.output,
-        cache: result.effective_rate.cache_read,
+        cache: result.effective_rate.cache_read, write: result.effective_rate.cache_write ?? null,
         listInput: result.effective_rate.list_input, listOutput: result.effective_rate.list_output,
-        listCache: result.effective_rate.list_cache_read, asOf: result.effective_rate.as_of || '' }
+        listCache: result.effective_rate.list_cache_read,
+        listWrite: result.effective_rate.list_cache_write ?? null,
+        asOf: result.effective_rate.as_of || '' }
     }
     backendRateBook[key] = entry
     $backendRates.set({ ...backendRateBook })
@@ -2889,6 +2891,16 @@ function useLive() {
     const savings = summaryState.available ? summaryState : null
     const apiValue = finiteValue(valuation.api_equivalent_usd)
     const apiValueHigh = finiteValue(valuation.api_equivalent_usd_high)
+    // A charged route with billed rates but no list basis (Nous without an
+    // "original" block) has no API equivalent; headline its estimated
+    // actual cost instead of a bare dash, labelled as what it is. A
+    // reported debit already takes precedence inside api_expenditure_usd.
+    const actualValue = apiValue == null
+      ? (finiteValue(valuation.api_expenditure_usd) > 0
+        ? finiteValue(valuation.api_expenditure_usd)
+        : finiteValue(valuation.provider_effective_usd))
+      : null
+    const headlineValue = apiValue ?? actualValue
     // The session surface reports the API-equivalent value, never the
     // membership-aware expenditure: a session running on a paid membership
     // would otherwise headline a spend of zero beside a large token count.
@@ -2926,11 +2938,14 @@ function useLive() {
       cacheHitPct: allCallsRate != null ? allCallsRate * 100
         : finiteValue(valuation.cache_hit_rate) == null
           ? null : finiteValue(valuation.cache_hit_rate) * 100,
-      cost: apiValue,
+      cost: headlineValue,
       costHigh: apiValueHigh,
-      costSource: apiValue == null ? 'none' : 'backend_summary',
-      costBasis: valuation.api_equivalent_basis || null,
-      costPartial: valuation.api_equivalent_basis !== 'exact',
+      costKind: apiValue != null ? 'api_equivalent' : 'estimated_actual',
+      costSource: headlineValue == null ? 'none' : 'backend_summary',
+      costBasis: apiValue != null ? (valuation.api_equivalent_basis || null)
+        : (valuation.provider_effective_basis || valuation.api_expenditure_basis || null),
+      costPartial: apiValue != null ? valuation.api_equivalent_basis !== 'exact'
+        : (valuation.provider_effective_basis || valuation.api_expenditure_basis) !== 'exact',
       foreignSlug: null,
       fromHistory: true,
       model: summaryModel,
@@ -3698,7 +3713,8 @@ function CostKpi({ t, view }) {
       children: [costText]
     }, 'figure'),
     jsxs('div', { className: 'wm-kpi-source', children: [
-      jsx('span', { children: t('apiEquivalent') }, 'label'),
+      jsx('span', { children: view.costKind === 'estimated_actual'
+        ? t('estimatedActualCost') : t('apiEquivalent') }, 'label'),
       jsx(InfoTip, {
         id: 'cost-source',
         label: t('infoLabel'),
@@ -3971,7 +3987,7 @@ function RatesPanel({ t, view }) {
   const billed = view.effective || null
   const rates = billed ? {
     input: billed.input, output: billed.output, cache: billed.cache,
-    write: null, cacheWriteRates: []
+    write: billed.write ?? null, cacheWriteRates: []
   } : view.rates
   const cells = [
     { key: 'input', label: t('input'), value: fmtRate(rates?.input) },
@@ -3984,7 +4000,10 @@ function RatesPanel({ t, view }) {
       fmtRate(billed.listInput), fmtRate(billed.listOutput), fmtRate(billed.listCache)
     ].filter(v => v != null).join(' / ') })
   }
-  if (!billed && rates && rates.write != null) {
+  if (billed) {
+    cells.push({ key: 'write', label: t('cacheWrite'),
+      value: rates.write != null ? fmtRate(rates.write) : t('notPublished') })
+  } else if (rates && rates.write != null) {
     const options = Array.isArray(rates.cacheWriteRates) ? rates.cacheWriteRates : []
     cells.push({ key: 'write', label: t('cacheWrite'), value: options.length
       ? options.map(option => `${option.retention} ${fmtRate(option.rate)}`).join(' · ')
@@ -16992,6 +17011,8 @@ const I18N = {
     scopeFallbackNote: reason => `Session scope unavailable (${reason})`,
     meterUpdating: 'Updating…',
     apiEquivalent: 'API equivalent',
+    estimatedActualCost: 'Estimated actual cost',
+    notPublished: 'not published',
     sidebarCostPartial: 'partial estimate',
     sidebarEvidenceDetails: 'Evidence details',
     sidebarPartialCoverage: 'Partial coverage',
@@ -18872,6 +18893,8 @@ const I18N = {
     scopeFallbackNote: reason => `会话范围不可用（${reason}）`,
     meterUpdating: '更新中…',
     apiEquivalent: 'API 等值',
+    estimatedActualCost: '实际费用估算',
+    notPublished: '未公布',
     sidebarCostPartial: '部分估算',
     sidebarEvidenceDetails: '证据详情',
     sidebarPartialCoverage: '部分覆盖',
