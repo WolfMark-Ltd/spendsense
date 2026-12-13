@@ -468,7 +468,7 @@ class ReviewReportRegressions(unittest.TestCase):
             # The qualified estimate exceeds the £1 budget on its face.
             self.assertEqual(result['level'], 'exceeded')
             self.assertFalse(result['forecast']['available'])
-            self.assertEqual(result['forecast']['reason'], 'incomplete_pricing')
+            self.assertEqual(result['forecast']['reason'], 'incomplete_cycle')
         # Explicit zero is a real price, not missing information.
         book = Catalogue({'fixture': {'m': Rate(1, 1, 0, 0)}}, 'fixture', 'test', '', '1')
         result = F.build_report(path=self.path, event_db_path=self.events, now=NOW, catalogue=book)['statuses'][0]
