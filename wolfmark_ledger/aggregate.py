@@ -780,10 +780,12 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
     expenditure_reason = None
     if expenditure_basis == "effective":
         expenditure_reason = native_effective_reason
-    elif expenditure_basis == "catalogue" and priced is not None:
-        if priced.cache_write_defaulted:
+    elif expenditure_basis == "catalogue" and effective is not None:
+        # Default flags at the call's applicable tier, not the base rate:
+        # a tier supplying cache prices prices the call exactly.
+        if effective.cache_write_defaulted:
             expenditure_reason = "write_rate_missing"
-        elif priced.cache_read_defaulted:
+        elif effective.cache_read_defaulted:
             expenditure_reason = "read_rate_missing"
     expenditure_usd_high = None
     billed_usd = 0.0 if billing_class == "included" else None
