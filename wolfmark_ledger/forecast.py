@@ -150,7 +150,8 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
     known = [v for v in charges if v is not None]
     complete = bool(ledger_available and observed_since is not None and observed_since <= cycle['since']
                     and len(known) == len(cycle_rows)
-                    and not any(r.get('expenditure_estimated') for r in cycle_rows))
+                    and not any(r.get('list_estimated' if estimated else 'expenditure_estimated')
+                                for r in cycle_rows))
     conversion = 1.0 if budget['currency'] == 'USD' else None
     citation = None
     if conversion is None and fx and not fx.get('error'):
@@ -214,7 +215,8 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
                    'since': datetime.fromtimestamp(start, zone).isoformat()}
         forecast['samples'][str(days)] = samples
         if (active >= 3 and sample and priced == metered == len(sample)
-                and not any(r.get('expenditure_estimated') for r in sample)
+                and not any(r.get('list_estimated' if estimated else 'expenditure_estimated')
+                                for r in sample)
                 and span > 0):
             forecast[f'burn_{days}'] = sum(actual) * conversion / span
     sample = forecast['samples']['30']
@@ -412,7 +414,8 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                             estimated_component = bool(
                                 (item['cache_write_tokens'] > 0 and er.cache_write is None)
                                 or (item['cache_read_tokens'] > 0 and er.cache_read is None))
-                    if not estimated_component and list_usd is not None:
+                    list_estimated = False
+                    if list_usd is not None:
                         # Whichever measurement a budget selects, an
                         # input-rate fallback inside list_usd is estimated
                         # evidence, checked at the call's context tier.
@@ -422,13 +425,16 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                                       + item['cache_read_tokens']
                                       + item['cache_write_tokens'])
                             tiered, _ = _effective_rate(hit.rate, prompt)
-                            estimated_component = bool(
+                            list_estimated = bool(
                                 (item['cache_write_tokens'] > 0 and tiered.cache_write is None)
                                 or (item['cache_read_tokens'] > 0 and tiered.cache_read is None))
+                    if metered_basis == 'catalogue':
+                        estimated_component = list_estimated
                     rows.append({**item, 'list_usd': list_usd,
                                  'expenditure_usd': metered_usd,
                                  'expenditure_basis': metered_basis,
                                  'expenditure_estimated': estimated_component,
+                                 'list_estimated': list_estimated,
                                  'actual_metered_usd': metered_usd,
                                  'measurement': 'actual_metered' if metered_usd is not None else 'unknown'})
                 available = True

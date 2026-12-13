@@ -465,7 +465,8 @@ class ReviewReportRegressions(unittest.TestCase):
             result = F.build_report(path=self.path, event_db_path=self.events, now=NOW, catalogue=book)['statuses'][0]
             self.assertIsNotNone(result['spend'])
             self.assertFalse(result['complete'])
-            self.assertEqual(result['level'], 'unavailable')
+            # The qualified estimate exceeds the £1 budget on its face.
+            self.assertEqual(result['level'], 'exceeded')
             self.assertFalse(result['forecast']['available'])
             self.assertEqual(result['forecast']['reason'], 'incomplete_pricing')
         # Explicit zero is a real price, not missing information.
@@ -641,7 +642,7 @@ class PerCallTierForecastRegressions(unittest.TestCase):
         # non-applicable tier still cannot supply the missing prices.
         self.assertIsNotNone(result['spend'])
         self.assertFalse(result['complete'])
-        self.assertEqual(result['forecast']['reason'], 'incomplete_pricing')
+        self.assertEqual(result['forecast']['reason'], 'incomplete_cycle')
 
     def test_one_missing_effective_cache_price_keeps_the_call_incomplete(self):
         """Keep a call incomplete if either used cache stream lacks an effective price.
@@ -654,7 +655,7 @@ class PerCallTierForecastRegressions(unittest.TestCase):
             result, _ = self.report(rate, input_tokens=100000, cache_read_tokens=100000, cache_write_tokens=100000)
             self.assertIsNotNone(result['spend'])
             self.assertFalse(result['complete'])
-            self.assertEqual(result['forecast']['reason'], 'incomplete_pricing')
+            self.assertEqual(result['forecast']['reason'], 'incomplete_cycle')
 
     def test_inconsistent_recorded_prompt_or_total_cannot_select_a_discounted_tier(self):
         """Refuse tier selection when reported totals contradict the recorded buckets."""
