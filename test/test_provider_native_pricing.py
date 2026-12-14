@@ -447,29 +447,53 @@ class ProviderNativeTestCase(unittest.TestCase):
         self.assertIsNone(payload["valuation"]["provider_effective_usd"])
         self.assertIsNone(payload["valuation"]["provider_effective_basis"])
 
-    def test_unpriced_read_leaves_the_call_out_of_the_effective_estimate(self):
-        # A provider row without input_cache_read: reads are real tokens with
-        # no published rate, so the call cannot be a covered effective-cost
-        # population — a guessed cache rate would look exact.
-        self.inject({"nous": {"m": {"prompt": "0.0000000300",
-                                    "completion": "0.0000001200"}}})
-        self.add_call(provider="nous", model="m", fresh=1_000, cache_read=500, output=10)
-        payload = self.summary(population="all")
-        valuation = payload["valuation"]
-        self.assertIsNone(valuation["provider_effective_usd"])
-        self.assertIsNone(valuation["provider_effective_basis"])
-        self.assertEqual(valuation["provider_effective_calls"], 0)
+    def test_missing_base_rates_never_count_as_free(self):
+        from wolfmark_ledger.pricing import Rate, known_amount
+        self.assertEqual(known_amount(Rate(None, None, cache_read=10, cache_write=20),
+                                      1000, 500, 100, 100), (0.003, "no_base_rate"))
+        self.assertEqual(known_amount(Rate(30, None), 1000, 500, 0, 0), (0.03, "no_base_rate"))
+        self.assertEqual(known_amount(Rate(None, None), 1000, 500, 0, 0), (None, "no_base_rate"))
+        self.assertEqual(known_amount(Rate(0, None), 1000, 0, 0, 0), (0, None))
 
-    def test_positive_cache_writes_are_never_an_effective_estimate(self):
-        # Native rows publish no write price: a call with recorded writes is
-        # excluded from the measured estimate rather than priced at the input
-        # rate by a substitution.
-        self.inject({"nous": {"deepseek/deepseek-v4.1-flash-1017": dict(NOUS_ROW)}})
-        self.add_call(fresh=1_000, cache_read=500, cache_write_tokens=300, output=10)
-        payload = self.summary(population="all")
-        valuation = payload["valuation"]
-        self.assertIsNone(valuation["provider_effective_usd"])
-        self.assertIsNone(valuation["provider_effective_basis"])
+    def test_missing_cache_price_retains_only_the_supported_subtotal(self):
+        for key, reason, expected in (
+            ("input_cache_read", "read_rate_missing", 0.000091),
+            ("input_cache_write", "write_rate_missing", 0.000032),
+        ):
+            with self.subTest(key=key):
+                row = {**NOUS_ROW, "input_cache_write": "0.0000002"}
+                del row[key]
+                self.inject({"nous": {key: row}})
+                self.add_call(model=key, fresh=1000, cache_read=1000, cache_write_tokens=300,
+                              output=10, prompt_tokens=2300, total_tokens=2310)
+                v = self.summary(model=key)["valuation"]
+                self.assertEqual(v["provider_effective_usd"], expected)
+                self.assertEqual(v["api_expenditure_usd"], expected)
+                self.assertEqual(v["api_expenditure_basis"], "incomplete")
+                self.assertEqual(v["api_expenditure_reason"], reason)
+                covered = 2010 if key == "input_cache_write" else 1310
+                self.assertEqual(v["expenditure_tokens"], covered)
+                self.assertEqual(v["provider_effective_tokens"], covered)
+
+    def test_native_write_rates_keep_original_and_effective_distinct(self):
+        row = {**NOUS_ROW, "input_cache_write": "0.0000002",
+               "original": {**NOUS_ROW["original"], "input_cache_write": "0.0000004"}}
+        self.inject({"nous": {"model": row}})
+        self.add_call(model="model", fresh=1000, cache_read=1000, cache_write_tokens=300,
+                      output=10, prompt_tokens=2300, total_tokens=2310)
+        value = self.summary(model="model")["valuation"]
+        for key in ("api_equivalent_basis", "api_expenditure_basis", "provider_effective_basis"):
+            self.assertEqual(value[key], "estimated")
+        self.assertEqual(value["api_equivalent_bound_reason"], "native_write_total_assumed")
+        parsed = provider_native._row_rate("nous", "model", row, "")
+        self.assertAlmostEqual(parsed.effective_rate().cache_write, 0.2)
+        self.assertAlmostEqual(parsed.list_rate().cache_write, 0.4)
+        for invalid in (False, -1, "bad", "NaN", "Infinity"):
+            parsed = provider_native._row_rate("nous", "model", {**row, "input_cache_write": invalid}, "")
+            self.assertIsNone(parsed.cache_write)
+            self.assertAlmostEqual(parsed.list_cache_write, 0.4)
+        parsed = provider_native._row_rate("nous", "model", {**row, "input_cache_write": "0"}, "")
+        self.assertEqual(parsed.cache_write, 0)
 
     def test_effective_basis_demands_call_coverage_not_only_tokens(self):
         # One covered call plus one missing-usage call with zero recorded

@@ -18,7 +18,7 @@ from typing import Any, Optional
 from . import store
 from .db import default_db_path, fetch_usage_rows
 from .pricing import (PROVIDER_ALIASES, Catalogue, RateMemo, _amount, _effective_rate,
-                      load_catalogue, price, reachable_band_lowers_cost,
+                      known_amount, load_catalogue, price, reachable_band_lowers_cost,
                       resolve_rate)
 
 
@@ -708,23 +708,19 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
                     and not (_list_priced.cache_read_defaulted
                              or _list_priced.cache_write_defaulted)):
                 list_usd = _list_priced.usd_upper
+                provenance = "provider_native"
                 miss = ""
-    # Estimated effective provider cost: the provider's own billed rates where
-    # it publishes them — looked up directly from the provider's own rows so a
-    # catalogue card can never shadow an account-level discount — and only for
-    # tokens whose rates exist. A positive cache-read count with no published
-    # read price, or a positive cache-write count (native rows publish no
-    # write price), leaves the call out of the measured estimate instead of
-    # guessing an unsubstituted rate.
-    native_effective_usd = None
-    if not failure and not missing:
-        if _native_row is not None:
-            erate = _native_row.effective_rate()
-            reads_unpriced = cache_read > 0 and erate.cache_read is None
-            writes_unpriced = cache_write > 0
-            if not reads_unpriced and not writes_unpriced:
-                native_effective_usd = _amount(erate, input_tokens, output_tokens,
-                                               cache_read, cache_write)[0]
+    # A published native write field may be a premium rather than a total.
+    # Keep its estimate separate from missing-rate coverage.
+    native_write_assumed = bool(cache_write and _native_row is not None
+                                and _native_row.cache_write is not None and not failure and not missing)
+    list_write_assumed = bool(cache_write and provenance == "provider_native"
+                              and list_usd is not None
+                              and (not lookup or effective_rate.cache_write is not None))
+    native_effective_usd = native_effective_reason = None
+    if not failure and not missing and _native_row is not None:
+        native_effective_usd, native_effective_reason = known_amount(
+            _native_row.effective_rate(), input_tokens, output_tokens, cache_read, cache_write)
     # Shared billing-aware expenditure (money spent), independent of the list
     # valuation: included usage costs nothing extra; a recorded debit wins;
     # then the provider's applicable effective rates; then the verified
@@ -737,21 +733,14 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
 
     billing_class = _billing_class(statuses, provider, model)
     from .expenditure import call_expenditure
-    # The catalogue leg must be an *applicable* price: price()'s input-rate
-    # fallback for an unreported cache counter fabricates a cache price, so a
-    # defaulted call keeps its theoretical list valuation but no expenditure.
-    # The amount is the call's own band-selected effective figure — the same
-    # one session valuation uses — never the legacy cumulative upper base.
-    # A provisional bucket (an official overlay's active-window read price)
-    # is likewise not an established expenditure basis.
-    catalogue_price = None
+    catalogue_price = catalogue_reason = None
     provisional_buckets = set(getattr(lookup, "provisional", ()) or ())
     bucket_counts = {"cache_read": cache_read, "cache_write": cache_write}
     if (effective_usd is not None and priced
-            and not (priced.cache_read_defaulted or priced.cache_write_defaulted)
             and not any(bucket in provisional_buckets and count > 0
                         for bucket, count in bucket_counts.items())):
-        catalogue_price = effective_usd
+        catalogue_price, catalogue_reason = known_amount(
+            effective_rate, input_tokens, output_tokens, cache_read, cache_write)
     expenditure_usd, expenditure_basis = call_expenditure(
         billing_class=billing_class, native_effective_usd=native_effective_usd,
         catalogue_usd=catalogue_price, failed=failure, tokens=usage_tokens,
@@ -785,9 +774,8 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
         cost_high = base_usd + cache_write * (write_options[-1] - scalar_write) / 1_000_000
     # Expenditure keeps its known bounds: a cache write with several published
     # retention prices is a range, never a single amount pretending to be one.
-    # The gate excludes included usage — its measured zero must never be
-    # replaced by the catalogue's band amount.
-    if expenditure_usd is not None and retention_range and expenditure_basis != "included":
+    # Catalogue bands cannot override provider prices or measured amounts.
+    if retention_range and expenditure_basis == "catalogue" and not catalogue_reason:
         expenditure_usd = cost_low
         expenditure_usd_high = cost_high
         expenditure_basis = "range"
@@ -876,6 +864,11 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
         "billed_kind": billing_class,
         "list_usd": list_usd,
         "list_usd_upper": list_usd,
+        "native_write_assumed": native_write_assumed,
+        "list_write_assumed": list_write_assumed,
+        "native_effective_reason": native_effective_reason,
+        "expenditure_reason": (native_effective_reason if expenditure_basis == "effective"
+                               else catalogue_reason if expenditure_basis == "catalogue" else None),
         "native_effective_usd": native_effective_usd,
         "native_effective_tokens": tokens if native_effective_usd is not None else 0,
         "expenditure_usd": expenditure_usd,

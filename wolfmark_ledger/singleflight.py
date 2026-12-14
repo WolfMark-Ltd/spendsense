@@ -268,7 +268,7 @@ def economics_key(*, days: int, trend_months: int, arrangements: Any,
 
 
 def session_key(*, session_id: str, population: str, provider: Any,
-                model: Any, pricing: str, arrangements: Any,
+                model: Any, pricing: str, arrangements: Any, kinds: Any = None,
                 event_db: Any = None, state_db: Any = None,
                 catalogue: Any = None) -> Hashable:
     """Flight key for ``build_session_summary`` (no time window)."""
@@ -276,7 +276,7 @@ def session_key(*, session_id: str, population: str, provider: Any,
     # NOTE: session summaries do not consume billing profiles, so no
     # profiles fingerprint (keys cover actual inputs only).
     return ("session", session_id, population, provider, model, pricing,
-            freeze(arrangements), event, state, _catalogue_fp(catalogue))
+            freeze(arrangements), freeze(kinds), event, state, _catalogue_fp(catalogue))
 
 
 def budgets_key(*, arrangements: Any, now: float, event_db: Any = None,

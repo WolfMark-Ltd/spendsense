@@ -68,18 +68,21 @@ class NativeRate:
     list_output: Optional[float] = None
     list_cache_read: Optional[float] = None
     as_of: str = ""
+    cache_write: Optional[float] = None
+    list_cache_write: Optional[float] = None
 
     def list_rate(self) -> Optional[Rate]:
         """The row's list basis, when the provider publishes one."""
         if self.list_input is None or self.list_output is None:
             return None
         return Rate(input=self.list_input, output=self.list_output,
-                    cache_read=self.list_cache_read, cache_write=None)
+                    cache_read=self.list_cache_read,
+                    cache_write=self.list_cache_write)
 
     def effective_rate(self) -> Rate:
         """The row's effective (billed) basis."""
         return Rate(input=self.input, output=self.output,
-                    cache_read=self.cache_read, cache_write=None)
+                    cache_read=self.cache_read, cache_write=self.cache_write)
 
 
 def unavailable() -> bool:
@@ -240,25 +243,32 @@ def _row_rate(provider: str, model: str, row: dict[str, Any], as_of: str) -> Opt
     cache_read = _per_mtok(raw_read)
     if raw_read is not None and cache_read is None:
         return None
+    # Missing or invalid cache prices leave the other components usable.
+    cache_write = _per_mtok(row.get("input_cache_write"))
     raw_original = row.get("original")
     original: dict[str, Any] = raw_original if isinstance(raw_original, dict) else {}
     list_in = _per_mtok(original.get("prompt"))
     list_out = _per_mtok(original.get("completion"))
     raw_list_read = original.get("input_cache_read")
     list_read = _per_mtok(raw_list_read)
+    raw_list_write = original.get("input_cache_write")
+    list_write = _per_mtok(raw_list_write)
     # Reject a malformed list basis as a unit while retaining independently
     # valid effective rates. Omitted cache metadata remains unknown.
-    if list_in is None or list_out is None or (raw_list_read is not None and list_read is None):
-        list_in = list_out = list_read = None
+    if (list_in is None or list_out is None
+            or (raw_list_read is not None and list_read is None)):
+        list_in = list_out = list_read = list_write = None
     return NativeRate(
         provider=provider,
         model=model,
         input=eff_in,
         output=eff_out,
         cache_read=cache_read,
+        cache_write=cache_write,
         list_input=list_in,
         list_output=list_out,
         list_cache_read=list_read,
+        list_cache_write=list_write,
         as_of=as_of,
     )
 

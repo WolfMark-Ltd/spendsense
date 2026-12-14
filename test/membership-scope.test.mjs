@@ -1440,14 +1440,14 @@ test('Overview keeps the subtotal visible and explains unknown legacy coverage',
   await React.act(async () => T.$ledger.set(T.emptyLedger()))
 })
 
-test('conversation cost keeps unknown call-level coverage in its tooltip', async () => {
+test('session API equivalent keeps unknown call-level coverage in its tooltip', async () => {
   const container = document.createElement('div'); document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container); roots.push(root)
   const view = {
     bucket: { input: 1000, output: 500, cacheRead: 0, cacheWrite: 0, calls: 2,
       cost: 0.42, pricedTokens: 1500, unpricedTokens: 0, unpricedCalls: 0,
       missingUsageCalls: 0, coverageUnknown: true },
-    cost: 0.42, costSource: 'live', foreignSlug: null, providerUnknown: false,
+    cost: 0.42, apiEquivalent: true, costSource: 'backend_summary', foreignSlug: null, providerUnknown: false,
     partial: true, costPartial: true
   }
   await React.act(async () => root.render(React.createElement(T.CostKpi, { t: i18nBackend.t, view })))

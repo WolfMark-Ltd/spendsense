@@ -77,22 +77,9 @@ test('cache coverage lines follow the chosen language', () => {
   }
 })
 
-test('Coverage help explains its denominator, scope and distinct percentages in both locales', () => {
-  const period = '2026-11-17 18:30'
-  const enRun = en.cacheCoverageHelp(en.coverageScopeRun, null)
-  const enConversation = en.cacheCoverageHelp(en.coverageScopeConversation, period)
-  assert.match(enRun, /all prompt tokens for the current run/)
-  assert.match(enConversation, /all prompt tokens for the recorded conversation/)
-  assert.match(enConversation, /cumulative since 2026-11-17 18:30/)
-  assert.match(enConversation, /cache reads ÷ split-known prompt tokens/)
-  assert.match(enConversation, /priced-savings coverage/)
-
-  const zhRun = zh.cacheCoverageHelp(zh.coverageScopeRun, null)
-  const zhConversation = zh.cacheCoverageHelp(zh.coverageScopeConversation, period)
-  assert.match(zhRun, /本轮中具有精确或估算缓存拆分的提示词令牌 ÷ 全部提示词令牌/)
-  assert.match(zhConversation, /对话覆盖率从 2026-11-17 18:30 起累计/)
-  assert.match(zhConversation, /缓存读取令牌 ÷ 拆分已知的提示词令牌/)
-  assert.match(zhConversation, /可定价净节省覆盖率/)
+test('Coverage help uses the same session denominator in both locales', () => {
+  assert.match(en.cacheCoverageHelp(en.meterCoverageScope), /cache reads ÷ all recorded prompt tokens for this session/)
+  assert.match(zh.cacheCoverageHelp(zh.meterCoverageScope), /当前会话的缓存读取令牌 ÷ 全部已记录提示词令牌/)
   assert.equal(en.coverageHelpLabel, 'Coverage details')
   assert.equal(zh.coverageHelpLabel, '覆盖率说明')
 })
@@ -354,7 +341,7 @@ test('composition shares keep unknown streams out of the measured slices', () =>
 
 const stableLive = over => ({
   bucket: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, calls: 1 },
-  cacheHitPct: 0, cost: 0.001, costSource: 'bundled', model: 'm', provider: 'p',
+  cacheHitPct: 0, cost: 0.001, savedSource: 'backend_summary', costSource: 'backend_summary', model: 'm', provider: 'p',
   rates: { input: 1, output: 2, cache: 0.5 }, usage: { input: 100 }, ...over
 })
 
@@ -410,9 +397,9 @@ test('backend summary retention follows identity and runtime while local retenti
     T.stableLiveRetentionKey(refused, 'identity-a', 'runtime-b', 'conversation'))
   assert.equal(rejected.stale, false, 'a refused new runtime scope does not restore the old backend summary')
   assert.equal(rejected.cache, null)
-  assert.equal(T.stableLiveRetentionKey(refused, 'identity-a', 'runtime-a', 'conversation'),
+  assert.notEqual(T.stableLiveRetentionKey(refused, 'identity-a', 'runtime-a', 'conversation'),
     T.stableLiveRetentionKey(refused, 'identity-b', 'runtime-b', 'conversation'),
-  'local fallback retention continues to follow its stored conversation id')
+  'a retained reading must be scoped to its connection and runtime')
 })
 
 test('an empty session with no history stays empty', () => {
@@ -786,7 +773,7 @@ test('WP42 population and cache-evidence disclosures have English and Chinese pa
   const keys = ['tokenEvidence_reported', 'tokenEvidence_partial', 'tokenEvidence_unknown',
     'tokenEvidence_derived', 'tokenEvidence_estimated', 'cacheEvidenceSummary',
     'unclassifiedPromptTokens', 'inclUnknownPrompt', 'inclEstimatedCache', 'inclPartialCache', 'scopeMainCalls', 'scopeSession',
-    'scopeLocalConversationEstimate', 'scopeLocalRunEstimate', 'coverageScopeMainCalls',
+    'nativeWriteAssumption', 'coverageScopeMainCalls',
     'coverageScopeLocalConversation', 'cacheRateAllCalls', 'cacheRateReportedCalls',
     'cacheRatePopulationNote',
     'sessionEvidenceNote', 'sessionSavingsSourceNote', 'localEstimateScopeNote',
@@ -804,7 +791,7 @@ test('WP42 population and cache-evidence disclosures have English and Chinese pa
   assert.match(en.sessionSavingsSourceNote, /not billed or subscription savings/)
   assert.equal(en.scopeSession, 'This session · all recorded calls')
   assert.equal(zh.scopeSession, '当前会话 · 所有已记录调用')
-  assert.match(en.readBenefitSessionExplanation, /runtime session/)
+  assert.match(en.readBenefitSessionExplanation, /this session/)
   assert.match(en.localEstimateScopeNote, /Population unverified/)
   assert.match(en.coverageScopeLocalConversation, /locally recorded conversation; population unverified/)
   assert.match(zh.localEstimateScopeNote, /主／辅助总体未验证/)

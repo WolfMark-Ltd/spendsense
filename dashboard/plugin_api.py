@@ -427,16 +427,17 @@ def session_summary(
     """
     try:
         route_arrangements = members.route_arrangements_payload()
+        route_kinds = members.route_kinds_payload()
         now = time.time()
         key = session_key(session_id=session_id, population=population,
                           provider=provider or None, model=model or None,
                           pricing=pricing,
-                          arrangements=route_arrangements or None)
+                          arrangements=route_arrangements or None, kinds=route_kinds or None)
         return REPORT_FLIGHT.run(key, lambda: build_session_summary(
             session_id=session_id, population=population,
             provider=provider or None, model=model or None, now=now,
             pricing_mode=pricing,
-            route_arrangements=route_arrangements or None))
+            route_arrangements=route_arrangements or None, route_kinds=route_kinds or None))
     except LedgerUnavailable as exc:
         raise HTTPException(status_code=503, detail="session call store unavailable") from exc
     except ValueError as exc:
@@ -515,8 +516,11 @@ def rates(provider: str | None = Query(None), model: str | None = Query(None),
             payload["effective_rate"] = {
                 "input": native.input, "output": native.output,
                 "cache_read": native.cache_read, "basis": "effective",
+                "cache_write": native.cache_write,
                 "list_input": native.list_input, "list_output": native.list_output,
-                "list_cache_read": native.list_cache_read, "as_of": native.as_of,
+                "list_cache_read": native.list_cache_read,
+                "list_cache_write": native.list_cache_write,
+                "as_of": native.as_of,
             }
     return payload
 

@@ -34,7 +34,7 @@ plugin.register({
         // A paid membership covers this session's routes, so true expenditure
         // is an exact zero. The sidebar must still report the API-equivalent
         // value, not that zero.
-        api_expenditure_usd: 0, api_expenditure_basis: 'exact',
+        billing: ['included'], api_expenditure_usd: 0, api_expenditure_basis: 'exact',
         expenditure_calls: state === 'partial' ? 30 : 26,
         savings_usd: state === 'unavailable' ? null : 5.4,
         savings_usd_high: null, savings_basis: state === 'unavailable' ? 'indeterminate' : 'exact',
@@ -47,7 +47,7 @@ plugin.register({
         read_benefit_calls: readCalls, read_benefit_tokens: 500000,
       })
       return {
-        ok: true, session_id: 'layout',
+        ok: true, session_id: 'layout', recorded_model: exactModelId, recorded_provider: provider,
         population: { requested: 'all', satisfied: true, separable: false },
         totals: { calls: totalCalls, input_tokens: 80000, output_tokens: 10000,
           prompt_tokens: 600000, cache_read_tokens: 500000, cache_write_tokens: 20000,

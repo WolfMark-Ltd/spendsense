@@ -969,6 +969,29 @@ def _amount(rate: Rate, input_tokens: int, output_tokens: int,
     return usd, savings
 
 
+def known_amount(rate: Rate, fresh: int, output: int, read: int, write: int
+                 ) -> tuple[Optional[float], Optional[str]]:
+    """Value only published components. Never apply the list calculator's input proxy."""
+    missing_base = (fresh > 0 and rate.input is None) or (output > 0 and rate.output is None)
+    if rate.input is None:
+        fresh = 0
+    if rate.output is None:
+        output = 0
+    missing_read = read > 0 and rate.cache_read is None
+    missing_write = write > 0 and rate.cache_write is None
+    reason = ("no_base_rate" if missing_base else
+              "cache_rates_missing" if missing_read and missing_write else
+              "write_rate_missing" if missing_write else
+              "read_rate_missing" if missing_read else None)
+    if missing_read:
+        read = 0
+    if missing_write:
+        write = 0
+    if reason and not (fresh or output or read or write):
+        return None, reason
+    return _amount(rate, fresh, output, read, write)[0], reason
+
+
 def price(
     rate: Rate,
     *,

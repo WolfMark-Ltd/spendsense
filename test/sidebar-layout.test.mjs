@@ -68,10 +68,10 @@ body[data-single]{padding:0;background:var(--ui-fill-primary)}body[data-single] 
         `${locale} keeps the existing accessible help control`)
       assert.equal(result.readBenefitDisclosure.tabIndex, 0, `${locale} keeps cache-read help in the keyboard tab order`)
       if (locale === 'en') {
-        assert.match(result.readBenefitDisclosure.text, /API-equivalent cache-read benefit for this runtime session/)
+        assert.match(result.readBenefitDisclosure.text, /API-equivalent cache-read benefit for this session/)
         assert.match(result.readBenefitDisclosure.text, /21 of 30 calls · 500\.0k read tokens/)
       } else {
-        assert.match(result.readBenefitDisclosure.text, /当前运行会话的 API 等值缓存读取收益/)
+        assert.match(result.readBenefitDisclosure.text, /当前会话的 API 等值缓存读取收益/)
         assert.match(result.readBenefitDisclosure.text, /30 次调用中 21 次 · 500\.0k 个读取令牌/)
       }
       for (const layout of result.layouts) {
@@ -118,7 +118,7 @@ body[data-single]{padding:0;background:var(--ui-fill-primary)}body[data-single] 
           `${id} gives the cache-read benefit the same accent colour as API expenditure`)
         assert.ok(layout.savedValueFontSize >= 24,
           `${id} keeps the cache-read benefit at headline size (${layout.savedValueFontSize}px)`)
-        assert.equal(layout.costLabel, locale === 'en' ? 'API equivalent' : 'API 等值',
+        assert.equal(layout.costLabel, locale === 'en' ? 'API equivalent · Included' : 'API 等值 · 套餐内',
           `${id} labels the session figure as the API-equivalent value`)
         assert.equal(layout.costValue, '$1.23',
           `${id} reports the API-equivalent value even when true expenditure is an exact zero`)

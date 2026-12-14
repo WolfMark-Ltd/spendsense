@@ -1,10 +1,8 @@
 """Evidence-only monthly budget calculations, with local calendar boundaries.
 
-Estimated usage value reuses strict per-call catalogue pricing. The current
-collector supplies token accounting, not per-call charges; its adapter leaves
-actual metered amounts unknown. ``evaluate`` also
-accepts explicit charge evidence for deterministic validation and a future
-provider-confirmed charge adapter; catalogue prices never fill that field.
+Monthly limits use the selected API-equivalent or expenditure figure.
+Provider estimates remain distinct from confirmed charges. A subtotal or an
+unverified write assumption cannot prove headroom or support a burn forecast.
 """
 from __future__ import annotations
 
@@ -21,10 +19,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import budgets, economics, membership, store
-from .aggregate import _billing_class, route_billing_status
+from .aggregate import _billing_class, _event_result, route_billing_status
 from .db import LedgerUnavailable
 from .expenditure import FAILED_OUTCOMES, call_expenditure
-from .pricing import RateMemo, _amount as _per_mtok_amount, _effective_rate, load_catalogue, price, resolve_rate
+from .pricing import RateMemo, _amount as _rate_amount, _effective_rate, load_catalogue, price
 
 RANK = {'normal': 0, 'info': 1, 'warning': 2, 'exceeded': 3}
 _PRICE_CACHE_MAX_ENTRIES = 8192
@@ -140,6 +138,7 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
         selected.append(row)
     cycle_rows = [r for r in selected if cycle['since'] <= r['ts'] < cycle['until']]
     estimated = budget['measurement'] == 'api_equivalent'
+    partial_key = 'equivalent_partial' if estimated else 'expenditure_partial'
     def measured(row):
         """Select one measurement type without filling its gaps from another."""
         if estimated:
@@ -149,7 +148,8 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
     charges = [measured(r) for r in cycle_rows]
     known = [v for v in charges if v is not None]
     complete = bool(ledger_available and observed_since is not None and observed_since <= cycle['since']
-                    and len(known) == len(cycle_rows))
+                    and len(known) == len(cycle_rows)
+                    and not any(r.get(partial_key) for r in cycle_rows))
     conversion = 1.0 if budget['currency'] == 'USD' else None
     citation = None
     if conversion is None and fx and not fx.get('error'):
@@ -176,6 +176,9 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
               'forecast': {'available': False, 'reason': 'ledger_unavailable', 'burn_7': None,
                            'burn_30': None, 'projected': None, 'breach_date': None,
                            'days_remaining': None, 'trend': None, 'samples': {}}}
+    assumption = 'list_write_assumed' if estimated else 'spend_write_assumed'
+    if any(r.get(assumption) for r in cycle_rows):
+        result['native_write_total_assumed'] = True
     forecast = result['forecast']
     if not budget['enabled']:
         forecast['reason'] = 'disabled'
@@ -198,7 +201,8 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
         active = len({datetime.fromtimestamp(r['ts'], zone).date() for r in sample})
         priced = sum(r.get('list_usd') is not None and r.get('outcome') == 'ok' for r in sample)
         actual = [measured(r) for r in sample]
-        metered = sum(v is not None for v in actual)
+        metered = sum(v is not None and not r.get(partial_key)
+                      for r, v in zip(sample, actual))
         # Fractional local calendar day avoids treating a partial first/today
         # as a full day. UTC timestamp subtraction alone miscounts DST days.
         def calendar_position(ts):
@@ -249,6 +253,20 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
     return result
 
 
+def _valid_counters(item: dict) -> bool:
+    fields = ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens')
+    if any(type(item.get(key)) is not int or item[key] < 0 for key in fields):
+        return False
+    prompt = item['input_tokens'] + item['cache_read_tokens'] + item['cache_write_tokens']
+    total = prompt + item['output_tokens']
+    # Old stores/fixtures may omit aggregate counters (zero). Reported totals
+    # must agree with the buckets; never pick a cheaper tier from conflicting data.
+    if (not total or item.get('prompt_tokens') not in (None, 0, prompt)
+            or item.get('total_tokens') not in (None, 0, total)):
+        return False
+    return True
+
+
 def _per_call_value(item: dict, book, rate_memo: RateMemo | None = None) -> float | None:
     """Price one recorded attempt at its applicable rate, never an upper bound.
 
@@ -257,16 +275,10 @@ def _per_call_value(item: dict, book, rate_memo: RateMemo | None = None) -> floa
     """
     if str(item.get('outcome') or 'ok') in ('error', 'missing_usage'):
         return None
+    if not _valid_counters(item):
+        return None
     fields = ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens')
-    if any(type(item.get(key)) is not int or item[key] < 0 for key in fields):
-        return None
     prompt = item['input_tokens'] + item['cache_read_tokens'] + item['cache_write_tokens']
-    total = prompt + item['output_tokens']
-    # Old stores/fixtures may omit aggregate counters (zero). Reported totals
-    # must agree with the buckets; never pick a cheaper tier from conflicting data.
-    if (not total or item.get('prompt_tokens') not in (None, 0, prompt)
-            or item.get('total_tokens') not in (None, 0, total)):
-        return None
     if rate_memo is None:
         lookup = book.lookup(str(item.get('provider') or '').strip(),
                              str(item.get('model') or '').strip(), at=item['ts'])
@@ -288,58 +300,11 @@ def _per_call_value(item: dict, book, rate_memo: RateMemo | None = None) -> floa
     # base prices. A missing used cache price is still unknown, never guessed.
     if priced.cache_read_defaulted or priced.cache_write_defaulted:
         return None
-    return priced.usd
-
-
-def _metered_per_call_value(item: dict, book, rate_memo: RateMemo | None = None,
-                            ) -> float | None:
-    """One recorded attempt at the provider's own billed (effective) rates.
-
-    The native leg of the shared expenditure calculation — the provider's
-    own rows, the applicable account-level rates even when a catalogue card
-    lists the same model. Native rows publish no cache-write price, so calls
-    with write tokens stay unpriced here and fall to the catalogue leg
-    through ``expenditure.call_expenditure`` — exactly as the aggregate
-    resolves them. The catalogue fallback, the subscription-included class
-    and recorded-debit precedence are applied there so every surface shares
-    one result.
-    """
-    if str(item.get('outcome') or 'ok') in ('error', 'missing_usage'):
+    if priced.usd is None:
         return None
-    fields = ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens')
-    if any(type(item.get(key)) is not int or item[key] < 0 for key in fields):
-        return None
-    prompt = item['input_tokens'] + item['cache_read_tokens'] + item['cache_write_tokens']
-    total = prompt + item['output_tokens']
-    # The same counter-consistency refusal as the list valuation: old stores
-    # with conflicting aggregates are never repriced from partial buckets.
-    if (not total or item.get('prompt_tokens') not in (None, 0, prompt)
-            or item.get('total_tokens') not in (None, 0, total)):
-        return None
-    from . import provider_native
-    if rate_memo is None:
-        native = provider_native.lookup(str(item.get('provider') or '').strip(),
-                                        str(item.get('model') or '').strip(),
-                                        allow_fetch=True)
-    else:
-        native = rate_memo.native(str(item.get('provider') or '').strip(),
-                                  str(item.get('model') or '').strip(),
-                                  allow_fetch=True)
-    if native is None:
-        return None
-    erate = native.effective_rate()
-    # The native leg prices only what the provider's own rates establish: a
-    # positive cache-read count with no published read price, or any
-    # cache-write tokens (native rows publish no write price), leaves the
-    # native leg empty — the catalogue leg covers those calls.
-    if (item['cache_read_tokens'] > 0 and erate.cache_read is None) \
-            or item['cache_write_tokens'] > 0:
-        return None
-    if erate.input is None or erate.output is None:
-        return None
-    amount, _ = _per_mtok_amount(erate, item['input_tokens'], item['output_tokens'],
-                                 item['cache_read_tokens'], item['cache_write_tokens'])
-    return amount
+    # Match history by rounding only after the individual calls are summed.
+    return _rate_amount(effective, item['input_tokens'], item['output_tokens'],
+                        item['cache_read_tokens'], item['cache_write_tokens'])[0]
 
 
 def build_report(*, path: Path | str | None = None, event_db_path=None, now=None,
@@ -383,30 +348,46 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                     list_usd = (_cached_per_call_value(item, book, revision, memo)
                                 if cache_prices
                                 else _per_call_value(item, book, rate_memo=memo))
-                    # Shared billing-aware expenditure: the provider's own
-                    # billed (effective) rates first — computed for every row
-                    # regardless of the list-price cache, since resolve caches
-                    # per provider — the catalogue rate as the applicable
-                    # fallback for catalogue-priced providers, and a measured
-                    # zero for subscription-included routes.
-                    effective_usd = _metered_per_call_value(item, book, rate_memo=memo)
                     provider = str(item.get('provider') or '').strip()
                     model = str(item.get('model') or '').strip()
-                    row_class = _billing_class(statuses, provider, model)
-                    metered_usd, metered_basis = call_expenditure(
-                        billing_class=row_class, native_effective_usd=effective_usd,
-                        catalogue_usd=list_usd,
-                        failed=str(item.get('outcome') or '') in FAILED_OUTCOMES,
-                        tokens=max(
-                            sum(int(item.get(key) or 0) for key in (
-                                'input_tokens', 'output_tokens', 'cache_read_tokens',
-                                'cache_write_tokens')),
-                            *(int(item.get(key) or 0) for key in (
-                                'reasoning_tokens', 'prompt_tokens', 'total_tokens'))),
-                        usage_reported=item.get('usage_reported'))
+                    # Cached catalogue amounts carry no evidence bounds. Read the
+                    # same per-call bounds as history even without a native rate.
+                    event = {}
+                    if item.get('outcome') == 'ok' and _valid_counters(item):
+                        event = _event_result(item, book, 'list', statuses, at=item['ts'], rate_memo=memo)
+                        if event.get('pricing_provenance') == 'provider_native':
+                            list_usd = event.get('effective_usd')
+                            if list_usd is None:
+                                list_usd = event.get('list_usd')
+                    if event:
+                        metered_usd = event['expenditure_usd']
+                        metered_basis = event['expenditure_basis']
+                    else:
+                        row_class = _billing_class(statuses, provider, model)
+                        metered_usd, metered_basis = call_expenditure(
+                            billing_class=row_class, native_effective_usd=None,
+                            catalogue_usd=list_usd,
+                            failed=str(item.get('outcome') or '') in FAILED_OUTCOMES,
+                            tokens=max(
+                                sum(int(item.get(key) or 0) for key in (
+                                    'input_tokens', 'output_tokens', 'cache_read_tokens',
+                                    'cache_write_tokens')),
+                                *(int(item.get(key) or 0) for key in (
+                                    'reasoning_tokens', 'prompt_tokens', 'total_tokens'))),
+                            usage_reported=item.get('usage_reported'))
+                    assumed = (metered_basis == 'effective' and event.get('native_write_assumed')
+                               or metered_basis == 'catalogue' and event.get('list_write_assumed'))
                     rows.append({**item, 'list_usd': list_usd,
+                                 'list_write_assumed': event.get('list_write_assumed'),
+                                 'spend_write_assumed': assumed,
+                                 'equivalent_partial': bool(event.get('list_write_assumed')
+                                                            or event.get('_cost_bounds')),
                                  'expenditure_usd': metered_usd,
                                  'expenditure_basis': metered_basis,
+                                 'expenditure_partial': bool(assumed or event.get('expenditure_reason')
+                                                             or metered_basis == 'range'
+                                                             or (metered_basis == 'catalogue'
+                                                                 and event.get('_cost_bounds'))),
                                  'actual_metered_usd': metered_usd,
                                  'measurement': 'actual_metered' if metered_usd is not None else 'unknown'})
                 available = True

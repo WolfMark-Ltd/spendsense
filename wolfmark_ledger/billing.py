@@ -434,6 +434,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     applied: dict[str, int] = {}
     total_api = metered = incremental = credits = 0.0
     metered_rows = 0
+    metered_partial = native_write_assumed = False
     confirmed_total = 0.0
     confirmed_calls = 0
     api_priced = 0
@@ -641,6 +642,9 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
             # A failed call that consumed nothing is a measured zero: there is
             # no usage whose price could be missing.
             metered_row = 0.0 if zero_usage else exp_usd
+            if not zero_usage and exp_usd is not None:
+                metered_partial |= bool(row.get("expenditure_reason") or exp_basis == "range")
+                native_write_assumed |= bool(row.get("native_write_assumed") and exp_basis == "effective")
             credit_row = exp_usd if kind in _CREDIT_KINDS else 0.0
             if kind == "unknown":
                 unknown_seen = True
@@ -732,6 +736,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         # How many rows actually carry a metered value: a zero total with zero
         # coverage is "no estimate", not a measured $0.00.
         "metered_calls": metered_rows,
+        "metered_partial": metered_partial,
+        "native_write_total_assumed": native_write_assumed,
         "incremental_usd": final_incremental,
         "credits_consumed_usd": round(credits, 6),
         # Reserved legacy fields in raw analytics. Memberships is the only fee

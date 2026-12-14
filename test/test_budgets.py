@@ -306,6 +306,7 @@ class ForecastTests(unittest.TestCase):
                 for i in range(4):
                     conn.execute('INSERT INTO calls(event_id, ts, model, provider, outcome, input_tokens, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
                                  (str(i), START + (i + 1) * 86400, 'm', 'fixture', 'ok', 1000000, NOW))
+                conn.execute('UPDATE calls SET cache_read_reported=1, cache_write_reported=1')
             book = Catalogue({'fixture': {'m': Rate(2, 4, .5, 3)}}, 'fixture', 'test', '', '1')
             report = F.build_report(path=path, event_db_path=events, now=NOW, catalogue=book, fx_path=Path(tmp)/'fx.json')
             est, actual = report['statuses']
@@ -335,6 +336,36 @@ class ReviewReportRegressions(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / 'budgets.json'
         self.events = Path(tmp.name) / 'usage.db'
+
+    def test_catalogue_lower_bound_cannot_prove_headroom_or_burn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, events = Path(tmp) / 'budgets.json', Path(tmp) / 'usage.db'
+            for metric in ('api_equivalent', 'actual_metered'):
+                B.mutate(metric, if_rev=B.load(path)['rev'], path=path,
+                         budget=budget(id=metric, measurement=metric))
+            book = Catalogue({'fixture': {'m': Rate(2, 4, .5, 3)}}, 'fixture', 'test', '', '1')
+            with closing(sqlite3.connect(events)) as conn, conn:
+                conn.executescript(store._SCHEMA)
+                conn.execute('INSERT INTO baseline VALUES (1, ?, 0, 0, 0)', (START,))
+                for i in range(4):
+                    conn.execute('INSERT INTO calls(event_id, ts, model, provider, outcome, input_tokens, '
+                                 'output_tokens, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                                 (str(i), NOW - (i + 1) * 86400, 'm', 'fixture', 'ok', 100000, 1000, NOW))
+            with patch('wolfmark_ledger.provider_native.lookup', return_value=None):
+                for reported in (False, True):
+                    if reported:
+                        with closing(sqlite3.connect(events)) as conn, conn:
+                            conn.execute('UPDATE calls SET cache_read_reported=1, cache_write_reported=1')
+                    result = F.build_report(path=path, event_db_path=events, now=NOW, catalogue=book)
+                    for row in result['statuses']:
+                        with self.subTest(metric=row['measurement'], reported=reported):
+                            self.assertEqual(row['spend'], .816)
+                            self.assertEqual(row['complete'], reported)
+                            self.assertEqual(row['level'], 'normal' if reported else 'unavailable')
+                            self.assertEqual(row['remaining'] is not None, reported)
+                            self.assertEqual(row['forecast']['available'], reported)
+                            for field in ('burn_7', 'burn_30', 'projected', 'days_remaining'):
+                                self.assertEqual(row['forecast'][field] is not None, reported)
 
     def test_no_monthly_limits_never_open_or_price_the_ledger(self):
         """Return empty monthly statuses without reader, pricing or FX work."""
@@ -589,7 +620,7 @@ class PerCallTierForecastRegressions(unittest.TestCase):
     def test_discounted_tier_cannot_trigger_a_warning_from_the_higher_base_price(self):
         from wolfmark_ledger.pricing import Tier
         rate = Rate(10, 20, tiers=(Tier(200000, input=1, output=2),))
-        result, legacy = self.report(rate)
+        result, legacy = self.report(rate, cache_read_reported=1, cache_write_reported=1)
         self.assertAlmostEqual(result['spend'], .9)
         self.assertEqual(result['level'], 'normal')
         self.assertTrue(result['complete'])
