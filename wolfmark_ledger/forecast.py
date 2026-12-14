@@ -359,9 +359,12 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                     if item.get('outcome') == 'ok' and _valid_counters(item):
                         event = _event_result(item, book, 'list', statuses, at=item['ts'], rate_memo=memo)
                         if event.get('pricing_provenance') == 'provider_native':
-                            list_usd = event.get('effective_usd')
-                            if list_usd is None:
-                                list_usd = event.get('list_usd')
+                            _pricing = event.get('pricing') or {}
+                            if not _pricing.get('cache_read_defaulted') \
+                                    and not _pricing.get('cache_write_defaulted'):
+                                list_usd = event.get('effective_usd')
+                                if list_usd is None:
+                                    list_usd = event.get('list_usd')
                     if event:
                         metered_usd = event['expenditure_usd']
                         metered_basis = event['expenditure_basis']

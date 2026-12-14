@@ -401,7 +401,7 @@ def _official_rows(path: Optional[Path | str] = None) -> dict[tuple[str, str], d
                     or "end_minute" not in window:
                 continue
             days = window.get("days")
-            windows.append({
+            entry: dict[str, Any] = {
                 "days": list(days) if isinstance(days, list) else None,
                 "start_minute": window.get("start_minute"),
                 "end_minute": window.get("end_minute"),
@@ -409,12 +409,19 @@ def _official_rows(path: Optional[Path | str] = None) -> dict[tuple[str, str], d
                 "output": window.get("output"),
                 "cache_read": window.get("cache_read"),
                 "cache_write": window.get("cache_write"),
-            })
-        out[(provider, model)] = {
+            }
+            for bound in ("from", "until"):
+                if window.get(bound) is not None:
+                    entry[bound] = window[bound]
+            windows.append(entry)
+        entry_row: dict[str, Any] = {
             "verified_at": str(row.get("verified_at") or ""),
             "source_note": str(row.get("source_url") or ""),
             "windows": windows,
         }
+        if row.get("note"):
+            entry_row["note"] = str(row["note"])
+        out[(provider, model)] = entry_row
     return out
 
 
@@ -423,8 +430,12 @@ def _official_for(official: Optional[Mapping[tuple[str, str], Mapping[str, Any]]
     row = (official or {}).get((str(provider or "").strip().lower(), str(model or "").strip()))
     if not isinstance(row, Mapping):
         return None
-    return {"verified_at": row.get("verified_at"), "source_note": row.get("source_note"),
-            "windows": [dict(window) for window in row.get("windows") or []]}
+    official: dict[str, Any] = {
+        "verified_at": row.get("verified_at"), "source_note": row.get("source_note"),
+        "windows": [dict(window) for window in row.get("windows") or []]}
+    if row.get("note"):
+        official["note"] = row["note"]
+    return official
 
 
 def snapshot_catalogue(book: Catalogue, plans_doc: Optional[Mapping[str, Any]],

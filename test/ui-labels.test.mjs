@@ -251,6 +251,15 @@ test('the rates note explains the differing estimate without claiming a charge',
   assert.match(en.ratesNote, /peak|off-peak/i)
   assert.match(en.ratesNote, /different estimate/i)
   assert.ok(zh.ratesNote && !zh.ratesNote.startsWith('ratesNote'))
+  assert.match(en.ratesCurrentNote, /current rates/i)
+  assert.ok(zh.ratesCurrentNote && !zh.ratesCurrentNote.startsWith('ratesCurrentNote'))
+  assert.match(en.settingsAutoRefreshToggle, /session meter always reads the backend session summary/i)
+  assert.match(zh.settingsAutoRefreshToggle, /会话计量器始终读取后端会话汇总/)
+  assert.ok(en.readBenefitMixedExplanation
+    && !en.readBenefitMixedExplanation.startsWith('readBenefitMixedExplanation'))
+  assert.ok(zh.readBenefitMixedExplanation
+    && !zh.readBenefitMixedExplanation.startsWith('readBenefitMixedExplanation'))
+  assert.ok(!zh.readBenefitBilledExplanation.includes('当前会话'))
 })
 
 const RATES = { input: 0.15, output: 0.6, cache: 0.003, inputKnown: true, outputKnown: true, cacheKnown: true }

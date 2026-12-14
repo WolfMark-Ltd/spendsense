@@ -88,6 +88,41 @@ class AccountingEvidence(unittest.TestCase):
                                            catalogue=self.book, **kwargs)
         return {row["measurement"]: row for row in result["statuses"]}
 
+    def test_missing_usage_call_counts_as_unpriced(self):
+        now = 1797163200  # 13 December 2026 UTC
+        collector._post_api_request(
+            session_id="fixture", api_request_id="priced", provider="nous", model=DEEPSEEK,
+            ended_at=now - 60, aux_task="",
+            usage=dict(input_tokens=1000, cache_read_tokens=0, cache_write_tokens=0,
+                       output_tokens=10))
+        collector._post_api_request(
+            session_id="fixture", api_request_id="missing", provider="nous", model=DEEPSEEK,
+            ended_at=now - 59, aux_task="", usage=None)
+        session = self.summary(now=now)
+        self.assertEqual(session["totals"]["unpriced_calls"], 1)
+        self.assertEqual(session["totals"]["unpriced_tokens"], 0)
+
+    def test_unproven_native_read_keeps_a_lower_bound_savings_basis(self):
+        from types import SimpleNamespace
+
+        from wolfmark_ledger.pricing import Rate
+        now = 1797163200  # 13 December 2026 UTC
+        collector._post_api_request(
+            session_id="fixture", api_request_id="native-main", provider="fixture-x",
+            model="fixture-unknown", ended_at=now - 60, aux_task="",
+            usage=dict(input_tokens=1000, cache_read_tokens=200, cache_write_tokens=0,
+                       output_tokens=10))
+        with closing(sqlite3.connect(self.events)) as conn, conn:
+            conn.execute("UPDATE calls SET cache_read_reported=0, cache_write_reported=1")
+        fake = SimpleNamespace(
+            input=2.0, output=4.0, cache_read=0.5, cache_write=3.0,
+            provider="fixture-x", model="fixture-unknown", list_rate=lambda: None,
+            effective_rate=lambda: Rate(2.0, 4.0, 0.5, 3.0))
+        with patch.object(provider_native, "lookup", return_value=fake):
+            session = self.summary(now=now)
+        self.assertEqual(session["valuation"]["read_benefit_usd"], 0.0)
+        self.assertEqual(session["valuation"]["read_benefit_basis"], "lower_bound")
+
     def test_assumed_native_write_never_proves_headroom_or_burn(self):
         now = 1797163200  # 13 December 2026 UTC
         for i in range(4):

@@ -151,6 +151,8 @@ class PeakOffPeakTests(unittest.TestCase):
         free = book.lookup("meta-ai", "muse-ember-1.1", at=during)
         self.assertEqual((free.rate.input, free.rate.output, free.rate.cache_read), (0.0, 0.0, 0.0))
         self.assertEqual(free.provenance, "official_verified")
+        self.assertEqual(free.rate.cache_write, 0.0)
+        self.assertEqual(free.provisional, ())
         self.assertEqual(book.lookup("meta-ai", "muse-ember-1.1", at=after).rate.input, 0.07)
         self.assertEqual(book.lookup("meta-ai", "muse-ember-1.1", at=before).rate.input, 0.07)
 

@@ -593,6 +593,18 @@ class SharedExpenditureFixture(unittest.TestCase):
         self.assertEqual(report["unclassified_calls"], 1)
         self.assertEqual(report["metered_calls"], 0)
 
+    def test_incomplete_cost_bounds_mark_the_metered_figure_partial(self):
+        partial = row(provider="fixture", model="m", tokens=500, _usage_reported=1)
+        partial["expenditure_usd"] = 0.5
+        partial["_cost_bounds"] = ("incomplete",)
+        report = billing.classify([partial], self.profiles({}))
+        self.assertTrue(report["metered_partial"])
+
+        priced = row(provider="fixture", model="m", tokens=500, _usage_reported=1)
+        priced["expenditure_usd"] = 0.5
+        report = billing.classify([priced], self.profiles({}))
+        self.assertFalse(report["metered_partial"])
+
     def test_analytics_and_billing_agree_on_the_same_rows(self):
         # One accounting path, pinned by execution: the same recorded calls
         # through the analytics pipeline (aggregate → totals) and through

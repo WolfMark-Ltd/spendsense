@@ -367,6 +367,32 @@ class ReviewReportRegressions(unittest.TestCase):
                             for field in ('burn_7', 'burn_30', 'projected', 'days_remaining'):
                                 self.assertEqual(row['forecast'][field] is not None, reported)
 
+    def test_native_defaulted_write_cannot_prove_forecast_headroom(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            path, events = Path(tmp) / 'budgets.json', Path(tmp) / 'usage.db'
+            B.mutate('api_equivalent', if_rev=B.load(path)['rev'], path=path,
+                     budget=budget(id='api_equivalent', measurement='api_equivalent'))
+            book = Catalogue({}, 'fixture', 'test', '', '1')
+            with closing(sqlite3.connect(events)) as conn, conn:
+                conn.executescript(store._SCHEMA)
+                conn.execute('INSERT INTO baseline VALUES (1, ?, 0, 0, 0)', (START,))
+                conn.execute('INSERT INTO calls(event_id, ts, model, provider, outcome, input_tokens, '
+                             'output_tokens, cache_write_tokens, cache_read_reported, '
+                             'cache_write_reported, recorded_at) '
+                             'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                             ('w', NOW - 86400, 'm', 'fixture', 'ok', 100000, 1000, 100000, 1, 1, NOW))
+            fake = SimpleNamespace(input=2.0, output=4.0, cache_read=0.5, cache_write=None,
+                                   provider='fixture', model='m',
+                                   list_rate=lambda: Rate(2, 4, .5, None),
+                                   effective_rate=lambda: Rate(2, 4, .5, None))
+            with patch('wolfmark_ledger.provider_native.lookup', return_value=fake):
+                result = F.build_report(path=path, event_db_path=events, now=NOW, catalogue=book)
+            status = result['statuses'][0]
+            self.assertIsNone(status['spend'])
+            self.assertEqual(status['level'], 'unavailable')
+            self.assertFalse(status['forecast']['available'])
+
     def test_no_monthly_limits_never_open_or_price_the_ledger(self):
         """Return empty monthly statuses without reader, pricing or FX work."""
         for configured in [[], [budget(id='session', scope='session')]]:

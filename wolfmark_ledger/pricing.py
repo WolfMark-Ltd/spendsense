@@ -196,7 +196,8 @@ class Catalogue:
                 rate, verified_at, windows = overlay
                 rate = _windowed_rate(rate, windows, at)
                 provisional = ("cache_read",) if (windows and at is not None
-                                                   and _window_active(windows, at)) else ()
+                                                   and _window_active(windows, at)
+                                                   and rate.cache_read) else ()
                 return Lookup(provider=canonical, route_provider=route, model=candidate,
                               rate=rate, alias_used=canonical != route.lower(),
                               confidence=self.confidence,
@@ -456,7 +457,8 @@ class RateMemo:
 
         rate = _windowed_rate(lookup.rate, windows, at)
         provisional = ("cache_read",) if (windows and at is not None
-                                          and _window_active(windows, at)) else ()
+                                          and _window_active(windows, at)
+                                          and rate.cache_read) else ()
         return _dc.replace(lookup, rate=rate, provisional=provisional)
 
     def resolve(self, route_provider: str, model: str, *,

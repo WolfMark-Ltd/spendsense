@@ -655,6 +655,14 @@ test('a backend API-equivalent range keeps both endpoints in the pane and chip f
     assert.equal(T.sidebarCostDisplay({cost: 0, costPartial: true}), '—')
     assert.match(T.apiEquivalentDisplay({ cost: .202, costHigh: .502, costSource: 'backend_summary',
       costBasis: 'range', costPartial: true }), /^\$0\.202–\$0\.502$/)
+    assert.equal(T.apiEquivalentDisplay({ cost: 0, costPartial: true,
+      bucket: { unpricedTokens: 5, unpricedCalls: 0 } }), '—')
+    assert.equal(T.apiEquivalentDisplay({ cost: 0, costPartial: true,
+      bucket: { unpricedTokens: 0, unpricedCalls: 0 } }), '$0.00')
+    assert.equal(T.budgetLevel(11, { enabled: true, amount: 10, thresholds: [50, 80, 100] },
+      true, 'incomplete'), 'unavailable')
+    assert.equal(T.budgetLevel(11, { enabled: true, amount: 10, thresholds: [50, 80, 100] },
+      true, 'lower_bound'), 'exceeded')
   } finally {
     T.restoreRest(originalRest)
   }

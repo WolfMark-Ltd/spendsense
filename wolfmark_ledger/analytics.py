@@ -239,6 +239,21 @@ def _call_economics(row: dict[str, Any], book: Catalogue, *,
                     "read_benefit": benefit,
                     "read_benefit_direction": None,
                     "read_benefit_basis": "billed"}, "price_evidence_missing"
+        if native is not None and not read_known:
+            if native.cache_read is None or native.input is None:
+                direction, benefit = "unknown", None
+            elif float(native.cache_read) == float(native.input):
+                direction, benefit = None, 0.0
+            elif float(native.cache_read) < float(native.input):
+                direction, benefit = "lower", None
+            else:
+                direction, benefit = "upper", None
+            return {"uncached": None, "cached": None,
+                    "savings_low": 0.0, "savings_high": 0.0,
+                    "retention_range": False, "savings": [], "premium": None,
+                    "read_benefit": benefit,
+                    "read_benefit_direction": direction,
+                    "read_benefit_basis": "billed"}, "price_evidence_missing"
         if row.get("pricing_miss") == "provider_not_in_catalogue":
             return None, "provider_price_catalogue_missing"
         return None, "price_evidence_missing"
@@ -596,6 +611,11 @@ class _AnalyticsAcc:
             # mixed directions), matching what a reader is told by the basis.
             if savings_basis is None or savings_basis == "indeterminate":
                 savings_usd = None
+        if savings_basis == "exact" and self.list_writes:
+            savings_basis = "estimated"
+            savings_reason = ("native_write_total_assumed"
+                              if "assumed" in self.list_writes
+                              else "native_write_total_tested")
         if base["unpriced_tokens"]:
             api_basis, api_reason, api_high = "incomplete", "unpriced_tokens", None
         elif "incomplete" in self.cost_bounds:
@@ -1263,19 +1283,42 @@ def build_session_summary(
     def block(selected: list[dict[str, Any]]) -> dict[str, Any]:
         acc = _AnalyticsAcc()
         billing = set()
+        from .membership_api import route_matches
+
+        def route_kind_for(provider_name: str, model: Any) -> Any:
+            declared = (route_kinds or {}).get(provider_name)
+            if declared is not None or not model:
+                return declared
+            for slug, declared_kind in (route_kinds or {}).items():
+                if route_matches(slug, provider_name, model):
+                    return declared_kind
+            return None
+
+        def route_is_metered(provider_name: str, model: Any) -> bool:
+            arrangements = route_arrangements or {}
+            if arrangements.get(provider_name) == "metered":
+                return True
+            if not model:
+                return False
+            return any(cls == "metered" and route_matches(slug, provider_name, model)
+                       for slug, cls in arrangements.items())
+
+        unpriced_calls = 0
         for raw in selected:
             row = _event_result(raw, book, "list", statuses,
                                 allow_third_party=mode in ("third_party", "approximate"),
                                 allow_approximate=mode == "approximate",
                                 at=raw.get("ts"), rate_memo=memo)
+            unpriced_calls += row["list_usd"] is None
             row["_economics"], row["_economics_gap"] = _call_economics(
                 row, book, allow_third_party=mode in ("third_party", "approximate"),
                 allow_approximate=mode == "approximate", rate_memo=memo)
-            kind = (route_kinds or {}).get(row["provider"])
+            provider_name = str(row["provider"] or "").strip().lower()
+            kind = route_kind_for(provider_name, row.get("model"))
             if row["billing_class"] == "included":
                 billing.add("included")
             elif (kind in ("api", "prepaid", "credits") or row["billing_class"] in ("estimated", "actual")
-                  or (route_arrangements or {}).get(row["provider"]) == "metered"):
+                  or route_is_metered(provider_name, row.get("model"))):
                 billing.add("charged")
             else:
                 billing.add("unknown")
@@ -1345,6 +1388,7 @@ def build_session_summary(
                 "prompt_tokens": prompt_total,
                 "reasoning_tokens": ints("reasoning_tokens"),
                 "unpriced_tokens": unpriced_tokens,
+                "unpriced_calls": unpriced_calls,
             },
             "provenance": {
                 "cache_read": totals_raw["cache_read_state"],

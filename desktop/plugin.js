@@ -2864,6 +2864,7 @@ function useLive() {
     bucket, model, provider, usage,
     sessionBudgetValue: {
       amount: equivalent,
+      basis: v.api_equivalent_basis,
       assumed: v.api_equivalent_bound_reason === 'native_write_total_assumed',
       tested: v.api_equivalent_bound_reason === 'native_write_total_tested',
       partial: v.api_equivalent_basis !== 'exact' || state.evidence.read !== 'reported' ||
@@ -3115,7 +3116,7 @@ function Chip() {
           style: { color: budgetColour(guard?.level) },
           'aria-label': guard ? budgetTooltip(guard, t) : undefined,
           role: guard ? 'img' : undefined,
-          children: guard ? (sessionBudgetFigure(guard) ?? t('noPrice'))
+          children: guard ? (sessionBudgetFigure(guard) ?? (live.cost == null || !live.apiEquivalent ? t('noPrice') : apiEquivalentDisplay(live)))
             : live.cost == null ? t('noPrice') : `${warn ? '⚠ ' : ''}${apiEquivalentDisplay(live)}`
         }),
         live.cacheHitPct != null
@@ -3554,6 +3555,9 @@ function apiEquivalentDisplay(view) {
   if (basis === 'range' && high != null && high >= value) {
     return `${fmtUsd(value)}–${fmtUsd(high)}`
   }
+  const known = view.bucket?.unpricedTokens != null || view.bucket?.unpricedCalls != null
+  const unpriced = Number(view.bucket?.unpricedTokens) > 0 || Number(view.bucket?.unpricedCalls) > 0
+  if (value === 0 && view.costPartial && (!known || unpriced)) return '—'
   return fmtUsd(value)
 }
 
@@ -3711,9 +3715,11 @@ function CacheGauge({ t, view }) {
           jsxs('span', { className: 'wm-metric-label', children: [
             jsx('span', { children: t('readBenefitLabel') }, 't'),
             jsx(InfoTip, { id: 'read-benefit', label: t('infoLabel'),
-              text: [readBenefitExplanationKey(readBenefit) === 'readBenefitBilledExplanation'
-                  ? t('readBenefitBilledExplanation')
-                  : t('readBenefitSessionExplanation'), readBenefit?.available
+              text: [readBenefitExplanationKey(readBenefit) === 'readBenefitMixedExplanation'
+                  ? t('readBenefitMixedSessionExplanation')
+                  : readBenefitExplanationKey(readBenefit) === 'readBenefitBilledExplanation'
+                    ? t('readBenefitBilledExplanation')
+                    : t('readBenefitSessionExplanation'), readBenefit?.available
                 ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens)) : '',
                 readBenefit?.basis === 'lower_bound' ? t('savedLowerBoundNote')
                   : readBenefit?.basis === 'upper_bound' ? t('savedUpperBoundNote') : ''].filter(Boolean).join(' '),
@@ -3772,7 +3778,7 @@ function RatesPanel({ t, view }) {
         ]
       }, 'toggle'),
       jsx(InfoTip, { id: 'rates-source', dir: 'up', label: t('infoLabel'), text: [billed ? t('billedRatesNote') : t('ratesNote'),
-        writePricingNote(view, t)].filter(Boolean).join(' '), wide: true }, 'info')
+        writePricingNote(view, t), t('ratesCurrentNote')].filter(Boolean).join(' '), wide: true }, 'info')
     ] }, 'head'),
     open
       ? jsxs('div', { id: 'wm-rates-body', children: [
@@ -4382,10 +4388,12 @@ function readBenefitState(economics, totalCalls) {
     total: totalCalls, partial: calls < totalCalls } : { available: false }
 }
 function readBenefitExplanationKey(benefit) {
-  // A total priced partly at provider billed rates keeps that basis named
-  // on every surface, including directional (bound) totals.
-  return ['billed','mixed'].includes(benefit?.basis)
-    || benefit?.bases?.includes('billed')
+  // A total priced partly at provider billed rates keeps both bases named,
+  // including directional (bound) totals.
+  const bases = Array.isArray(benefit?.bases) ? benefit.bases : []
+  if (benefit?.basis === 'mixed' || (bases.includes('billed') && bases.length > 1))
+    return 'readBenefitMixedExplanation'
+  return benefit?.basis === 'billed' || bases.includes('billed')
     ? 'readBenefitBilledExplanation' : 'readBenefitExplanation'
 }
 function readBenefitDisplay(t, benefit, plain = false) {
@@ -6051,9 +6059,10 @@ function budgetQuery(identity = membershipIdentityNow()) {
     retry: false, staleTime: 10_000, refetchInterval: 15_000
   }
 }
-function budgetLevel(value, budget, partial = false) {
+function budgetLevel(value, budget, partial = false, basis = null) {
   if (!budget?.enabled) return 'disabled'
   if (!Number.isFinite(value)) return 'unavailable'
+  if (partial && (basis === 'incomplete' || basis === 'indeterminate')) return 'unavailable'
   const pct = value / budget.amount * 100
   const thresholds = budget.thresholds || [50, 80, 100]
   if (pct >= thresholds[2]) return 'exceeded'
@@ -6104,11 +6113,11 @@ function sessionBudgetStatus(live, configured, stale = false) {
   const value = live.sessionBudgetValue
   const amount = finiteValue(value?.amount)
   const cost = amount != null && amount >= 0 ? amount : null
-  const partial = cost == null || value?.partial !== false
+  const partial = cost == null || value?.partial !== false || Number(live.bucket?.unpricedCalls) > 0
   return limits.map(budget => ({ budget, spend: cost, partial, stale,
     native_write_total_assumed: value?.assumed, native_write_total_tested: value?.tested,
     percentage: cost == null ? null : cost / budget.amount * 100,
-    level: stale ? 'unavailable' : budgetLevel(cost, budget, partial) }))
+    level: stale ? 'unavailable' : budgetLevel(cost, budget, partial, value?.basis) }))
     .sort((a, b) => BUDGET_RANK[b.level] - BUDGET_RANK[a.level] || (b.percentage || 0) - (a.percentage || 0))[0] || null
 }
 function budgetMetric(t, measurement) {
@@ -9627,6 +9636,7 @@ function noteVerifiedStore(dataIdentity, storeId) {
 
 function dropReadsForStoreChange(dataIdentity) {
   forgetQuarantine(dataIdentity)
+  resetStableLive()
   const matches = query => queryServesData(query, dataIdentity) && query.queryKey[1] !== 'health'
   try {
     // Reset clears the other store's payload and refetches what is on screen.
@@ -12655,9 +12665,11 @@ function projectExpenditure(row, t) {
   const low = finiteValue(row?.api_expenditure_usd), high = finiteValue(row?.api_expenditure_usd_high)
   if (low == null) return '—'
   const amount = high != null && high > low ? `${analyticMoney(low)}–${analyticMoney(high)}` : analyticMoney(low)
-  return row.api_expenditure_basis === 'estimated' ? `${amount} · ${t('estimatedLabel')}`
-    : ['incomplete', 'partial'].includes(row.api_expenditure_basis) || row.api_expenditure_lower
-    ? `${amount} · ${t('sidebarCostPartial')}` : amount
+  const qualifiers = []
+  if (row.api_expenditure_basis === 'estimated') qualifiers.push(t('estimatedLabel'))
+  if (['incomplete', 'partial'].includes(row.api_expenditure_basis) || row.api_expenditure_lower)
+    qualifiers.push(t('sidebarCostPartial'))
+  return qualifiers.length ? `${amount} · ${qualifiers.join(' · ')}` : amount
 }
 function projectCache(row) {
   if (row.cache_read_state === 'unknown' && row.cache_write_state === 'unknown') return '—'
@@ -15399,7 +15411,9 @@ function NewsOfficial({ official, t }) {
       : Array.isArray(win.days) && win.days.length
         ? `${t('newsOfficialDays')} ${win.days.join(', ')}`
         : ''
-    return [daysLabel, span.trim()]
+    const bounds = [win.from, win.until].filter(Boolean).map(fmtDay)
+    const boundsLabel = bounds.length ? bounds.join(' – ') : ''
+    return [daysLabel, span.trim(), boundsLabel]
   }
   const children = [
     official.verified_at
@@ -15409,13 +15423,16 @@ function NewsOfficial({ official, t }) {
     official.source_note
       ? jsx('p', { className: 'wm-news-official', children: `${t('newsOfficialNote')}: ${String(official.source_note)}` }, 'note')
       : null,
+    official.note
+      ? jsx('p', { className: 'wm-news-official', children: `${t('newsOfficialNote')}: ${String(official.note)}` }, 'note-text')
+      : null,
     ...windows.map((win, index) => {
-      const [daysLabel, span] = windowHead(win)
+      const [daysLabel, span, boundsLabel] = windowHead(win)
       const bits = NEWS_RATE_FIELDS
         .filter(key => win[key] != null)
         .map(key => `${t(NEWS_FIELD_KEYS[key])} ${fmtRate(win[key])}`)
       return jsx('p', { className: 'wm-news-officialrow',
-        children: [daysLabel, span, bits.join(' · ')].filter(Boolean).join(' · ') }, `win${index}`)
+        children: [daysLabel, span, boundsLabel, bits.join(' · ')].filter(Boolean).join(' · ') }, `win${index}`)
     }),
   ]
   // Exact recoverable values behind a native disclosure: the verified ISO
@@ -15428,12 +15445,12 @@ function NewsOfficial({ official, t }) {
         ? jsx('p', { className: 'wm-news-official', children: t('newsOfficialVerified', official.verified_at) }, 'verified-exact')
         : null,
       ...windows.map((win, index) => {
-        const [daysLabel, span] = windowHead(win)
+        const [daysLabel, span, boundsLabel] = windowHead(win)
         const bits = NEWS_RATE_FIELDS
           .filter(key => win[key] != null)
           .map(key => `${t(NEWS_FIELD_KEYS[key])} ${Number.isFinite(win[key]) ? `$${win[key]}` : '—'}`)
         return jsx('p', { 'data-news-official-exactrow': 'true',
-          children: [daysLabel, span, bits.join(' · ')].filter(Boolean).join(' · ') }, `exact${index}`)
+          children: [daysLabel, span, boundsLabel, bits.join(' · ')].filter(Boolean).join(' · ') }, `exact${index}`)
       }),
     ] }, 'exact'),
   ]
@@ -16797,7 +16814,9 @@ const I18N = {
     readBenefitUnavailable: 'Read benefit unavailable for the selected calls.',
     readBenefitExplanation: 'API-equivalent value of recorded cache reads. Not net savings or provider charges.',
     readBenefitSessionExplanation: 'API-equivalent cache-read benefit for this session. Not net savings or provider charges.',
-    readBenefitBilledExplanation: 'Cache-read benefit at the provider billed rates for this session. Not net savings.',
+    readBenefitBilledExplanation: 'Cache-read benefit at provider billed rates. Not net savings.',
+    readBenefitMixedExplanation: 'Cache-read benefit partly at provider billed rates and partly at API-equivalent rates in this period. Not net savings.',
+    readBenefitMixedSessionExplanation: 'Cache-read benefit partly at provider billed rates and partly at API-equivalent rates for this session. Not net savings.',
     usageCompInfo: 'The chart uses recorded input, output and cache-read counts. Cache writes appear only when reported; missing counts are left out.',
     usageWritesUnknown: 'Cache-write tokens are unknown. Chart shares cover known streams only.',
     usageKnownStreams: 'tokens in known streams',
@@ -17802,6 +17821,7 @@ const I18N = {
     originalRates: 'Original (list)',
     billedRatesNote:
       'The provider’s own billed (effective) rates for this account, with the original undiscounted list price for comparison. These are the rates the expenditure estimate uses.',
+    ratesCurrentNote: 'These are current rates. Calls recorded earlier may have been priced at the rates in effect at their recorded times, so this panel may not reproduce the session total.',
     connStatus_live: 'Live',
     connStatus_loading: 'Loading data…',
     connStatus_refreshing: 'Refreshing…',
@@ -18144,7 +18164,7 @@ const I18N = {
     settingsModelsHeading: 'Hermes model availability',
     settingsModelsExplain: 'This refresh asks Hermes to refresh the current profile’s model list. Hermes may probe configured provider endpoints using credentials managed by Hermes.',
     settingsModelsDetailHeading: 'How model availability works',
-    settingsAutoRefreshToggle: 'Allow automatic Hermes model-options refresh for live pricing. Off by default; when off, cached options and bundled/offline rates are used, with uncertain routes labelled or left unpriced.',
+    settingsAutoRefreshToggle: 'Allow automatic Hermes model-options refresh for live pricing. Off by default; when off, cached options are used. The session meter always reads the backend session summary and is not affected by this setting.',
     settingsModelsConfirmText: 'This can make authenticated requests to configured providers. Continue with the current Hermes profile?',
     settingsModelsConfirm: 'Confirm model refresh',
     settingsCancel: 'Cancel',
@@ -18690,7 +18710,9 @@ const I18N = {
     readBenefitUnavailable: '所选调用的读取收益不可用。',
     readBenefitExplanation: '已记录缓存读取的 API 等值。不代表净节省或服务商费用。',
     readBenefitSessionExplanation: '当前会话的 API 等值缓存读取收益。不代表净节省或服务商费用。',
-    readBenefitBilledExplanation: '当前会话按服务商实际费率计算的缓存读取收益。不代表净节省。',
+    readBenefitBilledExplanation: '按服务商实际费率计算的缓存读取收益。不代表净节省。',
+    readBenefitMixedExplanation: '该期间缓存读取收益部分按服务商实际费率、部分按 API 等值计算。不代表净节省。',
+    readBenefitMixedSessionExplanation: '当前会话缓存读取收益部分按服务商实际费率、部分按 API 等值计算。不代表净节省。',
     usageCompInfo: '图表使用已记录的输入、输出和缓存读取计数。仅在有报告时纳入缓存写入；缺失计数不会补为零。',
     usageWritesUnknown: '缓存写入令牌数未知。图表比例仅涵盖已知数据。',
     usageKnownStreams: '已知类别中的令牌',
@@ -19682,6 +19704,7 @@ const I18N = {
     originalRates: '原价（目录）',
     billedRatesNote:
       '该账户的供应商实付（有效）费率，并列出未打折的目录原价供比较。支出估算即按此费率计算。',
+    ratesCurrentNote: '显示为当前单价。较早记录的调用可能按其记录时间对应的单价计价，因此本面板可能无法复现会话总金额。',
     connStatus_live: '已连接',
     connStatus_loading: '正在加载数据…',
     connStatus_refreshing: '正在刷新…',
@@ -20031,7 +20054,7 @@ const I18N = {
     settingsModelsHeading: 'Hermes 模型可用性',
     settingsModelsDetailHeading: '模型可用性工作原理',
     settingsModelsExplain: '此刷新会请求 Hermes 刷新当前配置文件的模型列表。Hermes 可能使用其管理的凭据探测已配置的供应商端点。',
-    settingsAutoRefreshToggle: '允许自动刷新 Hermes 模型选项以支持实时计价。默认关闭；关闭时使用缓存选项与内置/离线单价，不确定的线路会明确标注或保持未定价。',
+    settingsAutoRefreshToggle: '允许自动刷新 Hermes 模型选项以支持实时计价。默认关闭；关闭时使用缓存选项。此设置不影响会话计量器，会话计量器始终读取后端会话汇总。',
     settingsModelsConfirmText: '这可能向已配置的供应商发起认证请求。继续使用当前 Hermes 配置文件吗？',
     settingsModelsConfirm: '确认刷新模型',
     settingsCancel: '取消',
