@@ -252,6 +252,10 @@ test('shared metric formatters never add coverage symbols in either locale', () 
     assert.doesNotMatch(value,/[≥≤≈~+]/,`${language} ${basis}: ${value}`)
    }
   }
+  const estimated = T.analyticsSavingsDisplay({savings_usd:1.25,savings_basis:'estimated'},t)
+  assert.match(estimated,/1\.25/)
+  assert.doesNotMatch(estimated,/[≥≤≈~+]/)
+  if (language === 'en') assert.match(estimated,/assume the cache write price includes input/i)
  }
 })
 

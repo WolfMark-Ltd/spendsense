@@ -390,6 +390,7 @@ class _AnalyticsAcc:
         self.bound_causes: dict[str, set[str]] = {}
         self.cost_bounds: set[str] = set()
         self.cost_causes: set[str] = set()
+        self.guessed_prices = False
         self.premiums: set[float] = set()
         self.economics_gaps: Counter[str] = Counter()
         self.pricing_gaps: Counter[str] = Counter()
@@ -471,6 +472,9 @@ class _AnalyticsAcc:
         list_usd = row.get("list_usd")
         if list_usd is not None:
             self.priced_calls += 1
+            _pricing = row.get("pricing") or {}
+            if _pricing.get("cache_write_defaulted") or _pricing.get("cache_read_defaulted"):
+                self.guessed_prices = True
         native_effective = row.get("native_effective_usd")
         def covered(tokens, reason):
             if reason in ("read_rate_missing", "cache_rates_missing"):
@@ -642,6 +646,14 @@ class _AnalyticsAcc:
             api_basis = "estimated"
             api_reason = ("native_write_total_assumed" if "assumed" in self.list_writes
                           else "native_write_total_tested")
+        # A proven floor: incompleteness comes only from unpriced usage, so the
+        # priced subtotal can only grow. A context tier that could reprice
+        # recorded tokens into a cheaper band, or a guessed defaulted cache
+        # price inside the subtotal, breaks the floor because the recorded
+        # amount could then fall. A missing price on an unproven counter can
+        # only add cost, so it keeps the floor.
+        api_floor = (api_basis == "incomplete" and api_reason == "unpriced_tokens"
+                     and "tier" not in self.cost_causes and not self.guessed_prices)
         hit_rate = (round(self.known_read_tokens / self.known_prompt_tokens, 6)
                     if self.known_prompt_tokens else None)
         every_call_proven = (read_state == "reported"
@@ -715,6 +727,7 @@ class _AnalyticsAcc:
                     "write_premium_usd_per_mtok": premium,
                     "api_equivalent_basis": api_basis,
                     "api_equivalent_bound_reason": api_reason,
+                    "api_equivalent_floor": api_floor,
                     "api_equivalent_usd_high": api_high,
                     "covered_tokens": self.covered_tokens,
                     "coverage": round(self.covered_tokens / base["tokens"], 6) if base["tokens"] else 0.0,
@@ -1406,6 +1419,7 @@ def build_session_summary(
                 "api_equivalent_usd_high": economics["api_equivalent_usd_high"],
                 "api_equivalent_basis": api_basis,
                 "api_equivalent_bound_reason": api_reason,
+                "api_equivalent_floor": economics.get("api_equivalent_floor", False),
                 "uncached_usd": economics["uncached_usd"],
                 "cached_usd": economics["cached_usd"],
                 "read_benefit_usd": economics["read_benefit_usd"],

@@ -2865,6 +2865,7 @@ function useLive() {
     sessionBudgetValue: {
       amount: equivalent,
       basis: v.api_equivalent_basis,
+      floor: v.api_equivalent_floor === true,
       assumed: v.api_equivalent_bound_reason === 'native_write_total_assumed',
       tested: v.api_equivalent_bound_reason === 'native_write_total_tested',
       partial: v.api_equivalent_basis !== 'exact' || state.evidence.read !== 'reported' ||
@@ -4363,12 +4364,13 @@ function analyticsSavingsDisplay(economics, t) {
     return high == null ? t('savingsLowerBoundValue', analyticMoney(value))
       : t('savingsRangeValue', analyticMoney(value), analyticMoney(high))
   }
+  if (basis === 'estimated') return `${analyticMoney(value)} · ${t('nativeWriteAssumption')}`
   if (basis === 'upper_bound') return t('savingsUpperBoundValue', analyticMoney(value))
   if (basis === 'lower_bound') return t('savingsLowerBoundValue', analyticMoney(value))
   return t('savingsBoundValue', analyticMoney(value))
 }
 function analyticsSavingsValue(economics) {
-  if (!['exact','range','upper_bound','lower_bound'].includes(economics?.savings_basis)) return null
+  if (!['exact','range','upper_bound','lower_bound','estimated'].includes(economics?.savings_basis)) return null
   const value = finiteValue(economics?.savings_usd)
   if (value == null) return null
   if (economics.savings_basis === 'range' && (finiteValue(economics.savings_usd_high) == null || economics.savings_usd_high < value)) return null
@@ -6059,10 +6061,10 @@ function budgetQuery(identity = membershipIdentityNow()) {
     retry: false, staleTime: 10_000, refetchInterval: 15_000
   }
 }
-function budgetLevel(value, budget, partial = false, basis = null) {
+function budgetLevel(value, budget, partial = false, basis = null, floor = false) {
   if (!budget?.enabled) return 'disabled'
   if (!Number.isFinite(value)) return 'unavailable'
-  if (partial && (basis === 'incomplete' || basis === 'indeterminate')) return 'unavailable'
+  if (partial && !floor && (basis === 'incomplete' || basis === 'indeterminate')) return 'unavailable'
   const pct = value / budget.amount * 100
   const thresholds = budget.thresholds || [50, 80, 100]
   if (pct >= thresholds[2]) return 'exceeded'
@@ -6117,7 +6119,7 @@ function sessionBudgetStatus(live, configured, stale = false) {
   return limits.map(budget => ({ budget, spend: cost, partial, stale,
     native_write_total_assumed: value?.assumed, native_write_total_tested: value?.tested,
     percentage: cost == null ? null : cost / budget.amount * 100,
-    level: stale ? 'unavailable' : budgetLevel(cost, budget, partial, value?.basis) }))
+    level: stale ? 'unavailable' : budgetLevel(cost, budget, partial, value?.basis, value?.floor === true) }))
     .sort((a, b) => BUDGET_RANK[b.level] - BUDGET_RANK[a.level] || (b.percentage || 0) - (a.percentage || 0))[0] || null
 }
 function budgetMetric(t, measurement) {

@@ -663,6 +663,12 @@ test('a backend API-equivalent range keeps both endpoints in the pane and chip f
       true, 'incomplete'), 'unavailable')
     assert.equal(T.budgetLevel(11, { enabled: true, amount: 10, thresholds: [50, 80, 100] },
       true, 'lower_bound'), 'exceeded')
+    assert.equal(T.budgetLevel(11, { enabled: true, amount: 10, thresholds: [50, 80, 100] },
+      true, 'incomplete', true), 'exceeded')
+    assert.equal(T.budgetLevel(8, { enabled: true, amount: 10, thresholds: [50, 80, 100] },
+      true, 'incomplete', true), 'warning')
+    assert.equal(T.budgetLevel(2, { enabled: true, amount: 10, thresholds: [50, 80, 100] },
+      true, 'incomplete', true), 'unavailable')
   } finally {
     T.restoreRest(originalRest)
   }

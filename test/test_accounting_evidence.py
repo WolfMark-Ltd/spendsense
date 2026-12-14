@@ -101,6 +101,27 @@ class AccountingEvidence(unittest.TestCase):
         session = self.summary(now=now)
         self.assertEqual(session["totals"]["unpriced_calls"], 1)
         self.assertEqual(session["totals"]["unpriced_tokens"], 0)
+        self.assertEqual(session["valuation"]["api_equivalent_basis"], "incomplete")
+        self.assertFalse(session["valuation"]["api_equivalent_floor"])
+
+    def test_priced_subtotal_is_a_floor_when_only_unpriced_usage_is_missing(self):
+        now = 1797163200  # 13 December 2026 UTC
+        collector._post_api_request(
+            session_id="fixture", api_request_id="priced", provider="nous", model=DEEPSEEK,
+            ended_at=now - 60, aux_task="",
+            usage=dict(input_tokens=1000, cache_read_tokens=0, cache_write_tokens=0,
+                       output_tokens=10))
+        collector._post_api_request(
+            session_id="fixture", api_request_id="unknown", provider="fixture-x",
+            model="fixture-unknown", ended_at=now - 59, aux_task="",
+            usage=dict(input_tokens=500, cache_read_tokens=0, cache_write_tokens=0,
+                       output_tokens=5))
+        session = self.summary(now=now)
+        valuation = session["valuation"]
+        self.assertEqual(valuation["api_equivalent_basis"], "incomplete")
+        self.assertEqual(valuation["api_equivalent_bound_reason"], "unpriced_tokens")
+        self.assertTrue(valuation["api_equivalent_floor"])
+        self.assertEqual(valuation["api_equivalent_usd"], 0.000156)
 
     def test_unproven_native_read_keeps_a_lower_bound_savings_basis(self):
         from types import SimpleNamespace

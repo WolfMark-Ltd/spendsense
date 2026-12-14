@@ -367,6 +367,28 @@ class ReviewReportRegressions(unittest.TestCase):
                             for field in ('burn_7', 'burn_30', 'projected', 'days_remaining'):
                                 self.assertEqual(row['forecast'][field] is not None, reported)
 
+    def test_included_expenditure_ignores_catalogue_cost_bounds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, events = Path(tmp) / 'budgets.json', Path(tmp) / 'usage.db'
+            B.mutate('actual_metered', if_rev=B.load(path)['rev'], path=path,
+                     budget=budget(id='actual_metered', measurement='actual_metered', amount=10))
+            book = Catalogue({'fixture': {'m': Rate(2, 4, .5, 3)}}, 'fixture', 'test', '', '1')
+            with closing(sqlite3.connect(events)) as conn, conn:
+                conn.executescript(store._SCHEMA)
+                conn.execute('INSERT INTO baseline VALUES (1, ?, 0, 0, 0)', (START,))
+                for i in range(4):
+                    conn.execute('INSERT INTO calls(event_id, ts, model, provider, outcome, input_tokens, '
+                                 'output_tokens, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                                 (str(i), NOW - (i + 1) * 86400, 'm', 'fixture', 'ok', 100000, 1000, NOW))
+            with patch('wolfmark_ledger.provider_native.lookup', return_value=None):
+                result = F.build_report(path=path, event_db_path=events, now=NOW, catalogue=book,
+                                        route_arrangements={'fixture': 'included'})
+            status = result['statuses'][0]
+            self.assertEqual(status['spend'], 0)
+            self.assertTrue(status['complete'])
+            self.assertEqual(status['remaining'], 10)
+            self.assertTrue(status['forecast']['available'])
+
     def test_native_defaulted_write_cannot_prove_forecast_headroom(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as tmp:
