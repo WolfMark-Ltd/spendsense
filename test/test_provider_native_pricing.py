@@ -35,6 +35,25 @@ class PricingInputTests(unittest.TestCase):
             ]}), encoding="utf-8")
             self.assertEqual(list(load_official(path)), [("test", "ok")])
 
+    def test_shipped_overlay_carries_meta_muse_promotion_window(self):
+        from datetime import datetime, timezone
+        overlay = load_official()
+        self.assertIn(("meta", "muse-ember-1.1"), overlay)
+        rate, _verified_at, windows = overlay[("meta", "muse-ember-1.1")]
+        self.assertEqual((rate.input, rate.output, rate.cache_read), (0.07, 0.35, 0.002))
+        lo = datetime(2026, 12, 8, 8, tzinfo=timezone.utc).timestamp()
+        hi = datetime(2026, 12, 16, 8, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(windows[0][7], (lo, hi))
+        book = Catalogue({"meta": {"muse-ember-1.1": Rate(0.07, 0.35, 0.002)}},
+                         "fixture", "test", "", "1", official=overlay)
+        during = datetime(2026, 12, 14, 12, tzinfo=timezone.utc).timestamp()
+        after = datetime(2026, 12, 17, 12, tzinfo=timezone.utc).timestamp()
+        free = book.lookup("meta-ai", "muse-ember-1.1", at=during)
+        self.assertEqual((free.rate.input, free.rate.output, free.rate.cache_read), (0.0, 0.0, 0.0))
+        listed = book.lookup("meta-ai", "muse-ember-1.1", at=after)
+        self.assertEqual((listed.rate.input, listed.rate.output, listed.rate.cache_read),
+                         (0.07, 0.35, 0.002))
+
     def test_malformed_native_list_cache_withholds_only_the_list_basis(self):
         bad = {**NOUS_ROW, "original": {**NOUS_ROW["original"], "input_cache_read": "bad"}}
         parsed = provider_native._row_rate("nous", "model", bad, "")

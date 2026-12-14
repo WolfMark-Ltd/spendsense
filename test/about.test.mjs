@@ -106,7 +106,7 @@ test('the hero introduces SpendSense and names WolfMark as the developer', async
   const container = await boot()
   assert.equal(flat(container.querySelector('main h1')?.textContent), 'About & Support')
   assert.ok(container.querySelector('.wm-about-hero svg'), 'the approved marque renders in the hero')
-  assert.equal(flat(container.querySelector('.wm-about-name')?.textContent), 'SpendSense 0.7.7')
+  assert.equal(flat(container.querySelector('.wm-about-name')?.textContent), 'SpendSense 0.7.8')
   assert.match(flat(container.querySelector('.wm-about-developer')?.textContent), /WolfMark Ltd/)
   assert.match(flat(container.querySelector('.wm-about-hero > p')?.textContent), /usage accounting for Hermes/)
 })
@@ -337,8 +337,8 @@ test('the FAQ answers the cache-hit question with the shared formula, in both la
     const container = await boot({ locale })
     const dict = T.I18N[locale]
     const entries = [...container.querySelectorAll('.wm-about-faq-section .wm-about-faq')]
-    assert.equal(entries.length, 11, `${locale}: the eleven help answers`)
-    const cache = entries[4]
+    assert.equal(entries.length, 12, `${locale}: the twelve help answers`)
+    const cache = entries[5]
     assert.equal(cache.id, 'about-faq-cache')
     assert.equal(cache.open, false, `${locale}: the cache entry starts collapsed`)
     assert.equal(flat(cache.querySelector('summary')?.textContent), dict.aboutFaqCacheQ)
@@ -348,7 +348,7 @@ test('the FAQ answers the cache-hit question with the shared formula, in both la
 })
 
 test('every FAQ entry starts collapsed with a non-empty question, in both languages', async () => {
-  const ids = ['about-faq', 'about-faq-equivalent', 'about-faq-expenditure',
+  const ids = ['about-faq', 'about-faq-connection', 'about-faq-equivalent', 'about-faq-expenditure',
     'about-faq-projects', 'about-faq-cache', 'about-faq-benefit', 'about-faq-codex-writes',
     'about-faq-appserver', 'about-faq-auxiliary', 'about-faq-pricing', 'about-faq-storage']
   for (const locale of ['en', 'zh']) {
@@ -367,6 +367,8 @@ test('every FAQ entry starts collapsed with a non-empty question, in both langua
 test('the FAQ covers money terms, cache evidence, Codex limits and operations', async () => {
   const container = await boot()
   const text = id => flat(container.querySelector(`#${id}`)?.textContent)
+  assert.match(text('about-faq-connection'), /Restart Hermes fully and reopen the pane/)
+  assert.match(text('about-faq-connection'), /restart the desktop backend service as well as the gateway/)
   assert.match(text('about-faq-equivalent'), /comparison price/)
   assert.match(text('about-faq-equivalent'), /never a provider bill/)
   assert.match(text('about-faq-expenditure'), /estimate of actual spend/)

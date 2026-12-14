@@ -679,6 +679,7 @@ test('every settings string exists in English and Chinese', () => {
     'aboutActionsHelpGroup', 'aboutActionsContributeGroup', 'aboutActionsWolfmarkGroup',
     'aboutFaqHeading',
     'aboutMoreHeading', 'aboutFaqMismatchQ', 'aboutFaqMismatchA1', 'aboutFaqMismatchA2',
+    'aboutFaqConnectionQ', 'aboutFaqConnectionA',
     'aboutFaqEquivalentQ', 'aboutFaqEquivalentA', 'aboutFaqExpenditureQ', 'aboutFaqExpenditureA',
     'aboutFaqBenefitQ', 'aboutFaqBenefitA', 'aboutFaqCodexWritesQ', 'aboutFaqCodexWritesA1',
     'aboutFaqCodexWritesA2', 'aboutFaqAppServerQ', 'aboutFaqAppServerA1', 'aboutFaqAppServerA2',
@@ -741,6 +742,10 @@ test('every settings string exists in English and Chinese', () => {
   assert.match(en.aboutFaqMismatchA1, /same account and dates/)
   assert.match(en.aboutFaqMismatchA2, /time out and retry/)
   assert.match(zh.aboutFaqMismatchA2, /超时后可能会重试/)
+  assert.match(en.aboutFaqConnectionA, /Restart Hermes fully and reopen the pane/)
+  assert.match(en.aboutFaqConnectionA, /desktop backend service as well as the gateway/)
+  assert.match(zh.aboutFaqConnectionA, /桌面后端服务和网关/)
+  assert.match(zh.aboutFaqConnectionA, /仅重启网关可能会让旧代码继续运行/)
   // The extended FAQ keeps owner financial terminology in both languages.
   assert.match(en.aboutFaqEquivalentA, /comparison price/)
   assert.match(en.aboutFaqExpenditureA, /estimate of actual spend/)

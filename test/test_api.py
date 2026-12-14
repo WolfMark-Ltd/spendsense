@@ -49,6 +49,34 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(plain.json()["rate"]["cache_write"], 3)
         self.assertTrue(tiered.json()["rate"]["has_tiers"])
 
+    def test_rates_apply_dated_promotion_window(self):
+        from datetime import datetime, timezone
+        from wolfmark_ledger.pricing import Catalogue, Rate
+        lo = datetime(2026, 12, 8, 8, tzinfo=timezone.utc).timestamp()
+        hi = datetime(2026, 12, 16, 8, tzinfo=timezone.utc).timestamp()
+        window = (None, 0, 1440, 0.0, 0.0, 0.0, 0.0, (lo, hi))
+        book = Catalogue({"meta": {"muse-ember-1.1": Rate(0.07, 0.35, 0.002)}},
+                         "fixture", "test", "", "1",
+                         official={("meta", "muse-ember-1.1"):
+                                   (Rate(0.07, 0.35, 0.002), "2026-12-14", (window,))})
+        during = datetime(2026, 12, 14, 12, tzinfo=timezone.utc).timestamp()
+        after = datetime(2026, 12, 17, 12, tzinfo=timezone.utc).timestamp()
+        with patch.object(plugin_api, "load_catalogue", return_value=book):
+            free = self.client.get("/api/plugins/spendsense/rates",
+                                   params={"provider": "meta-ai", "model": "muse-ember-1.1",
+                                           "at": during})
+            listed = self.client.get("/api/plugins/spendsense/rates",
+                                     params={"provider": "meta-ai", "model": "muse-ember-1.1",
+                                             "at": after})
+            with patch("time.time", return_value=during):
+                current = self.client.get("/api/plugins/spendsense/rates",
+                                          params={"provider": "meta-ai",
+                                                  "model": "muse-ember-1.1"})
+        self.assertEqual(free.json()["rate"]["input"], 0.0)
+        self.assertEqual(free.json()["rate"]["provenance"], "official_verified")
+        self.assertEqual(listed.json()["rate"]["input"], 0.07)
+        self.assertEqual(current.json()["rate"]["input"], 0.0)
+
     def test_billing_summary_classifies_with_the_membership_scope(self):
         # The Costs evidence reads this endpoint: without the arrangement and
         # kind maps a paid membership's routes price as catalogue spend (the
@@ -634,11 +662,12 @@ class VersionConsistencyTests(unittest.TestCase):
         desktop_version = re.search(r"^const PLUGIN_VERSION = '([^']+)'", desktop_source, re.M)
         self.assertIsNotNone(yaml_version)
         self.assertIsNotNone(desktop_version, "Desktop release version declaration is missing")
-        self.assertEqual(yaml_version, "0.7.7", "plugin.yaml does not identify this release")
+        self.assertEqual(yaml_version, "0.7.8", "plugin.yaml does not identify this release")
         self.assertEqual(manifest["version"], yaml_version, "manifest.json drifted from plugin.yaml")
         self.assertEqual(plugin_api.VERSION, yaml_version, "the API reports a different version")
         self.assertEqual(desktop_version.group(1), yaml_version,
                          "PLUGIN_VERSION drifted from the backend release")
+
 
 
 @unittest.skipUnless(FastAPI is not None and TestClient is not None,
@@ -661,6 +690,20 @@ class PricingParameterTests(unittest.TestCase):
         response = self.client.get("/api/plugins/spendsense/analytics",
                                    params={"pricing": "free-lunch"})
         self.assertEqual(response.status_code, 422)
+
+    def test_session_summary_failure_logs_traceback(self):
+        def boom(**kwargs):
+            raise RuntimeError("synthetic session boom")
+
+        with patch.object(plugin_api, "build_session_summary", side_effect=boom):
+            with self.assertLogs("dashboard.plugin_api", level="ERROR") as logs:
+                response = self.client.get(
+                    "/api/plugins/spendsense/session/summary",
+                    params={"session_id": "synthetic-session", "population": "all"})
+        self.assertEqual(response.status_code, 500)
+        joined = "\n".join(logs.output)
+        self.assertIn("synthetic session boom", joined)
+        self.assertIn("Traceback", joined)
 
 
 if __name__ == "__main__":

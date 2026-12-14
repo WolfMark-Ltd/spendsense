@@ -27,6 +27,14 @@ not proof of the cause of every stale UI. See
 [upstream PR #154773](https://github.com/NousResearch/hermes-agent/pull/154773).
 Check the Hermes build you actually use; do not assume the fix is included.
 
+## The pane flicks between “Connection error” and live after installing or updating
+
+Restart Hermes fully and reopen the pane. Where Hermes runs as services,
+restart the desktop backend service as well as the gateway. Plugin code loads
+in the desktop backend, so a gateway restart alone can leave the old code
+running while the pane keeps retrying. See
+[identify the API process](#identify-and-restart-the-api-process).
+
 ## “SpendSense halves are from different releases”
 
 This means the UI cannot safely use the backend it reached. Avoid editing

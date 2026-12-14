@@ -110,6 +110,53 @@ class AccountingEvidence(unittest.TestCase):
                 self.assertIsNone(status["forecast"]["burn_7"])
                 self.assertEqual(status["forecast"]["samples"]["7"]["active_days"], 4)
 
+    def test_recorded_model_ignores_zero_usage_auxiliary_rows(self):
+        now = 1797163200  # 13 December 2026 UTC
+        for i in range(2):
+            collector._post_api_request(
+                session_id="fixture", api_request_id=f"main-{i}", provider="nous", model=DEEPSEEK,
+                ended_at=now - 60 + i, aux_task="",
+                usage=dict(input_tokens=1000, cache_read_tokens=0, cache_write_tokens=0,
+                           output_tokens=10))
+        collector._post_auxiliary_call(
+            session_id="fixture", api_request_id="aux-approval", provider="nous",
+            model="minimax/minimax-m3.1-flash", ended_at=now - 59, aux_task="approval",
+            error=True,
+            usage=dict(input_tokens=0, cache_read_tokens=0, cache_write_tokens=0, output_tokens=0))
+        session = self.summary(now=now)
+        self.assertEqual(session["totals"]["calls"], 3)
+        self.assertEqual((session["recorded_provider"], session["recorded_model"]),
+                         ("nous", DEEPSEEK))
+        auxiliary = self.summary(now=now, population="auxiliary")
+        self.assertEqual(auxiliary["recorded_model"], "minimax/minimax-m3.1-flash")
+        collector._post_api_request(
+            session_id="fixture", api_request_id="main-other", provider="nous", model=QWEN,
+            ended_at=now - 58, aux_task="",
+            usage=dict(input_tokens=1000, cache_read_tokens=0, cache_write_tokens=0,
+                       output_tokens=10))
+        self.assertIsNone(self.summary(now=now)["recorded_model"])
+
+    def test_recorded_model_uses_legacy_rows_without_usage_provenance(self):
+        import sqlite3
+        now = 1797163200  # 13 December 2026 UTC
+        collector._post_api_request(
+            session_id="fixture", api_request_id="legacy-main", provider="nous", model=DEEPSEEK,
+            ended_at=now - 60,
+            usage=dict(input_tokens=1000, cache_read_tokens=0, cache_write_tokens=0,
+                       output_tokens=10))
+        collector._post_auxiliary_call(
+            session_id="fixture", api_request_id="legacy-aux", provider="nous",
+            model="minimax/minimax-m3.1-flash", ended_at=now - 59, aux_task="title",
+            usage=dict(input_tokens=100, cache_read_tokens=0, cache_write_tokens=0,
+                       output_tokens=5))
+        conn = sqlite3.connect(self.events)
+        conn.execute("UPDATE calls SET usage_reported = NULL")
+        conn.commit()
+        conn.close()
+        session = self.summary(now=now)
+        self.assertEqual((session["recorded_provider"], session["recorded_model"]),
+                         ("nous", DEEPSEEK))
+
     def test_provider_day_matches_effective_prices(self):
         rows = export("2026-11-25", DEEPSEEK)
         self.assertEqual(len(rows), 7)

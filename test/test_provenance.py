@@ -122,6 +122,59 @@ class PeakOffPeakTests(unittest.TestCase):
         self.assertEqual(book.lookup("cc", "m", at=off).rate.input, 0.15)
         self.assertEqual(book.lookup("cc", "m").rate.input, 0.15, "no timestamp means the base rate")
 
+    def test_dated_window_prices_free_inside_and_list_outside(self):
+        from wolfmark_ledger.pricing import Catalogue, Rate, load_official
+        from datetime import datetime, timezone
+        import json
+        lo = datetime(2026, 12, 8, 8, tzinfo=timezone.utc).timestamp()
+        hi = datetime(2026, 12, 16, 8, tzinfo=timezone.utc).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "official.json"
+            path.write_text(json.dumps({"verified": [{
+                "provider": "meta", "model": "muse-ember-1.1",
+                "input": 0.07, "output": 0.35, "cache_read": 0.002,
+                "windows": [{"from": "2026-12-08T00:00:00-08:00",
+                             "until": "2026-12-16T00:00:00-08:00",
+                             "start_minute": 0, "end_minute": 1440,
+                             "input": 0.0, "output": 0.0, "cache_read": 0.0,
+                             "cache_write": 0.0}]}]}), encoding="utf-8")
+            overlay = load_official(path)
+        self.assertEqual(overlay[("meta", "muse-ember-1.1")][2][0][7], (lo, hi))
+        window = (None, 0, 1440, 0.0, 0.0, 0.0, 0.0, (lo, hi))
+        book = Catalogue({"meta": {"muse-ember-1.1": Rate(0.07, 0.35, 0.002)}},
+                         "f", "t", "", "1",
+                         official={("meta", "muse-ember-1.1"):
+                                   (Rate(0.07, 0.35, 0.002), "2026-12-14", (window,))})
+        during = datetime(2026, 12, 14, 12, tzinfo=timezone.utc).timestamp()
+        after = datetime(2026, 12, 17, 12, tzinfo=timezone.utc).timestamp()
+        before = datetime(2026, 12, 1, 12, tzinfo=timezone.utc).timestamp()
+        free = book.lookup("meta-ai", "muse-ember-1.1", at=during)
+        self.assertEqual((free.rate.input, free.rate.output, free.rate.cache_read), (0.0, 0.0, 0.0))
+        self.assertEqual(free.provenance, "official_verified")
+        self.assertEqual(book.lookup("meta-ai", "muse-ember-1.1", at=after).rate.input, 0.07)
+        self.assertEqual(book.lookup("meta-ai", "muse-ember-1.1", at=before).rate.input, 0.07)
+
+
+class ApproximateBorrowTests(unittest.TestCase):
+    def test_borrow_prefers_priced_row_over_zero_row(self):
+        from wolfmark_ledger.pricing import Catalogue, Rate
+        book = Catalogue({
+            "concentrate": {"muse-ember-1.1": Rate(0.0, 0.0, None)},
+            "meta": {"muse-ember-1.1": Rate(0.07, 0.35, 0.002)},
+        }, "f", "t", "", "1")
+        hit = book.lookup("no-such-route", "muse-ember-1.1", allow_approximate=True)
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.provider, "meta")
+        self.assertEqual((hit.rate.input, hit.rate.output), (0.07, 0.35))
+
+    def test_borrow_keeps_zero_row_when_only_zero_rows_exist(self):
+        from wolfmark_ledger.pricing import Catalogue, Rate
+        book = Catalogue({"concentrate": {"free-model": Rate(0.0, 0.0, None)}},
+                         "f", "t", "", "1")
+        hit = book.lookup("no-such-route", "free-model", allow_approximate=True)
+        self.assertIsNotNone(hit)
+        self.assertEqual((hit.rate.input, hit.rate.output), (0.0, 0.0))
+
 
 if __name__ == "__main__":
     unittest.main()

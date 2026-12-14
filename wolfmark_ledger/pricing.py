@@ -80,6 +80,7 @@ PROVIDER_ALIASES: dict[str, str] = {
     "alibaba": "alibaba",
     "openrouter": "openrouter",
     "nous": "nous",
+    "meta-ai": "meta",
     "commandcode": "commandcode",
     "opencode": "opencode",
 }
@@ -210,12 +211,21 @@ class Catalogue:
             if third:
                 return third
         if allow_approximate:
+            zero_fallback = None
             for provider_id in sorted(self.providers):
                 if provider_id in (canonical, "openrouter"):
                     continue
                 other = hit(provider_id, "approximate")
-                if other:
-                    return other
+                if other is None:
+                    continue
+                if other.rate.input == 0 and other.rate.output == 0:
+                    # A free-tier row must not win over an actual price for
+                    # the same model merely by sorting first.
+                    zero_fallback = zero_fallback or other
+                    continue
+                return other
+            if zero_fallback is not None:
+                return zero_fallback
         return None
 
 
@@ -635,13 +645,40 @@ def _rate_from_cost(cost: Any) -> Optional[Rate]:
     )
 
 
+def _window_bound(value: Any, *, until: bool) -> float:
+    """ISO date or datetime to a Unix timestamp for a window bound.
+
+    A date-only ``until`` runs through that whole day (exclusive bound at the
+    next midnight); a date-only ``from`` starts at its midnight UTC.
+    """
+    text = str(value).strip()
+    moment = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    bound_ts = moment.timestamp()
+    if until and "T" not in text and " " not in text:
+        bound_ts += 86400
+    return bound_ts
+
+
+def _window_in_bounds(window: tuple, ts: float) -> bool:
+    if len(window) <= 7:
+        return True
+    lo, hi = window[7]
+    return (lo is None or ts >= lo) and (hi is None or ts < hi)
+
+
 def _window_active(windows: tuple, at: Optional[float]) -> bool:
     if at is None:
         return False
-    moment = datetime.fromtimestamp(float(at), timezone.utc)
+    ts = float(at)
+    moment = datetime.fromtimestamp(ts, timezone.utc)
     minute = moment.hour * 60 + moment.minute
-    for days, start, end, *_ in windows:
+    for window in windows:
+        days, start, end = window[0], window[1], window[2]
         if days and moment.weekday() not in days:
+            continue
+        if not _window_in_bounds(window, ts):
             continue
         inside = start <= minute < end if start <= end else (minute >= start or minute < end)
         if inside:
@@ -664,8 +701,11 @@ def _windowed_rate(rate: Rate, windows: tuple, at: Optional[float]) -> Rate:
         return rate
     minute = moment.hour * 60 + moment.minute
     weekday = moment.weekday()  # Monday = 0, matching published Mon-Fri windows
-    for days, start, end, inp, out, cr, cw in windows:
+    for window in windows:
+        days, start, end, inp, out, cr, cw, *_rest = window
         if days and weekday not in days:
+            continue
+        if not _window_in_bounds(window, float(at)):
             continue
         inside = start <= minute < end if start <= end else (minute >= start or minute < end)
         if not inside:
@@ -731,7 +771,14 @@ def load_official(path: Optional[Path] = None) -> dict[tuple[str, str], tuple[Ra
             if any(window.get(key) is not None and value is None
                    for key, value in zip(rate_keys, values)):
                 break
-            windows.append((days, start, end, *values))
+            try:
+                bounds = (_window_bound(window["from"], until=False)
+                          if window.get("from") is not None else None,
+                          _window_bound(window["until"], until=True)
+                          if window.get("until") is not None else None)
+            except (TypeError, ValueError, OverflowError):
+                break
+            windows.append((days, start, end, *values, bounds))
         else:
             out[(provider, model)] = (rate, str(row.get("verified_at") or ""), tuple(windows))
     return out

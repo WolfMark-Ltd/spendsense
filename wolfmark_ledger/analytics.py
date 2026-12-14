@@ -1301,13 +1301,37 @@ def build_session_summary(
         # Monetary completeness is not the same fact as a known price band.
         api_basis = economics["api_equivalent_basis"]
         api_reason = economics["api_equivalent_bound_reason"]
-        def unique(field):
-            values = {r.get(field) for r in selected}
-            return next(iter(values)) if len(values) == 1 else None
+        def _label_eligible(row):
+            # usage_reported NULL is unrecorded provenance (legacy rows), not
+            # proven zero usage; only an explicit 0 excludes a row.
+            value = row.get("usage_reported")
+            if value is None:
+                return True
+            try:
+                return int(value) != 0
+            except (TypeError, ValueError):
+                return bool(value)
+
+        def recorded_label(field):
+            # Eligible main rows name the session. A zero-usage auxiliary
+            # attempt on a helper model must not blank the label, and an
+            # auxiliary-only scope still resolves from its own rows.
+            tiers = (
+                [r for r in selected
+                 if str(r.get("call_class") or "") != "auxiliary" and _label_eligible(r)],
+                [r for r in selected if _label_eligible(r)],
+                list(selected),
+            )
+            for tier in tiers:
+                if not tier:
+                    continue
+                values = {r.get(field) for r in tier}
+                return next(iter(values)) if len(values) == 1 else None
+            return None
 
         return {
-            "recorded_provider": unique("provider"),
-            "recorded_model": unique("model"),
+            "recorded_provider": recorded_label("provider"),
+            "recorded_model": recorded_label("model"),
             "totals": {
                 "calls": len(selected),
                 "input_tokens": ints("input_tokens"),

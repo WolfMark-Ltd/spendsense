@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spendsense'
-const PLUGIN_VERSION = '0.7.7'
+const PLUGIN_VERSION = '0.7.8'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 5
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -3457,14 +3457,14 @@ function CostKpi({ t, view }) {
       children: [costText]
     }, 'figure'),
     jsxs('div', { className: 'wm-kpi-source', children: [
-      jsx('span', { children: [t(view.costKind || 'apiEquivalent'), view.included ? t(view.apiEquivalent ? 'meterIncluded' : 'meterIncludesPlan') : null, view.costPartial && view.cost != null
-        ? t(missing || 'sidebarCostPartial') : null].filter(Boolean).join(' · ') }, 'label'),
+      jsx('span', { children: t(view.costKind || 'apiEquivalent') }, 'label'),
       jsx(InfoTip, {
         id: 'cost-source',
         label: t('infoLabel'),
         text: [sourceLabel(t, view.costSource, view.foreignSlug, view.providerUnknown),
           t('costSourceInfo'), evidenceNote,
-          view.included ? t('includedUsageNote') : null,
+          view.included ? t(view.apiEquivalent ? 'includedUsageNote' : 'meterIncludesPlan') : null,
+          view.costPartial && view.cost != null ? t(missing || 'sidebarCostPartial') : null,
           writePricingNote(view, t),
           ...completenessNotes].filter(Boolean).join(' · ')
       }, 'info')
@@ -3562,7 +3562,12 @@ function sidebarCostDisplay(view) {
   if (value == null) return '—'
   const high = finiteValue(view.costHigh)
   if (view.costBasis === 'range' && high != null && high >= value) return `${fmtUsd(value)}–${fmtUsd(high)}`
-  if (value === 0 && view.costPartial) return '—'
+  // A priced $0 (free rates, nothing unpriced) reads as $0.00. A partial
+  // zero with an unpriced remainder, or with no bucket evidence at all,
+  // stays unavailable rather than $0.00.
+  const known = view.bucket?.unpricedTokens != null || view.bucket?.unpricedCalls != null
+  const unpriced = Number(view.bucket?.unpricedTokens) > 0 || Number(view.bucket?.unpricedCalls) > 0
+  if (value === 0 && view.costPartial && (!known || unpriced)) return '—'
   return fmtUsd(value)
 }
 
@@ -8689,6 +8694,10 @@ function AboutPage() {
           jsx('p', { children: t('aboutFaqMismatchA2') }),
           jsx('p', { children: jsx(ExternalLink, { href: TROUBLESHOOTING_URL,
             className: 'wm-source-link', t, children: t('aboutFaqTroubleshooting') }) })
+        ] }),
+        jsxs('details', { id: 'about-faq-connection', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqConnectionQ') }),
+          jsx('p', { children: t('aboutFaqConnectionA') })
         ] }),
         jsxs('details', { id: 'about-faq-equivalent', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqEquivalentQ') }),
@@ -18233,6 +18242,8 @@ const I18N = {
     aboutFaqMismatchQ: 'Why doesn’t the amount I was charged match SpendSense?',
     aboutFaqMismatchA1: 'SpendSense estimates what you spent from the requests Hermes recorded. Check that you’re comparing the same account and dates, and that you’re looking at API Expenditure. API Equivalent also includes usage covered by your plan.',
     aboutFaqMismatchA2: 'For example, Hermes might time out and retry a request. If the provider processes both attempts, it may charge for both even if Hermes records only one.',
+    aboutFaqConnectionQ: 'The pane flicks between Connection error and live after an update. What should I do?',
+    aboutFaqConnectionA: 'Restart Hermes fully and reopen the pane. If Hermes runs as services, restart the desktop backend service as well as the gateway: plugin code loads in the desktop backend, so a gateway restart alone can leave the old code running.',
     aboutFaqEquivalentQ: 'What does API Equivalent mean?',
     aboutFaqEquivalentA: 'API Equivalent is a comparison price: what your recorded tokens would cost at published pay-as-you-go API rates. It includes subscription-covered usage, so it answers “what would this have cost without the plan?” — handy when judging whether a membership is worth keeping. It is never money you spent and never a provider bill.',
     aboutFaqExpenditureQ: 'What does API Expenditure mean?',
@@ -20118,6 +20129,8 @@ const I18N = {
     aboutFaqMismatchQ: '为什么实际扣费与 SpendSense 显示的金额不同？',
     aboutFaqMismatchA1: 'SpendSense 根据 Hermes 记录的请求估算支出。请确认比较的是同一账户、同一时段的 API 支出。API 等值还包括套餐内的用量。',
     aboutFaqMismatchA2: '例如，Hermes 等待响应超时后可能会重试。如果服务商处理了两次请求，即使 Hermes 只记录了一次，服务商也可能收取两次费用。',
+    aboutFaqConnectionQ: '更新后，面板在“连接错误”和实时之间闪烁，该怎么办？',
+    aboutFaqConnectionA: '请完全重启 Hermes，并重新打开面板。如果 Hermes 以服务方式运行，请同时重启桌面后端服务和网关：插件代码在桌面后端加载，因此仅重启网关可能会让旧代码继续运行。',
     aboutFaqEquivalentQ: 'API 等值是什么意思？',
     aboutFaqEquivalentA: 'API 等值是一个比价：您已记录的 token 按已发布的按量付费 API 单价计算会是多少。它包含订阅覆盖的用量，回答的是“如果没有这个套餐要花多少？”——适合用来判断某个会员是否值得保留。它从来不是您实际花的钱，也不是服务商账单。',
     aboutFaqExpenditureQ: 'API 支出是什么意思？',

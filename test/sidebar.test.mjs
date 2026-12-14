@@ -278,7 +278,7 @@ test('an unavailable new session never inherits the last verified reading', asyn
   assert.match(container.textContent, /meterUnavailable/)
 })
 
-test('included work leads with equivalent value while missing write pricing names the subtotal', async () => {
+test('included work leads with a plain equivalent label while qualifiers stay in the tooltip', async () => {
   resetHost()
   host.state.focusedSessionId.set('included')
   T.setRest(async path => {
@@ -289,17 +289,20 @@ test('included work leads with equivalent value while missing write pricing name
   const container = await renderMeter()
   await flush()
   assert.match(container.textContent, /apiEquivalent/)
-  assert.match(container.textContent, /meterIncluded/)
+  assert.doesNotMatch(container.textContent, /meterIncluded/)
   assert.equal(container.querySelector('.wm-kpi-figure').textContent, '$0.123')
+  assert.match(await openTip(container, 'cost-source'), /includedUsageNote/)
   T.setRest(async path => {
     const payload = sessionFixture(path)
     Object.assign(payload.valuation, { api_expenditure_basis: 'incomplete', api_expenditure_reason: 'write_rate_missing' })
     return payload
   })
   host.state.focusedSessionId.set('partial')
+  T.$infoOpen.set(null)
   await flush()
-  assert.match(container.textContent, /unpricedWrites/)
+  assert.doesNotMatch(container.textContent, /unpricedWrites/)
   assert.equal(container.querySelector('.wm-kpi-figure').textContent, '$0.021')
+  assert.match(await openTip(container, 'cost-source'), /unpricedWrites/)
 })
 
 test('published expenditure range keeps both endpoints and uncertain counters qualify the figure', async () => {
@@ -316,7 +319,8 @@ test('published expenditure range keeps both endpoints and uncertain counters qu
   assert.equal(container.querySelector('.wm-kpi-figure').textContent, '$0.021–$0.045')
   host.state.focusedSessionId.set('unknown')
   await flush()
-  assert.match(container.textContent, /sidebarCostPartial/)
+  assert.doesNotMatch(container.textContent, /sidebarCostPartial/)
+  assert.match(await openTip(container, 'cost-source'), /sidebarCostPartial/)
 })
 
 test('native write assumption stays in pricing detail and mixed plans are visible', async () => {
@@ -331,9 +335,11 @@ test('native write assumption stays in pricing detail and mixed plans are visibl
   const el = await renderMeter()
   await flush()
   assert.equal(el.querySelector('.wm-kpi-figure').textContent, '$0.021')
-  assert.match(el.textContent, /meterIncludesPlan/)
+  assert.doesNotMatch(el.textContent, /meterIncludesPlan/)
   assert.doesNotMatch(el.textContent, /nativeWriteAssumption|sidebarCostPartial/)
-  assert.match(await openTip(el, 'cost-source'), /nativeWriteAssumption/)
+  const detail = await openTip(el, 'cost-source')
+  assert.match(detail, /nativeWriteAssumption/)
+  assert.match(detail, /meterIncludesPlan/)
 })
 
 test('tested write semantics stay in detail and never turn an estimate into a receipt', async () => {
@@ -363,6 +369,25 @@ test('rounded hit-rate residual is unclassified rather than a measured write', (
   assert.equal(shares.write, 0)
   assert.equal(shares.unknown, 100)
   assert.equal(shares.prompt, 1000)
+})
+
+test('a priced zero renders as $0.00 while a partial zero with unpriced remainder stays unavailable', async () => {
+  resetHost()
+  host.state.focusedSessionId.set('free-session')
+  const freePayload = path => {
+    const payload = sessionFixture(path)
+    Object.assign(payload.valuation, { billing: ['charged'], api_expenditure_usd: 0,
+      api_expenditure_basis: 'partial', api_equivalent_usd: 0, api_equivalent_basis: 'exact' })
+    return payload
+  }
+  T.setRest(async path => { const payload = freePayload(path); payload.totals.unpriced_tokens = 0; return payload })
+  const container = await renderMeter()
+  await flush()
+  assert.equal(container.querySelector('.wm-kpi-figure').textContent, '$0.00')
+  T.setRest(async path => { const payload = freePayload(path); payload.totals.unpriced_tokens = 500; return payload })
+  host.state.focusedSessionId.set('partial-zero')
+  await flush()
+  assert.equal(container.querySelector('.wm-kpi-figure').textContent, '—')
 })
 
 test('an exact backend zero cache-read benefit remains distinct from unavailable', async () => {
