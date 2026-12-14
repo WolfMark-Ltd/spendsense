@@ -391,8 +391,7 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                                  'expenditure_basis': metered_basis,
                                  'expenditure_partial': bool(write_basis or event.get('expenditure_reason')
                                                              or metered_basis == 'range'
-                                                             or (metered_basis == 'catalogue'
-                                                                 and event.get('_cost_bounds'))),
+                                                             or event.get('_cost_bounds')),
                                  'actual_metered_usd': metered_usd,
                                  'measurement': 'actual_metered' if metered_usd is not None else 'unknown'})
                 available = True

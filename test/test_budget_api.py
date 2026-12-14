@@ -190,4 +190,7 @@ class MeteredBudgetTests(unittest.TestCase):
             # (1,000,000 * 0.03e-6) = 0.03/call, output counters are 0.
             self.assertEqual(item['measurement'], 'actual_metered')
             self.assertAlmostEqual(item['spend'], 0.12, places=5)
-            self.assertTrue(item['forecast']['available'])
+            # The write counter is unproven and neither rate card prices writes,
+            # so the bound is incomplete: spend stays visible as a partial
+            # figure, but no forecast is offered from it.
+            self.assertFalse(item['forecast']['available'])
