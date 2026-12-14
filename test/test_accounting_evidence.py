@@ -53,6 +53,7 @@ class AccountingEvidence(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.events = Path(tmp.name) / "usage.db"
+        self.addCleanup(self._close_fixture_writer)
         self.state = Path(tmp.name) / "state.db"
         self.book = Catalogue({}, "fixture", "test", "2026-12-13", "1")
         provider_native.reset_for_tests()
@@ -66,6 +67,12 @@ class AccountingEvidence(unittest.TestCase):
             helper = patch.object(module, name, return_value=value)
             helper.start()
             self.addCleanup(helper.stop)
+
+    def _close_fixture_writer(self):
+        # Windows requires the cached writer to close before directory cleanup.
+        if store._WRITER_PATH == str(self.events) and store._WRITER is not None:
+            store._WRITER.close()
+            store._WRITER = store._WRITER_PATH = store._WRITER_GENERATION = None
 
     def summary(self, **kwargs):
         return analytics.build_session_summary(
