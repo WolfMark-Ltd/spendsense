@@ -68,7 +68,7 @@ if (!chrome) {
         // 'react' through different node_modules chains, and two copies in
         // one bundle break hooks (null dispatcher reads in InfoTip).
         alias: {
-          '@hermes/plugin-sdk': join(ROOT, 'test', 'tooltip-layout.sdk.mjs'),
+          '@hermes/plugin-sdk': join(ROOT, 'test', 'tooltip-meter.sdk.mjs'),
           react: join(HARNESS_MODULES, 'react'),
           'react-dom': join(HARNESS_MODULES, 'react-dom'),
         },
