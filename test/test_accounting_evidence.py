@@ -5,16 +5,16 @@ Seven November rows are separate key groups from ONE snapshot. Do not add
 overlapping downloads or turn aggregate rows into synthetic provider calls.
 """
 import csv
+import json
 import sqlite3
 import tempfile
-import time
 import unittest
 from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
-from wolfmark_ledger import analytics, collector, db, forecast, provider_native, store
+from wolfmark_ledger import aggregate, analytics, collector, db, forecast, provider_native, store
 from wolfmark_ledger.pricing import Catalogue, _amount, price
 
 DEEPSEEK = "deepseek/deepseek-v4.1-flash-1017"
@@ -134,7 +134,7 @@ class AccountingEvidence(unittest.TestCase):
         self.assertEqual(total, Decimal("0.1388945244"))
 
     def test_replayed_qwen_events_match_native_tasks_without_filling_provider_gap(self):
-        now = time.time()
+        now = 1797076800  # 12 December 2026 UTC
         for i, (read, write, output, reasoning) in enumerate(QWEN_EVENTS):
             for _ in range(2):  # synthetic stable IDs exercise duplicate delivery
                 hook = collector._post_auxiliary_call if i < 2 else collector._post_api_request
@@ -144,10 +144,10 @@ class AccountingEvidence(unittest.TestCase):
                      model=QWEN, ended_at=now - 60 + i, usage=usage,
                      **({"aux_task": "cache_warm"} if i < 2 else {}))
             if i == 12:
-                prefix = self.summary()["totals"]
+                prefix = self.summary(now=now)["totals"]
                 self.assertEqual(prefix["calls"], 13)
                 self.assertEqual(prefix["prompt_tokens"] + prefix["output_tokens"], 1_285_391)
-        session = self.summary(route_kinds={"nous": "api"})
+        session = self.summary(now=now, route_kinds={"nous": "api"})
         self.assertEqual((session["recorded_provider"], session["recorded_model"]), ("nous", QWEN))
         self.assertEqual(session["valuation"]["billing"], ["charged"])
         # Public write rate as a total is a scenario, not the provider's daily debit.
@@ -163,28 +163,50 @@ class AccountingEvidence(unittest.TestCase):
         day, = export("2026-12-12", QWEN)
         self.assertEqual(day["debited_usd"], "0.150905498")
         for column, field, difference in (
-            ("requests", "calls", 5), ("input_tokens", "prompt_tokens", 195_992),
+            ("requests", "calls", 5),
             ("cache_read_tokens", "cache_read_tokens", 0),
             ("cache_write_tokens", "cache_write_tokens", 124_068),
             ("output_tokens", "output_tokens", 3_281),
         ):
             self.assertEqual(int(day[column]) - totals[field], difference)
+        # Conditional reconstruction only. The 14 Dec controls show that Nous
+        # input includes reads and excludes writes. The 12 Dec tariff and export
+        # convention are not independently confirmed for that provider day.
+        export_input = int(day["input_tokens"])
+        self.assertEqual(export_input - (totals["input_tokens"] + totals["cache_read_tokens"]), 330_733)
+        self.assertEqual(export_input + int(day["cache_write_tokens"]) - totals["prompt_tokens"], 454_801)
+        rate = provider_native.lookup("nous", QWEN).effective_rate()
+
+        def estimate(fresh, output, read, write):
+            usd, _ = _amount(rate, fresh, output, read, write)
+            return Decimal(str(usd)).quantize(Decimal("0.000000001"))
+
+        recorded = estimate(totals["input_tokens"], totals["output_tokens"],
+                            totals["cache_read_tokens"], totals["cache_write_tokens"])
+        debit = Decimal(day["debited_usd"])
+        reads = int(day["cache_read_tokens"])
+        provider_scenario = estimate(export_input - reads, int(day["output_tokens"]),
+                                     reads, int(day["cache_write_tokens"]))
+        self.assertEqual(recorded, Decimal("0.070603044"))
+        self.assertEqual(debit - recorded, Decimal("0.080302454"))  # Different populations
+        self.assertEqual(provider_scenario, Decimal("0.146568664"))
+        self.assertEqual(debit - provider_scenario, Decimal("0.004336834"))
         report = analytics.build_analytics_report(
-            self.events, state_db_path=self.state, catalogue=self.book, days=2,
+            self.events, state_db_path=self.state, catalogue=self.book, days=2, now=now,
             profiles_path=self.events.parent / "profiles.json", provider="nous", model=QWEN)
         self.assertEqual(report["totals"]["tokens"], 1_701_203)
         self.assertEqual(report["totals"]["api_expenditure_usd"], 0.070603)
         self.assertTrue(report["billing"]["native_write_total_assumed"])
         self.assertEqual(report["totals"]["api_expenditure_basis"], "estimated")
-        status = self.monthly()["actual_metered"]
+        status = self.monthly(now=now)["actual_metered"]
         self.assertEqual(status["spend"], 0.070603)
         self.assertFalse(status["complete"])
         self.assertTrue(status["native_write_total_assumed"])
         self.assertIsNone(status["forecast"]["burn_7"])
         with patch.dict(RATES[QWEN], {"input_cache_write": None}):
-            partial = self.summary()["valuation"]
+            partial = self.summary(now=now)["valuation"]
             self.assertEqual(partial["api_expenditure_basis"], "incomplete")
-            self.assertEqual(self.monthly()["actual_metered"]["spend"], 0.043655)
+            self.assertEqual(self.monthly(now=now)["actual_metered"]["spend"], 0.043655)
             self.assertEqual(partial["expenditure_tokens"], 1_701_203 - 134_741)
             self.assertEqual(partial["provider_effective_tokens"], 1_701_203 - 134_741)
             self.assertEqual(partial["api_expenditure_reason"], "write_rate_missing")
@@ -219,3 +241,108 @@ class AccountingEvidence(unittest.TestCase):
             monthly = self.monthly(route_arrangements=routes)
             self.assertEqual(monthly["api_equivalent"]["spend"], session["api_equivalent_usd"])
             self.assertEqual(monthly["actual_metered"]["spend"], spend)
+
+    def test_write_control_scope(self):
+        matches = aggregate._write_control_matches
+        haiku = "anthropic/claude-haiku-5.5"
+        now = 1797249600  # 14 December 2026 UTC
+        self.assertTrue(matches("nous", QWEN, now, 20_000))
+        self.assertFalse(matches("openrouter", QWEN, now, 20_000))
+        self.assertFalse(matches("nous", QWEN, now - 2 * 86400, 20_000))
+        self.assertFalse(matches("other", haiku, now, 20_000))
+        for provider in ("nous", "openrouter"):
+            self.assertTrue(matches(provider, haiku, now, 99_999))
+            for size in (0, 100_000, 100_001):
+                self.assertFalse(matches(provider, haiku, now, size))
+
+    def test_controlled_write_estimates_are_not_receipts_or_proof_of_headroom(self):
+        now = 1797249600
+        for i in range(4):
+            collector._post_api_request(
+                session_id="fixture", api_request_id=f"control-{i}", provider="nous", model=QWEN,
+                ended_at=now - 60 + i, usage=dict(input_tokens=6, cache_read_tokens=100,
+                                                 cache_write_tokens=1000, output_tokens=10))
+        report = analytics.build_analytics_report(
+            self.events, state_db_path=self.state, catalogue=self.book, now=now,
+            profiles_path=self.events.parent / "profiles.json", provider="nous", model=QWEN)
+        billing = report["billing"]
+        self.assertIsNone(billing["evidence"]["provider_reported"]["usd"])
+        self.assertTrue(billing["native_write_total_tested"])
+        self.assertFalse(billing["native_write_total_assumed"])
+        self.assertEqual(report["totals"]["api_expenditure_basis"], "estimated")
+        status = self.monthly(now=now)["actual_metered"]
+        self.assertTrue(status["native_write_total_tested"])
+        self.assertEqual(status["spend"], report["totals"]["api_expenditure_usd"])
+        self.assertFalse(status["complete"])
+        self.assertIsNone(status["forecast"]["burn_7"])
+        collector._post_api_request(
+            session_id="fixture", api_request_id="earlier", provider="nous", model=QWEN,
+            ended_at=now - 2 * 86400, usage=dict(input_tokens=6, cache_read_tokens=100,
+                                                cache_write_tokens=1000, output_tokens=10))
+        mixed = self.summary(now=now)["valuation"]
+        self.assertTrue(mixed["native_write_total_assumed"])
+        self.assertTrue(mixed["native_write_total_tested"])
+        self.assertEqual(mixed["api_expenditure_basis"], "estimated")
+
+    def test_controlled_debits(self):
+        # Sanitised Dev snapshots. The extended run includes a distinct child
+        # session. Hook counters can be cumulative and are never multipliers.
+        path = Path(__file__).with_name("fixtures") / "cache-billing-2026-12-14.json"
+        controls = json.loads(path.read_text())
+        now = 1797249600
+        total = Decimal(0)
+        self.assertEqual([sum(len(s["events"]) for s in arm["sessions"])
+                          for arm in controls["arms"]], [3, 3, 3, 36])
+        routes = {}
+        for arm in controls["arms"]:
+            model = arm["model"]
+            routes.setdefault(arm["route"], {})[model] = dict(zip(controls["rate_columns"], (
+                str(Decimal(v) / 1_000_000) for v in controls["rates_per_million"][model])))
+        self.enterContext(patch.object(provider_native, "_resolver",
+                                       return_value=lambda route, **kw: routes.get(route, {})))
+        for arm in controls["arms"]:
+            provider, model = arm["route"], arm["model"]
+            with self.subTest(provider=provider, model=model):
+                rate = provider_native.lookup(provider, model).effective_rate()
+                run = Decimal(0)
+                for session in arm["sessions"]:
+                    scope = session["scope"]
+                    amount = Decimal(0)
+                    for i, event in enumerate(session["events"]):
+                        usage = dict(zip(controls["columns"], event))
+                        counter = usage.pop("api_call_count")
+                        for _ in range(2):
+                            collector._post_api_request(
+                                session_id=scope, api_request_id=f"{scope}-{i}", ended_at=now - 60 + i,
+                                provider=provider, model=model, api_call_count=counter, usage=usage)
+                        fresh, read, write, output, reasoning, _ = event
+                        self.assertLessEqual(reasoning, output)
+                        amount += Decimal(str(_amount(rate, fresh, output, read, write)[0]))
+                    amount = amount.quantize(Decimal("0.000000001"))
+                    self.assertEqual(amount, Decimal(session["hermes_estimate_usd"]))
+                    run += amount
+                    summary = analytics.build_session_summary(
+                        self.events, state_db_path=self.state, session_id=scope, now=now,
+                        catalogue=self.book, route_arrangements={provider: "metered"})
+                    self.assertEqual((summary["recorded_provider"], summary["recorded_model"]),
+                                     (provider, model))
+                    self.assertEqual(summary["totals"]["calls"], len(session["events"]))
+                    for i, key in enumerate(controls["columns"][:-1]):
+                        self.assertEqual(summary["totals"][key], sum(e[i] for e in session["events"]))
+                    value = summary["valuation"]
+                    self.assertEqual(value["api_expenditure_usd"], round(float(amount), 6))
+                    self.assertEqual(value["api_expenditure_basis"], "estimated")
+                    self.assertTrue(value["native_write_total_tested"])
+                    self.assertFalse(value["native_write_total_assumed"])
+                self.assertEqual(run, Decimal(arm["debited_usd"]))
+                total += run
+        self.assertEqual(total, Decimal("0.038163131"))
+        arrangements = {route: "metered" for route in routes}
+        report = analytics.build_analytics_report(
+            self.events, state_db_path=self.state, catalogue=self.book, now=now,
+            profiles_path=self.events.parent / "profiles.json", route_arrangements=arrangements)
+        status = self.monthly(now=now, route_arrangements=arrangements)["actual_metered"]
+        self.assertEqual(report["totals"]["calls"], 45)
+        self.assertEqual(report["totals"]["api_expenditure_usd"], round(float(total), 6))
+        self.assertEqual(status["spend"], report["totals"]["api_expenditure_usd"])
+        self.assertFalse(status["complete"])

@@ -2822,6 +2822,12 @@ const $none = atom(null)
 
 /** One verified session summary for the pane and chip. Host frames indicate
  * activity only. They are never an alternative set of accounting figures. */
+function writePricingNote(evidence, t) {
+  // In a mixed population the unverified rows still need qualification.
+  if (evidence?.native_write_total_assumed) return t('nativeWriteAssumption')
+  return evidence?.native_write_total_tested ? t('nativeWriteTested') : null
+}
+
 function useLive() {
   const sessionId = useValue(host.state.focusedSessionId)
   const storedId = useValue(host.state.focusedStoredSessionId || $none)
@@ -2859,10 +2865,12 @@ function useLive() {
     sessionBudgetValue: {
       amount: equivalent,
       assumed: v.api_equivalent_bound_reason === 'native_write_total_assumed',
+      tested: v.api_equivalent_bound_reason === 'native_write_total_tested',
       partial: v.api_equivalent_basis !== 'exact' || state.evidence.read !== 'reported' ||
         state.evidence.write !== 'reported'
     },
-    nativeWriteAssumed: v.native_write_total_assumed === true,
+    native_write_total_assumed: v.native_write_total_assumed === true,
+    native_write_total_tested: v.native_write_total_tested === true,
     rates: rates?.rates || null, effective: rates?.effective || null,
     asOf: envelope.payload.as_of || read.dataUpdatedAt,
     stale: !!read.error || read.fetchStatus === 'paused',
@@ -3457,7 +3465,7 @@ function CostKpi({ t, view }) {
         text: [sourceLabel(t, view.costSource, view.foreignSlug, view.providerUnknown),
           t('costSourceInfo'), evidenceNote,
           view.included ? t('includedUsageNote') : null,
-          view.nativeWriteAssumed ? t('nativeWriteAssumption') : null,
+          writePricingNote(view, t),
           ...completenessNotes].filter(Boolean).join(' · ')
       }, 'info')
     ] }, 'source'),
@@ -3759,7 +3767,7 @@ function RatesPanel({ t, view }) {
         ]
       }, 'toggle'),
       jsx(InfoTip, { id: 'rates-source', dir: 'up', label: t('infoLabel'), text: [billed ? t('billedRatesNote') : t('ratesNote'),
-        view.nativeWriteAssumed ? t('nativeWriteAssumption') : null].filter(Boolean).join(' '), wide: true }, 'info')
+        writePricingNote(view, t)].filter(Boolean).join(' '), wide: true }, 'info')
     ] }, 'head'),
     open
       ? jsxs('div', { id: 'wm-rates-body', children: [
@@ -4933,7 +4941,7 @@ function AnalyticsDashboard({data,state,dispatch,query={},scope='',profile='',pr
   // Usage reports the API-equivalent value: true expenditure plus the value
   // of usage a membership already covered. Actual spend is the Overview's
   // expenditure card; it is never the figure on this surface.
-  const apiLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('usageStatApiEquiv'),jsx(InfoTip,{id:'usage-api-equivalent',label:t('infoLabel'),text:[t('usageStatApiInfo'),totals?.native_write_total_assumed?t('nativeWriteAssumption'):null,apiPartial?t('usageCoverageRateBasis'):null].filter(Boolean).join(' '),wide:true})]})
+  const apiLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('usageStatApiEquiv'),jsx(InfoTip,{id:'usage-api-equivalent',label:t('infoLabel'),text:[t('usageStatApiInfo'),writePricingNote(totals, t),apiPartial?t('usageCoverageRateBasis'):null].filter(Boolean).join(' '),wide:true})]})
   const readBenefitLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('readBenefitLabel'),jsx(InfoTip,{id:'usage-read-benefit',label:t('infoLabel'),text:[t(readBenefitExplanationKey(readBenefit)),readBenefit.available?t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)):t('readBenefitUnavailable')].filter(Boolean).join(' '),wide:true})]})
   const header=jsxs('header',{className:'wm-topline',children:[jsxs('div',{children:[jsx('h1',{children:t('usageTitle')}),jsx('p',{className:'wm-subtle wm-usage-scope',children:subtitle})]}),
     jsxs('div',{className:'wm-topactions',children:[jsx(AnalyticsButton,{label:t('usageRefreshTip'),disabled:query.isFetching,onClick:refresh,children:query.isFetching?t('usageRefreshing'):t('usageRefresh')}),jsx(AnalyticsButton,{label:t('usageThisDesktopTip'),onClick:()=>$view.set(VIEW_DESKTOP),children:t('usageThisDesktop')})]})]})
@@ -6093,7 +6101,7 @@ function sessionBudgetStatus(live, configured, stale = false) {
   const cost = amount != null && amount >= 0 ? amount : null
   const partial = cost == null || value?.partial !== false
   return limits.map(budget => ({ budget, spend: cost, partial, stale,
-    native_write_total_assumed: value?.assumed,
+    native_write_total_assumed: value?.assumed, native_write_total_tested: value?.tested,
     percentage: cost == null ? null : cost / budget.amount * 100,
     level: stale ? 'unavailable' : budgetLevel(cost, budget, partial) }))
     .sort((a, b) => BUDGET_RANK[b.level] - BUDGET_RANK[a.level] || (b.percentage || 0) - (a.percentage || 0))[0] || null
@@ -6108,7 +6116,7 @@ function budgetTooltip(row, t) {
   return [`${b.label} · ${budgetMetric(t, b.measurement)} · ${amount} / ${fmtMoney(b.amount, b.currency)} (${percent}) · ${t('budgetLevel_' + row.level)}`,
     row.partial && row.spend != null ? t('sidebarCostPartial') : null,
     row.stale ? t('budgetStale') : null,
-    row.native_write_total_assumed ? t('nativeWriteAssumption') : null].filter(Boolean).join(' · ')
+    writePricingNote(row, t)].filter(Boolean).join(' · ')
 }
 function BudgetStatusIndicator({ data, error, t }) {
   if (!data?.budgets?.some(b => b.enabled && b.scope !== 'session')) return null
@@ -6795,7 +6803,7 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
       value: expenditureUsd == null ? '—' : fmtUsd(expenditureUsd),
       children: jsxs('div', { children: [
         jsx('p', { children: t('costsExpenditureDetail') }),
-        billing?.native_write_total_assumed ? jsx('p', { children: t('nativeWriteAssumption') }) : null,
+        writePricingNote(billing, t) && jsx('p', { children: writePricingNote(billing, t) }),
         jsx('p', { children: t('costsExpenditureRows', exactTokens(meteredCalls),
           exactTokens(countedCalls ?? meteredCalls)) })
       ] }) }, 'expenditure'),
@@ -7906,7 +7914,7 @@ function OverviewPage() {
             jsx(OverviewIcon, { name: 'charges' }), jsx('span', { children: chargesRecorded != null ? t('ovChargesLabel') : t('ovExpenditureLabel') })
           ] }),
           jsx('div', { className: 'wm-kpi-figure',
-            title: meteredEstimate != null && billingReport.native_write_total_assumed ? t('nativeWriteAssumption') : undefined,
+            title: meteredEstimate != null ? writePricingNote(billingReport, t) : undefined,
             children:
             ledgerPaused && chargesRecorded == null && meteredEstimate == null
               ? t('ledgerHistoryUnavailable')
@@ -16764,7 +16772,8 @@ const I18N = {
     unpricedCache: 'Excludes cache charges',
     meterIncluded: 'Included',
     meterIncludesPlan: 'Includes plan usage',
-    nativeWriteAssumption: 'We assume the published write rate includes input. The provider may charge input separately.',
+    nativeWriteAssumption: 'We assume the cache write price includes input.',
+    nativeWriteTested: 'In controlled tests, the cache write price included input.',
     includedUsageNote: 'Included usage adds no extra spend.',
     apiEquivalent: 'API equivalent',
     estimatedActualCost: 'Estimated spend',
@@ -18221,9 +18230,9 @@ const I18N = {
     externalLinkNote: ' (opens outside SpendSense)',
     aboutSupportNote: 'Voluntary contributions go to WolfMark Ltd. They are not charitable donations and come with no guaranteed rewards or privileges.',
     aboutMoreHeading: 'More information',
-    aboutFaqMismatchQ: 'Why don’t my SpendSense figures match my provider’s usage or billing dashboard?',
-    aboutFaqMismatchA1: 'The windows rarely match. The Desktop figure covers the calendar month to date across every profile in this ledger, while the backend estimate covers timestamped calls for the active profile over the rolling last 30 days at current catalogue rates. Provider dashboards may use a billing cycle, a different timezone, or a subscription allowance period instead.',
-    aboutFaqMismatchA2: 'The money is measured differently too. SpendSense figures are API-equivalent estimates, not payments: captured costs keep the rates applied when recorded, backend values are recalculated estimates, and actual provider charges are not recorded. Calls with missing usage or pricing are reported separately rather than guessed, and provider credits, discounts and subscription billing sit outside this accounting.',
+    aboutFaqMismatchQ: 'Why doesn’t the amount I was charged match SpendSense?',
+    aboutFaqMismatchA1: 'SpendSense estimates what you spent from the requests Hermes recorded. Check that you’re comparing the same account and dates, and that you’re looking at API Expenditure. API Equivalent also includes usage covered by your plan.',
+    aboutFaqMismatchA2: 'For example, Hermes might time out and retry a request. If the provider processes both attempts, it may charge for both even if Hermes records only one.',
     aboutFaqEquivalentQ: 'What does API Equivalent mean?',
     aboutFaqEquivalentA: 'API Equivalent is a comparison price: what your recorded tokens would cost at published pay-as-you-go API rates. It includes subscription-covered usage, so it answers “what would this have cost without the plan?” — handy when judging whether a membership is worth keeping. It is never money you spent and never a provider bill.',
     aboutFaqExpenditureQ: 'What does API Expenditure mean?',
@@ -18654,7 +18663,8 @@ const I18N = {
     unpricedCache: '未计缓存费用',
     meterIncluded: '套餐内',
     meterIncludesPlan: '含套餐内用量',
-    nativeWriteAssumption: '估算将公布的缓存写入费率视为写入总价。供应商可能在输入价格上另加此费用。',
+    nativeWriteAssumption: '估算假设缓存写入价格已包含输入费用。',
+    nativeWriteTested: '在对照测试中，缓存写入价格已包含输入费用。',
     includedUsageNote: '套餐内用量不产生额外支出。',
     apiEquivalent: 'API 等值',
     estimatedActualCost: '实际费用估算',
@@ -20105,9 +20115,9 @@ const I18N = {
     externalLinkNote: '（在 SpendSense 外部打开）',
     aboutSupportNote: '自愿赞助将支付给 WolfMark Ltd。这不是慈善捐赠，不附带任何保证的回报或特权。',
     aboutMoreHeading: '更多信息',
-    aboutFaqMismatchQ: '为什么 SpendSense 的数据与服务商的用量或账单面板对不上？',
-    aboutFaqMismatchA1: '统计口径常常不同。桌面数据覆盖本日历月至今、此账本中所有配置文件；后端估算仅涵盖当前配置文件滚动 30 天内带时间戳的调用，按当前目录价格计算。而服务商面板可能按账单周期、不同时区或订阅额度周期统计。',
-    aboutFaqMismatchA2: '金额的计量方式也不同。SpendSense 数据是 API 等值估算，而非实际付款：已捕获成本保留记录时的单价，后端数值为重算估算，且不记录实际服务商费用。缺失用量或价格的调用会单独报告而不猜测；服务商的抵扣、折扣与订阅计费不在此记账范围内。',
+    aboutFaqMismatchQ: '为什么实际扣费与 SpendSense 显示的金额不同？',
+    aboutFaqMismatchA1: 'SpendSense 根据 Hermes 记录的请求估算支出。请确认比较的是同一账户、同一时段的 API 支出。API 等值还包括套餐内的用量。',
+    aboutFaqMismatchA2: '例如，Hermes 等待响应超时后可能会重试。如果服务商处理了两次请求，即使 Hermes 只记录了一次，服务商也可能收取两次费用。',
     aboutFaqEquivalentQ: 'API 等值是什么意思？',
     aboutFaqEquivalentA: 'API 等值是一个比价：您已记录的 token 按已发布的按量付费 API 单价计算会是多少。它包含订阅覆盖的用量，回答的是“如果没有这个套餐要花多少？”——适合用来判断某个会员是否值得保留。它从来不是您实际花的钱，也不是服务商账单。',
     aboutFaqExpenditureQ: 'API 支出是什么意思？',

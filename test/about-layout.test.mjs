@@ -26,14 +26,14 @@ const CASES = {
   en: {
     heads: ['SpendSense 0.7.7', 'Get help and get involved', 'Support WolfMark Development', 'Help & FAQ', 'More information'],
     kofi: 'Support on Ko-fi',
-    faqQ: 'Why don’t my SpendSense figures match my provider’s usage or billing dashboard?',
+    faqQ: 'Why doesn’t the amount I was charged match SpendSense?',
     privacy: 'Privacy',
     licence: 'Licence & credits',
   },
   zh: {
     heads: ['SpendSense 0.7.7', '获取帮助与参与', '支持 WolfMark 开发', '帮助与常见问题', '更多信息'],
     kofi: '在 Ko-fi 上支持',
-    faqQ: '为什么 SpendSense 的数据与服务商的用量或账单面板对不上？',
+    faqQ: '为什么实际扣费与 SpendSense 显示的金额不同？',
     privacy: '隐私',
     licence: '许可与致谢',
   },

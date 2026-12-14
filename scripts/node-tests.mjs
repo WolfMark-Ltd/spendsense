@@ -18,7 +18,7 @@ const suites = {
     ['overview-render', 11, true], ['projects-render', 28, true],
     ['overview-scheduling', 6, true],
     ['reports-layout.chromium', { posix: 19, win32: 17 }], ['reports-layout.devtools', 11],
-    ['sidebar', 54, true], ['ui-labels', 58], ['connection-status', 11, true],
+    ['sidebar', 55, true], ['ui-labels', 58], ['connection-status', 11, true],
     ['usage-render', 14, true],
     ['ux-primitives', 35, true], ['weather', 11], ['weather-render', 9, true],
     ['wp14-fixes', 9],

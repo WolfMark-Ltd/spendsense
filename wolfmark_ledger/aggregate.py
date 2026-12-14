@@ -609,6 +609,20 @@ def _reported(flag: Any, value: Any) -> bool:
     return bool(int(value or 0))
 
 
+# Historical support for the meaning of the write field only. Never a rate,
+# a receipt for a different request, or proof that all attempts were recorded.
+_WRITE_CONTROL_START = datetime(2026, 12, 14, tzinfo=timezone.utc).timestamp()
+
+
+def _write_control_matches(provider: str, model: str, ts: float, prompt: int) -> bool:
+    if ts < _WRITE_CONTROL_START or prompt <= 0:
+        return False
+    if model == "qwen/qwen3.8-flash":
+        return provider == "nous"
+    return (model == "anthropic/claude-haiku-5.5" and provider in {"nous", "openrouter"}
+            and prompt < 100_000)
+
+
 def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
                   statuses: dict[str, dict], *, allow_third_party: bool = False,
                   allow_approximate: bool = False, at: float | None = None,
@@ -710,13 +724,18 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
                 list_usd = _list_priced.usd_upper
                 provenance = "provider_native"
                 miss = ""
-    # A published native write field may be a premium rather than a total.
-    # Keep its estimate separate from missing-rate coverage.
-    native_write_assumed = bool(cache_write and _native_row is not None
-                                and _native_row.cache_write is not None and not failure and not missing)
-    list_write_assumed = bool(cache_write and provenance == "provider_native"
-                              and list_usd is not None
-                              and (not lookup or effective_rate.cache_write is not None))
+    # Both cases remain estimates. Missing write prices have no semantics to qualify.
+    native_write_basis = list_write_basis = None
+    if cache_write and not failure and not missing:
+        context = max(prompt, _int(row.get("prompt_tokens")))
+        tested = not tier_selected and _write_control_matches(
+            provider, model, _num(row.get("ts")) or 0, context)
+        write_basis = "tested" if tested else "assumed"
+        if _native_row is not None and _native_row.cache_write is not None:
+            native_write_basis = write_basis
+        if provenance == "provider_native" and list_usd is not None and (
+                not lookup or effective_rate.cache_write is not None):
+            list_write_basis = write_basis
     native_effective_usd = native_effective_reason = None
     if not failure and not missing and _native_row is not None:
         native_effective_usd, native_effective_reason = known_amount(
@@ -864,8 +883,10 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
         "billed_kind": billing_class,
         "list_usd": list_usd,
         "list_usd_upper": list_usd,
-        "native_write_assumed": native_write_assumed,
-        "list_write_assumed": list_write_assumed,
+        "native_write_basis": native_write_basis,
+        "list_write_basis": list_write_basis,
+        "spend_write_basis": (native_write_basis if expenditure_basis == "effective"
+                              else list_write_basis if expenditure_basis == "catalogue" else None),
         "native_effective_reason": native_effective_reason,
         "expenditure_reason": (native_effective_reason if expenditure_basis == "effective"
                                else catalogue_reason if expenditure_basis == "catalogue" else None),

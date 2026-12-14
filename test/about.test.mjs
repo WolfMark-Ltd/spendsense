@@ -150,10 +150,10 @@ test('the FAQ answers the provider-mismatch question, collapsed by default', asy
   assert.ok(faq)
   assert.equal(faq.open, false)
   assert.equal(flat(faq.querySelector('summary')?.textContent),
-    'Why don’t my SpendSense figures match my provider’s usage or billing dashboard?')
-  assert.match(flat(faq.textContent), /calendar month to date/)
-  assert.match(flat(faq.textContent), /API-equivalent estimates, not payments/)
-  assert.match(flat(faq.textContent), /actual provider charges are not recorded/)
+    'Why doesn’t the amount I was charged match SpendSense?')
+  assert.match(flat(faq.textContent), /API Expenditure.*API Equivalent/)
+  assert.match(flat(faq.textContent), /time out and retry/)
+  assert.match(flat(faq.textContent), /may charge for both even if Hermes records only one/)
   const guide = faq.querySelector('a[href="https://github.com/WolfMark-Ltd/spendsense/blob/main/docs/troubleshooting.md"]')
   assert.ok(guide)
   assert.equal(guide.getAttribute('target'), '_blank')
@@ -195,7 +195,7 @@ test('Chinese labels render through the dictionary', async () => {
   assert.match(flat(container.querySelector('.wm-about-kofi')?.textContent), /^在 Ko-fi 上支持/)
   assert.equal(flat(container.querySelector('.wm-about-kofi .wm-sr-only')?.textContent), '（在 SpendSense 外部打开）')
   assert.equal(flat(container.querySelector('#about-faq summary')?.textContent),
-    '为什么 SpendSense 的数据与服务商的用量或账单面板对不上？')
+    '为什么实际扣费与 SpendSense 显示的金额不同？')
 })
 
 test('goAboutFaq reveals and focuses the FAQ exactly once', async () => {

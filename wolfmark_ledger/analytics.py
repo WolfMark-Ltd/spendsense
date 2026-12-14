@@ -389,7 +389,9 @@ class _AnalyticsAcc:
         self.expenditure_high_usd = 0.0
         self.expenditure_bases: set[str] = set()
         self.expenditure_reasons: set[str] = set()
-        self.native_write_assumed = self.list_write_assumed = self.spend_write_assumed = False
+        self.native_writes: set[str] = set()
+        self.list_writes: set[str] = set()
+        self.spend_write_estimate = False
 
     def add(self, row: dict[str, Any]) -> None:
         pricing = row.get("pricing") or {}
@@ -462,9 +464,11 @@ class _AnalyticsAcc:
                 tokens -= row["_cache_write"]
             return max(0, tokens)
 
-        self.list_write_assumed |= bool(row.get("list_write_assumed"))
+        if row.get("list_write_basis"):
+            self.list_writes.add(row["list_write_basis"])
         if native_effective is not None:
-            self.native_write_assumed |= bool(row.get("native_write_assumed"))
+            if row.get("native_write_basis"):
+                self.native_writes.add(row["native_write_basis"])
             self.native_effective_usd += float(native_effective)
             self.native_effective_tokens += covered(int(row.get("native_effective_tokens") or 0),
                                                     row.get("native_effective_reason"))
@@ -478,10 +482,7 @@ class _AnalyticsAcc:
         if expenditure is not None:
             self.expenditure_usd += float(expenditure)
             self.expenditure_tokens += covered(int(row.get("_tokens") or 0), row.get("expenditure_reason"))
-            if row.get("expenditure_basis") == "effective":
-                self.spend_write_assumed |= bool(row.get("native_write_assumed"))
-            elif row.get("expenditure_basis") == "catalogue":
-                self.spend_write_assumed |= bool(row.get("list_write_assumed"))
+            self.spend_write_estimate |= bool(row.get("spend_write_basis"))
             self.expenditure_calls += 1
             high = row.get("expenditure_usd_high")
             self.expenditure_high_usd += float(high) if high is not None else float(expenditure)
@@ -530,7 +531,7 @@ class _AnalyticsAcc:
         base["provider_effective_reason"] = missing_price(self.native_effective_reasons)
         if self.native_effective_reasons:
             base["provider_effective_basis"] = "incomplete"
-        elif self.native_write_assumed and base["provider_effective_basis"] == "exact":
+        elif self.native_writes and base["provider_effective_basis"] == "exact":
             base["provider_effective_basis"] = "estimated"
         base["api_expenditure_reason"] = missing_price(self.expenditure_reasons)
         exp_covered = self.expenditure_calls
@@ -544,7 +545,7 @@ class _AnalyticsAcc:
             total_tokens=int(base.get("tokens") or 0))
         if base["api_expenditure_reason"]:
             base["api_expenditure_basis"] = "incomplete"
-        elif self.spend_write_assumed and base["api_expenditure_basis"] == "exact":
+        elif self.spend_write_estimate and base["api_expenditure_basis"] == "exact":
             base["api_expenditure_basis"] = "estimated"
         read_state, read_reason = self.read_prov.state(self.known_read_tokens)
         write_state, write_reason = self.write_prov.state(self.known_write_tokens)
@@ -617,8 +618,10 @@ class _AnalyticsAcc:
             api_high = round(self.api_high_usd, 6)
         else:
             api_basis, api_reason, api_high = "exact", None, None
-        if self.list_write_assumed and api_basis == "exact":
-            api_basis, api_reason = "estimated", "native_write_total_assumed"
+        if self.list_writes and api_basis == "exact":
+            api_basis = "estimated"
+            api_reason = ("native_write_total_assumed" if "assumed" in self.list_writes
+                          else "native_write_total_tested")
         hit_rate = (round(self.known_read_tokens / self.known_prompt_tokens, 6)
                     if self.known_prompt_tokens else None)
         every_call_proven = (read_state == "reported"
@@ -644,12 +647,14 @@ class _AnalyticsAcc:
             # total unknowable, so the figure is withheld (contract: an
             # indeterminate basis is not a bound).
             read_benefit_basis, read_benefit_usd = "indeterminate", None
+        write_bases = self.native_writes | self.list_writes
         return {**{key: base[key] for key in _TOTAL_FIELDS},
                 "provider_effective_usd": base["provider_effective_usd"],
                 "provider_effective_calls": base["provider_effective_calls"],
                 "provider_effective_tokens": base["provider_effective_tokens"],
                 "provider_effective_basis": base["provider_effective_basis"],
-                "native_write_total_assumed": self.native_write_assumed or self.list_write_assumed,
+                "native_write_total_assumed": "assumed" in write_bases,
+                "native_write_total_tested": "tested" in write_bases,
                 "provider_effective_reason": base["provider_effective_reason"],
                 "api_expenditure_reason": base["api_expenditure_reason"],
                 "pricing_provenance": base.get("pricing_provenance", "unpriced"),
@@ -1363,6 +1368,7 @@ def build_session_summary(
                 "provider_effective_tokens": totals_raw["provider_effective_tokens"],
                 "provider_effective_basis": totals_raw["provider_effective_basis"],
                 "native_write_total_assumed": totals_raw["native_write_total_assumed"],
+                "native_write_total_tested": totals_raw["native_write_total_tested"],
                 "provider_effective_reason": totals_raw.get("provider_effective_reason"),
                 "api_expenditure_reason": totals_raw.get("api_expenditure_reason"),
                 "api_expenditure_usd": totals_raw["api_expenditure_usd"],

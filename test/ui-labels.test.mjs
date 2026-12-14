@@ -737,10 +737,10 @@ test('every settings string exists in English and Chinese', () => {
   assert.match(en.aboutSupportNote, /not charitable donations/i)
   assert.match(en.aboutSupportNote, /no guaranteed rewards/i)
   assert.match(zh.aboutSupportNote, /不是慈善捐赠/)
-  assert.match(en.aboutFaqMismatchQ, /provider’s usage or billing dashboard/)
-  assert.match(en.aboutFaqMismatchA1, /calendar month to date/)
-  assert.match(en.aboutFaqMismatchA2, /API-equivalent estimates, not payments/)
-  assert.match(zh.aboutFaqMismatchA2, /API 等值估算，而非实际付款/)
+  assert.match(en.aboutFaqMismatchQ, /amount I was charged/)
+  assert.match(en.aboutFaqMismatchA1, /same account and dates/)
+  assert.match(en.aboutFaqMismatchA2, /time out and retry/)
+  assert.match(zh.aboutFaqMismatchA2, /超时后可能会重试/)
   // The extended FAQ keeps owner financial terminology in both languages.
   assert.match(en.aboutFaqEquivalentA, /comparison price/)
   assert.match(en.aboutFaqExpenditureA, /estimate of actual spend/)
@@ -773,7 +773,7 @@ test('WP42 population and cache-evidence disclosures have English and Chinese pa
   const keys = ['tokenEvidence_reported', 'tokenEvidence_partial', 'tokenEvidence_unknown',
     'tokenEvidence_derived', 'tokenEvidence_estimated', 'cacheEvidenceSummary',
     'unclassifiedPromptTokens', 'inclUnknownPrompt', 'inclEstimatedCache', 'inclPartialCache', 'scopeMainCalls', 'scopeSession',
-    'nativeWriteAssumption', 'coverageScopeMainCalls',
+    'nativeWriteAssumption', 'nativeWriteTested', 'coverageScopeMainCalls',
     'coverageScopeLocalConversation', 'cacheRateAllCalls', 'cacheRateReportedCalls',
     'cacheRatePopulationNote',
     'sessionEvidenceNote', 'sessionSavingsSourceNote', 'localEstimateScopeNote',

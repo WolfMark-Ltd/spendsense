@@ -176,9 +176,12 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
               'forecast': {'available': False, 'reason': 'ledger_unavailable', 'burn_7': None,
                            'burn_30': None, 'projected': None, 'breach_date': None,
                            'days_remaining': None, 'trend': None, 'samples': {}}}
-    assumption = 'list_write_assumed' if estimated else 'spend_write_assumed'
-    if any(r.get(assumption) for r in cycle_rows):
+    write_key = 'list_write_basis' if estimated else 'spend_write_basis'
+    write_bases = {r.get(write_key) for r in cycle_rows}
+    if 'assumed' in write_bases:
         result['native_write_total_assumed'] = True
+    if 'tested' in write_bases:
+        result['native_write_total_tested'] = True
     forecast = result['forecast']
     if not budget['enabled']:
         forecast['reason'] = 'disabled'
@@ -375,16 +378,15 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                                 *(int(item.get(key) or 0) for key in (
                                     'reasoning_tokens', 'prompt_tokens', 'total_tokens'))),
                             usage_reported=item.get('usage_reported'))
-                    assumed = (metered_basis == 'effective' and event.get('native_write_assumed')
-                               or metered_basis == 'catalogue' and event.get('list_write_assumed'))
+                    write_basis = event.get('spend_write_basis')
                     rows.append({**item, 'list_usd': list_usd,
-                                 'list_write_assumed': event.get('list_write_assumed'),
-                                 'spend_write_assumed': assumed,
-                                 'equivalent_partial': bool(event.get('list_write_assumed')
+                                 'list_write_basis': event.get('list_write_basis'),
+                                 'spend_write_basis': write_basis,
+                                 'equivalent_partial': bool(event.get('list_write_basis')
                                                             or event.get('_cost_bounds')),
                                  'expenditure_usd': metered_usd,
                                  'expenditure_basis': metered_basis,
-                                 'expenditure_partial': bool(assumed or event.get('expenditure_reason')
+                                 'expenditure_partial': bool(write_basis or event.get('expenditure_reason')
                                                              or metered_basis == 'range'
                                                              or (metered_basis == 'catalogue'
                                                                  and event.get('_cost_bounds'))),

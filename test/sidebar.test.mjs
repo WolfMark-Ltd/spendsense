@@ -336,6 +336,23 @@ test('native write assumption stays in pricing detail and mixed plans are visibl
   assert.match(await openTip(el, 'cost-source'), /nativeWriteAssumption/)
 })
 
+test('tested write semantics stay in detail and never turn an estimate into a receipt', async () => {
+  resetHost()
+  host.state.focusedSessionId.set('tested-write')
+  T.setRest(async path => {
+    const payload = sessionFixture(path)
+    Object.assign(payload.valuation, { api_expenditure_basis: 'estimated', native_write_total_tested: true })
+    return payload
+  })
+  const el = await renderMeter()
+  await flush()
+  assert.match(el.textContent, /estimatedActualCost/)
+  assert.doesNotMatch(el.textContent, /nativeWriteTested|nativeWriteAssumption|time out and retry/)
+  const detail = await openTip(el, 'cost-source')
+  assert.match(detail, /nativeWriteTested/)
+  assert.doesNotMatch(detail, /nativeWriteAssumption/)
+})
+
 test('rounded hit-rate residual is unclassified rather than a measured write', () => {
   const bucket = T.readUsage({input: 500, prompt: 1000, output: 0, calls: 1, cache_hit_pct: 40})
   assert.equal(bucket.cacheWriteEvidence, 'derived')
