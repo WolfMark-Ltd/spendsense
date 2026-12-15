@@ -712,6 +712,8 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
     # dropped `nous`), it still evidences the undiscounted valuation. The
     # #119 gate applies unchanged — only a row with `original` backs the
     # standard list valuation, never the effective basis.
+    _upper_read_defaulted = bool(priced.upper_cache_read_defaulted) if priced else False
+    _upper_write_defaulted = bool(priced.upper_cache_write_defaulted) if priced else False
     if list_usd is None and not failure and not missing and _native_row is not None:
         _list_rate = _native_row.list_rate()
         if _list_rate is not None:
@@ -722,6 +724,8 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
                     and not (_list_priced.cache_read_defaulted
                              or _list_priced.cache_write_defaulted)):
                 list_usd = _list_priced.usd_upper
+                _upper_read_defaulted = _list_priced.upper_cache_read_defaulted
+                _upper_write_defaulted = _list_priced.upper_cache_write_defaulted
                 provenance = "provider_native"
                 miss = ""
     # Both cases remain estimates. Missing write prices have no semantics to qualify.
@@ -910,6 +914,8 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
             "tier_applied": tier_applied,
             "cache_read_defaulted": bool(priced.cache_read_defaulted) if priced else False,
             "cache_write_defaulted": bool(priced.cache_write_defaulted) if priced else False,
+            "cache_read_defaulted_upper": _upper_read_defaulted,
+            "cache_write_defaulted_upper": _upper_write_defaulted,
             "provenance": provenance,
         } if lookup else None,
         "pricing_miss": miss,

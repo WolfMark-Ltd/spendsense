@@ -144,6 +144,10 @@ class Priced:
     cache_write_defaulted: bool
     cache_savings: Optional[float]
     reason: str
+    # Defaulted flags for the branch usd_upper actually accumulated: the tier
+    # amount when it wins over the base amount, otherwise the base flags.
+    upper_cache_read_defaulted: bool = False
+    upper_cache_write_defaulted: bool = False
 
 
 @dataclass(frozen=True)
@@ -1082,6 +1086,12 @@ def price(
 
     cache_read_defaulted = cache_read_tokens > 0 and rate.cache_read is None
     cache_write_defaulted = cache_write_tokens > 0 and rate.cache_write is None
+    if tier_possible and upper_usd > base_usd:
+        upper_cache_read_defaulted = cache_read_tokens > 0 and tiered.cache_read is None
+        upper_cache_write_defaulted = cache_write_tokens > 0 and tiered.cache_write is None
+    else:
+        upper_cache_read_defaulted = cache_read_defaulted
+        upper_cache_write_defaulted = cache_write_defaulted
 
     return Priced(
         usd=round(base_usd, 6),
@@ -1091,4 +1101,6 @@ def price(
         cache_write_defaulted=cache_write_defaulted,
         cache_savings=round(savings, 6),
         reason="ok",
+        upper_cache_read_defaulted=upper_cache_read_defaulted,
+        upper_cache_write_defaulted=upper_cache_write_defaulted,
     )

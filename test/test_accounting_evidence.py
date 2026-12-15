@@ -88,6 +88,62 @@ class AccountingEvidence(unittest.TestCase):
                                            catalogue=self.book, **kwargs)
         return {row["measurement"]: row for row in result["statuses"]}
 
+    def test_price_upper_defaulted_flags_follow_the_accumulated_branch(self):
+        from wolfmark_ledger.pricing import Rate, Tier
+        kw = dict(input_tokens=1000, output_tokens=10, cache_read_tokens=0,
+                  cache_write_tokens=1000, calls=1)
+        # Base card guesses the write price; the winning tier prices it, so the
+        # accumulated upper amount is not guessed even though the base flag is.
+        tier_priced = price(Rate(2.0, 4.0, 0.5, None, tiers=(
+            Tier(100, 3.0, 5.0, 0.5, 6.0, inclusive=True),)), **kw)
+        self.assertTrue(tier_priced.cache_write_defaulted)
+        self.assertFalse(tier_priced.upper_cache_write_defaulted)
+        # A tier that leaves the write price unset inherits the base card's
+        # price, so the winning tier amount is not guessed either.
+        tier_inherits = price(Rate(2.0, 4.0, 0.5, 3.0, tiers=(
+            Tier(100, 3.0, 5.0, 0.5, None, inclusive=True),)), **kw)
+        self.assertGreater(tier_inherits.usd_upper, tier_inherits.usd)
+        self.assertFalse(tier_inherits.upper_cache_write_defaulted)
+
+    def test_floor_guard_uses_the_accumulated_tier_branch(self):
+        from types import SimpleNamespace
+
+        from wolfmark_ledger.pricing import Rate, Tier
+        now = 1797163200  # 13 December 2026 UTC
+        cases = (
+            ("tier prices the write", Rate(2.0, 4.0, 0.5, None, tiers=(
+                Tier(100, 3.0, 5.0, 0.5, 6.0, inclusive=True),)), True),
+            ("tier guesses the write", Rate(2.0, 4.0, 0.5, None, tiers=(
+                Tier(100, 3.0, 5.0, 0.5, None, inclusive=True),)), False),
+        )
+        for label, rate, expected_floor in cases:
+            with self.subTest(label=label):
+                fake = SimpleNamespace(
+                    input=2.0, output=4.0, cache_read=0.5, cache_write=None,
+                    provider="fixture-x", model="fixture-tiered",
+                    list_rate=lambda: rate, effective_rate=lambda: rate)
+
+                def lookup(route, model, **kw):
+                    return fake if model == "fixture-tiered" else None
+
+                collector._post_api_request(
+                    session_id="fixture", api_request_id="tiered", provider="fixture-x",
+                    model="fixture-tiered", ended_at=now - 60, aux_task="",
+                    usage=dict(input_tokens=1000, cache_read_tokens=0,
+                               cache_write_tokens=1000, output_tokens=10))
+                collector._post_api_request(
+                    session_id="fixture", api_request_id="unknown", provider="fixture-x",
+                    model="fixture-other", ended_at=now - 59, aux_task="",
+                    usage=dict(input_tokens=500, cache_read_tokens=0, cache_write_tokens=0,
+                               output_tokens=5))
+                with patch.object(provider_native, "lookup", side_effect=lookup):
+                    session = self.summary(now=now)
+                self.assertEqual(session["valuation"]["api_equivalent_bound_reason"],
+                                 "unpriced_tokens")
+                self.assertEqual(session["valuation"]["api_equivalent_floor"], expected_floor)
+                with closing(sqlite3.connect(self.events)) as conn, conn:
+                    conn.execute("DELETE FROM calls")
+
     def test_missing_usage_call_counts_as_unpriced(self):
         now = 1797163200  # 13 December 2026 UTC
         collector._post_api_request(

@@ -472,8 +472,15 @@ class _AnalyticsAcc:
         list_usd = row.get("list_usd")
         if list_usd is not None:
             self.priced_calls += 1
+            # The accumulated amount is the tier-applied upper branch, so the
+            # floor guard keys on that branch's defaulted flags, falling back
+            # to the base-card flags for rows without them.
             _pricing = row.get("pricing") or {}
-            if _pricing.get("cache_write_defaulted") or _pricing.get("cache_read_defaulted"):
+            _read_defaulted = _pricing.get("cache_read_defaulted_upper",
+                                           _pricing.get("cache_read_defaulted"))
+            _write_defaulted = _pricing.get("cache_write_defaulted_upper",
+                                            _pricing.get("cache_write_defaulted"))
+            if _read_defaulted or _write_defaulted:
                 self.guessed_prices = True
         native_effective = row.get("native_effective_usd")
         def covered(tokens, reason):
