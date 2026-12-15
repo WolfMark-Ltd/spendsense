@@ -9,7 +9,7 @@
   "dependencies": {
     "@tanstack/react-query": "5.108.4",
     "esbuild": "0.28.2",
-    "jsdom": "31.0.1",
+    "jsdom": "31.2.0",
     "nanostores": "1.5.4",
     "react": "19.2.7",
     "react-dom": "19.2.7"
