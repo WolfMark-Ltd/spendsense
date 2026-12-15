@@ -155,12 +155,6 @@ test('a real restart still adopts the new run whole', () => {
   assert.ok(restarted.sessions[CONVERSATION].input > led.sessions[CONVERSATION].input)
 })
 
-test('scope: any stored conversation record stays selected; run is only the fallback', () => {
-  assert.equal(T.liveScope({ input: 20, output: 5 }), 'conversation')
-  assert.equal(T.liveScope({}), 'conversation')
-  assert.equal(T.liveScope(null), 'run')
-})
-
 test('model switch inside one runtime: counters keep counting, both models priced', () => {
   // A switch keeps the runtime's cumulative counters (only a new runtime resets
   // them), so the conversation must count each call once and keep both routes.

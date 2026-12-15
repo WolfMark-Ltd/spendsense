@@ -224,6 +224,36 @@ def _call_economics(row: dict[str, Any], book: Catalogue, *,
             allow_approximate=allow_approximate,
             at=row.get("last_seen"))
     if lookup is None:
+        # No list basis (a credential-scoped native row without "original"):
+        # the cache-read discount at the provider's own billed rates is
+        # still real money saved, so publish it on that named basis instead
+        # of blanking it. It never stands in for the list-basis metric.
+        native = _native
+        if native is not None and read_known and native.cache_read is not None:
+            benefit = (row["_cache_read"]
+                       * (float(native.input) - float(native.cache_read))
+                       / 1_000_000)
+            return {"uncached": None, "cached": None,
+                    "savings_low": 0.0, "savings_high": 0.0,
+                    "retention_range": False, "savings": [], "premium": None,
+                    "read_benefit": benefit,
+                    "read_benefit_direction": None,
+                    "read_benefit_basis": "billed"}, "price_evidence_missing"
+        if native is not None and not read_known:
+            if native.cache_read is None or native.input is None:
+                direction, benefit = "unknown", None
+            elif float(native.cache_read) == float(native.input):
+                direction, benefit = None, 0.0
+            elif float(native.cache_read) < float(native.input):
+                direction, benefit = "lower", None
+            else:
+                direction, benefit = "upper", None
+            return {"uncached": None, "cached": None,
+                    "savings_low": 0.0, "savings_high": 0.0,
+                    "retention_range": False, "savings": [], "premium": None,
+                    "read_benefit": benefit,
+                    "read_benefit_direction": direction,
+                    "read_benefit_basis": "billed"}, "price_evidence_missing"
         if row.get("pricing_miss") == "provider_not_in_catalogue":
             return None, "provider_price_catalogue_missing"
         return None, "price_evidence_missing"
@@ -360,17 +390,24 @@ class _AnalyticsAcc:
         self.bound_causes: dict[str, set[str]] = {}
         self.cost_bounds: set[str] = set()
         self.cost_causes: set[str] = set()
+        self.guessed_prices = False
         self.premiums: set[float] = set()
         self.economics_gaps: Counter[str] = Counter()
         self.pricing_gaps: Counter[str] = Counter()
         self.native_effective_usd = 0.0
         self.native_effective_tokens = 0
         self.native_effective_calls = 0
+        self.native_effective_reasons: set[str] = set()
+        self.read_benefit_bases: set[str] = set()
         self.expenditure_usd = 0.0
         self.expenditure_tokens = 0
         self.expenditure_calls = 0
         self.expenditure_high_usd = 0.0
         self.expenditure_bases: set[str] = set()
+        self.expenditure_reasons: set[str] = set()
+        self.native_writes: set[str] = set()
+        self.list_writes: set[str] = set()
+        self.spend_write_estimate = False
 
     def add(self, row: dict[str, Any]) -> None:
         pricing = row.get("pricing") or {}
@@ -398,6 +435,8 @@ class _AnalyticsAcc:
                     self.read_benefit_usd += benefit
                     self.read_benefit_calls += 1
                     self.read_benefit_tokens += row["_cache_read"]
+                    self.read_benefit_bases.add(
+                        economics.get("read_benefit_basis") or "list")
             self.economics_gaps[row["_economics_gap"]] += 1
             self.excluded_tokens += prompt
         else:
@@ -422,6 +461,8 @@ class _AnalyticsAcc:
                 self.read_benefit_usd += benefit
                 self.read_benefit_calls += 1
                 self.read_benefit_tokens += row["_cache_read"]
+                self.read_benefit_bases.add(
+                    economics.get("read_benefit_basis") or "list")
         # Cost completeness covers every priced call, including those excluded
         # from the savings comparison above.
         for bound in row.get("_cost_bounds") or ():
@@ -431,22 +472,49 @@ class _AnalyticsAcc:
         list_usd = row.get("list_usd")
         if list_usd is not None:
             self.priced_calls += 1
+            # The accumulated amount is the tier-applied upper branch, so the
+            # floor guard keys on that branch's defaulted flags, falling back
+            # to the base-card flags for rows without them.
+            _pricing = row.get("pricing") or {}
+            _read_defaulted = _pricing.get("cache_read_defaulted_upper",
+                                           _pricing.get("cache_read_defaulted"))
+            _write_defaulted = _pricing.get("cache_write_defaulted_upper",
+                                            _pricing.get("cache_write_defaulted"))
+            if _read_defaulted or _write_defaulted:
+                self.guessed_prices = True
         native_effective = row.get("native_effective_usd")
+        def covered(tokens, reason):
+            if reason in ("read_rate_missing", "cache_rates_missing"):
+                tokens -= row["_cache_read"]
+            if reason in ("write_rate_missing", "cache_rates_missing"):
+                tokens -= row["_cache_write"]
+            return max(0, tokens)
+
+        if row.get("list_write_basis"):
+            self.list_writes.add(row["list_write_basis"])
         if native_effective is not None:
+            if row.get("native_write_basis"):
+                self.native_writes.add(row["native_write_basis"])
             self.native_effective_usd += float(native_effective)
-            self.native_effective_tokens += int(row.get("native_effective_tokens") or 0)
+            self.native_effective_tokens += covered(int(row.get("native_effective_tokens") or 0),
+                                                    row.get("native_effective_reason"))
             self.native_effective_calls += 1
+            if row.get("native_effective_reason"):
+                self.native_effective_reasons.add(row["native_effective_reason"])
         # Shared billing-aware expenditure: per-call composed, so adding
         # another provider never changes the pricing basis of calls already
         # recorded. Included calls contribute a measured zero.
         expenditure = row.get("expenditure_usd")
         if expenditure is not None:
             self.expenditure_usd += float(expenditure)
-            self.expenditure_tokens += int(row.get("_tokens") or 0)
+            self.expenditure_tokens += covered(int(row.get("_tokens") or 0), row.get("expenditure_reason"))
+            self.spend_write_estimate |= bool(row.get("spend_write_basis"))
             self.expenditure_calls += 1
             high = row.get("expenditure_usd_high")
             self.expenditure_high_usd += float(high) if high is not None else float(expenditure)
             self.expenditure_bases.add(row.get("expenditure_basis") or "unknown")
+            if row.get("expenditure_reason"):
+                self.expenditure_reasons.add(row["expenditure_reason"])
         high = row.get("_cost_high")
         if high is None:
             high = row.get("effective_usd")
@@ -483,9 +551,15 @@ class _AnalyticsAcc:
             covered_calls=covered, calls=int(base.get("calls") or 0),
             covered_tokens=self.native_effective_tokens,
             total_tokens=int(base.get("tokens") or 0))
-        # Shared billing-aware expenditure: money spent, composed per call
-        # (reported debit > applicable effective rates > applicable catalogue
-        # rate; subscription-included usage contributes a measured zero).
+        def missing_price(reasons):
+            return "cache_rates_missing" if len(reasons) > 1 else next(iter(reasons), None)
+
+        base["provider_effective_reason"] = missing_price(self.native_effective_reasons)
+        if self.native_effective_reasons:
+            base["provider_effective_basis"] = "incomplete"
+        elif self.native_writes and base["provider_effective_basis"] == "exact":
+            base["provider_effective_basis"] = "estimated"
+        base["api_expenditure_reason"] = missing_price(self.expenditure_reasons)
         exp_covered = self.expenditure_calls
         base["api_expenditure_usd"] = (round(self.expenditure_usd, 6)
                                        if exp_covered else None)
@@ -495,6 +569,10 @@ class _AnalyticsAcc:
             covered_calls=exp_covered, calls=int(base.get("calls") or 0),
             covered_tokens=self.expenditure_tokens,
             total_tokens=int(base.get("tokens") or 0))
+        if base["api_expenditure_reason"]:
+            base["api_expenditure_basis"] = "incomplete"
+        elif self.spend_write_estimate and base["api_expenditure_basis"] == "exact":
+            base["api_expenditure_basis"] = "estimated"
         read_state, read_reason = self.read_prov.state(self.known_read_tokens)
         write_state, write_reason = self.write_prov.state(self.known_write_tokens)
         # The retention-range high is only an established two-sided bound when
@@ -544,6 +622,11 @@ class _AnalyticsAcc:
             # mixed directions), matching what a reader is told by the basis.
             if savings_basis is None or savings_basis == "indeterminate":
                 savings_usd = None
+        if savings_basis == "exact" and self.list_writes:
+            savings_basis = "estimated"
+            savings_reason = ("native_write_total_assumed"
+                              if "assumed" in self.list_writes
+                              else "native_write_total_tested")
         if base["unpriced_tokens"]:
             api_basis, api_reason, api_high = "incomplete", "unpriced_tokens", None
         elif "incomplete" in self.cost_bounds:
@@ -566,6 +649,18 @@ class _AnalyticsAcc:
             api_high = round(self.api_high_usd, 6)
         else:
             api_basis, api_reason, api_high = "exact", None, None
+        if self.list_writes and api_basis == "exact":
+            api_basis = "estimated"
+            api_reason = ("native_write_total_assumed" if "assumed" in self.list_writes
+                          else "native_write_total_tested")
+        # A proven floor: incompleteness comes only from unpriced usage, so the
+        # priced subtotal can only grow. A context tier that could reprice
+        # recorded tokens into a cheaper band, or a guessed defaulted cache
+        # price inside the subtotal, breaks the floor because the recorded
+        # amount could then fall. A missing price on an unproven counter can
+        # only add cost, so it keeps the floor.
+        api_floor = (api_basis == "incomplete" and api_reason == "unpriced_tokens"
+                     and "tier" not in self.cost_causes and not self.guessed_prices)
         hit_rate = (round(self.known_read_tokens / self.known_prompt_tokens, 6)
                     if self.known_prompt_tokens else None)
         every_call_proven = (read_state == "reported"
@@ -578,7 +673,10 @@ class _AnalyticsAcc:
                 and not self.read_benefit_directions:
             read_benefit_basis, read_benefit_usd = None, None
         elif not self.read_benefit_directions:
-            read_benefit_basis, read_benefit_usd = "exact", round(self.read_benefit_usd, 6)
+            read_benefit_basis = ("billed" if self.read_benefit_bases == {"billed"}
+                                  else "mixed" if "billed" in self.read_benefit_bases
+                                  else "exact")
+            read_benefit_usd = round(self.read_benefit_usd, 6)
         elif self.read_benefit_directions == {"lower"}:
             read_benefit_basis, read_benefit_usd = "lower_bound", round(self.read_benefit_usd, 6)
         elif self.read_benefit_directions == {"upper"}:
@@ -588,11 +686,16 @@ class _AnalyticsAcc:
             # total unknowable, so the figure is withheld (contract: an
             # indeterminate basis is not a bound).
             read_benefit_basis, read_benefit_usd = "indeterminate", None
+        write_bases = self.native_writes | self.list_writes
         return {**{key: base[key] for key in _TOTAL_FIELDS},
                 "provider_effective_usd": base["provider_effective_usd"],
                 "provider_effective_calls": base["provider_effective_calls"],
                 "provider_effective_tokens": base["provider_effective_tokens"],
                 "provider_effective_basis": base["provider_effective_basis"],
+                "native_write_total_assumed": "assumed" in write_bases,
+                "native_write_total_tested": "tested" in write_bases,
+                "provider_effective_reason": base["provider_effective_reason"],
+                "api_expenditure_reason": base["api_expenditure_reason"],
                 "pricing_provenance": base.get("pricing_provenance", "unpriced"),
                 "pricing_mix": base.get("pricing_mix", {}),
                 "pricing_gaps": dict(self.pricing_gaps),
@@ -620,6 +723,7 @@ class _AnalyticsAcc:
                     # cannot be established.
                     "read_benefit_usd": read_benefit_usd,
                     "read_benefit_basis": read_benefit_basis,
+                    "read_benefit_bases": sorted(self.read_benefit_bases),
                     "read_benefit_calls": self.read_benefit_calls,
                     "read_benefit_tokens": self.read_benefit_tokens,
                     "savings_usd": savings_usd,
@@ -630,6 +734,7 @@ class _AnalyticsAcc:
                     "write_premium_usd_per_mtok": premium,
                     "api_equivalent_basis": api_basis,
                     "api_equivalent_bound_reason": api_reason,
+                    "api_equivalent_floor": api_floor,
                     "api_equivalent_usd_high": api_high,
                     "covered_tokens": self.covered_tokens,
                     "coverage": round(self.covered_tokens / base["tokens"], 6) if base["tokens"] else 0.0,
@@ -1139,6 +1244,7 @@ def build_session_summary(
     model: str | None = None,
     state_db_path: Path | str | None = None,
     route_arrangements: Mapping[str, str] | None = None,
+    route_kinds: Mapping[str, str] | None = None,
     catalogue: Catalogue | None = None,
     pricing_mode: str = "strict",
     now: float | None = None,
@@ -1196,14 +1302,46 @@ def build_session_summary(
 
     def block(selected: list[dict[str, Any]]) -> dict[str, Any]:
         acc = _AnalyticsAcc()
+        billing = set()
+        from .membership_api import route_matches
+
+        def route_kind_for(provider_name: str, model: Any) -> Any:
+            declared = (route_kinds or {}).get(provider_name)
+            if declared is not None or not model:
+                return declared
+            for slug, declared_kind in (route_kinds or {}).items():
+                if route_matches(slug, provider_name, model):
+                    return declared_kind
+            return None
+
+        def route_is_metered(provider_name: str, model: Any) -> bool:
+            arrangements = route_arrangements or {}
+            if arrangements.get(provider_name) == "metered":
+                return True
+            if not model:
+                return False
+            return any(cls == "metered" and route_matches(slug, provider_name, model)
+                       for slug, cls in arrangements.items())
+
+        unpriced_calls = 0
         for raw in selected:
             row = _event_result(raw, book, "list", statuses,
                                 allow_third_party=mode in ("third_party", "approximate"),
                                 allow_approximate=mode == "approximate",
                                 at=raw.get("ts"), rate_memo=memo)
+            unpriced_calls += row["list_usd"] is None
             row["_economics"], row["_economics_gap"] = _call_economics(
                 row, book, allow_third_party=mode in ("third_party", "approximate"),
                 allow_approximate=mode == "approximate", rate_memo=memo)
+            provider_name = str(row["provider"] or "").strip().lower()
+            kind = route_kind_for(provider_name, row.get("model"))
+            if row["billing_class"] == "included":
+                billing.add("included")
+            elif (kind in ("api", "prepaid", "credits") or row["billing_class"] in ("estimated", "actual")
+                  or route_is_metered(provider_name, row.get("model"))):
+                billing.add("charged")
+            else:
+                billing.add("unknown")
             acc.add(row)
         totals_raw = acc.as_dict()
         economics = totals_raw["economics"]
@@ -1226,7 +1364,37 @@ def build_session_summary(
         # Monetary completeness is not the same fact as a known price band.
         api_basis = economics["api_equivalent_basis"]
         api_reason = economics["api_equivalent_bound_reason"]
+        def _label_eligible(row):
+            # usage_reported NULL is unrecorded provenance (legacy rows), not
+            # proven zero usage; only an explicit 0 excludes a row.
+            value = row.get("usage_reported")
+            if value is None:
+                return True
+            try:
+                return int(value) != 0
+            except (TypeError, ValueError):
+                return bool(value)
+
+        def recorded_label(field):
+            # Eligible main rows name the session. A zero-usage auxiliary
+            # attempt on a helper model must not blank the label, and an
+            # auxiliary-only scope still resolves from its own rows.
+            tiers = (
+                [r for r in selected
+                 if str(r.get("call_class") or "") != "auxiliary" and _label_eligible(r)],
+                [r for r in selected if _label_eligible(r)],
+                list(selected),
+            )
+            for tier in tiers:
+                if not tier:
+                    continue
+                values = {r.get(field) for r in tier}
+                return next(iter(values)) if len(values) == 1 else None
+            return None
+
         return {
+            "recorded_provider": recorded_label("provider"),
+            "recorded_model": recorded_label("model"),
             "totals": {
                 "calls": len(selected),
                 "input_tokens": ints("input_tokens"),
@@ -1240,6 +1408,7 @@ def build_session_summary(
                 "prompt_tokens": prompt_total,
                 "reasoning_tokens": ints("reasoning_tokens"),
                 "unpriced_tokens": unpriced_tokens,
+                "unpriced_calls": unpriced_calls,
             },
             "provenance": {
                 "cache_read": totals_raw["cache_read_state"],
@@ -1252,19 +1421,17 @@ def build_session_summary(
                 },
             },
             "valuation": {
+                "billing": sorted(billing),
                 "api_equivalent_usd": totals_raw["list_usd"] if totals_raw["priced_tokens"] else None,
                 "api_equivalent_usd_high": economics["api_equivalent_usd_high"],
                 "api_equivalent_basis": api_basis,
                 "api_equivalent_bound_reason": api_reason,
-                "api_expenditure_usd": totals_raw["api_expenditure_usd"],
-                "expenditure_calls": totals_raw["expenditure_calls"],
-                "expenditure_tokens": totals_raw["expenditure_tokens"],
-                "api_expenditure_basis": totals_raw["api_expenditure_basis"],
-                "api_expenditure_usd_high": totals_raw["api_expenditure_usd_high"],
+                "api_equivalent_floor": economics.get("api_equivalent_floor", False),
                 "uncached_usd": economics["uncached_usd"],
                 "cached_usd": economics["cached_usd"],
                 "read_benefit_usd": economics["read_benefit_usd"],
                 "read_benefit_basis": economics["read_benefit_basis"],
+                "read_benefit_bases": economics.get("read_benefit_bases", []),
                 "read_benefit_calls": economics["read_benefit_calls"],
                 "read_benefit_tokens": economics["read_benefit_tokens"],
                 "savings_usd": economics["savings_usd"],
@@ -1289,6 +1456,10 @@ def build_session_summary(
                 "provider_effective_calls": totals_raw["provider_effective_calls"],
                 "provider_effective_tokens": totals_raw["provider_effective_tokens"],
                 "provider_effective_basis": totals_raw["provider_effective_basis"],
+                "native_write_total_assumed": totals_raw["native_write_total_assumed"],
+                "native_write_total_tested": totals_raw["native_write_total_tested"],
+                "provider_effective_reason": totals_raw.get("provider_effective_reason"),
+                "api_expenditure_reason": totals_raw.get("api_expenditure_reason"),
                 "api_expenditure_usd": totals_raw["api_expenditure_usd"],
                 "expenditure_calls": totals_raw["expenditure_calls"],
                 "expenditure_tokens": totals_raw["expenditure_tokens"],
@@ -1326,7 +1497,7 @@ def build_session_summary(
         payload["method"] = {
             "engine": "analytics._call_economics",
             "version": 1,
-            "priced_at": "call_capture_time",
+            "priced_at": "catalogue_at_capture_native_at_read",
             "cache_denominator": "calls_with_proven_cache_fields",
             "savings_definition": "sum(uncached - cached) over covered calls",
             "read_benefit_definition": "sum(cache_read * (input - cache_read_rate)) over calls "
@@ -1340,7 +1511,7 @@ def build_session_summary(
     payload["method"] = {
         "engine": "analytics._call_economics",
         "version": 1,
-        "priced_at": "call_capture_time",
+        "priced_at": "catalogue_at_capture_native_at_read",
         "cache_denominator": "calls_with_proven_cache_fields",
         "savings_definition": "sum(uncached - cached) over covered calls",
         "read_benefit_definition": "sum(cache_read * (input - cache_read_rate)) over calls "

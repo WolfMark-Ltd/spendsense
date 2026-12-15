@@ -212,6 +212,7 @@ test('API-equivalent figures display recorded values without coverage qualifiers
  assert.equal(value({api_equivalent_basis:'range',api_equivalent_usd_high:1.75}),'$1.25–$1.75')
  assert.equal(value({api_equivalent_basis:'range'}),'—','a missing range endpoint cannot be shown as a complete amount')
  assert.equal(value({api_equivalent_basis:'incomplete'}),'$1.25')
+ assert.equal(value({api_equivalent_basis:'estimated'}),'$1.25')
  assert.equal(value({api_equivalent_basis:'exact'},{unpriced_calls:1}),'$1.25')
  assert.equal(value({}), '$1.25')
  const plain=(economics,extra={})=>T.analyticsListDisplay({list_usd:1.25,economics,...extra},true)
@@ -251,6 +252,10 @@ test('shared metric formatters never add coverage symbols in either locale', () 
     assert.doesNotMatch(value,/[≥≤≈~+]/,`${language} ${basis}: ${value}`)
    }
   }
+  const estimated = T.analyticsSavingsDisplay({savings_usd:1.25,savings_basis:'estimated'},t)
+  assert.match(estimated,/1\.25/)
+  assert.doesNotMatch(estimated,/[≥≤≈~+]/)
+  if (language === 'en') assert.match(estimated,/assume the cache write price includes input/i)
  }
 })
 

@@ -110,6 +110,16 @@ class BudgetApiTests(unittest.TestCase):
             doc = self.client.get('/budgets').json()
             saved = self.client.put('/budgets/x', params={'if_rev': doc['rev']}, json=budget(id='x', amount=10))
             self.assertEqual(saved.status_code, 200)
+            # A known subtotal can prove a warning, but not a projection.
+            for path in ('/budgets/status', '/forecast'):
+                partial = self.client.get(path).json()['statuses'][0]
+                self.assertEqual(partial['level'], 'warning')
+                self.assertEqual(partial['spend'], 8)
+                self.assertFalse(partial['complete'])
+                self.assertIsNone(partial['remaining'])
+                self.assertFalse(partial['forecast']['available'])
+            with closing(sqlite3.connect(events)) as conn, conn:
+                conn.execute('UPDATE calls SET cache_read_reported=1, cache_write_reported=1')
             for path in ('/budgets/status', '/forecast'):
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, 200)
@@ -180,4 +190,7 @@ class MeteredBudgetTests(unittest.TestCase):
             # (1,000,000 * 0.03e-6) = 0.03/call, output counters are 0.
             self.assertEqual(item['measurement'], 'actual_metered')
             self.assertAlmostEqual(item['spend'], 0.12, places=5)
-            self.assertTrue(item['forecast']['available'])
+            # The write counter is unproven and neither rate card prices writes,
+            # so the bound is incomplete: spend stays visible as a partial
+            # figure, but no forecast is offered from it.
+            self.assertFalse(item['forecast']['available'])

@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spendsense'
-const PLUGIN_VERSION = '0.7.7'
+const PLUGIN_VERSION = '0.7.8'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 5
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -399,9 +399,11 @@ async function ensureBackendRate(provider, model) {
     // basis: the metered account's real price, with the original comparison.
     if (result.effective_rate && result.effective_rate.input != null && result.effective_rate.output != null) {
       entry.effective = { input: result.effective_rate.input, output: result.effective_rate.output,
-        cache: result.effective_rate.cache_read,
+        cache: result.effective_rate.cache_read, write: result.effective_rate.cache_write ?? null,
         listInput: result.effective_rate.list_input, listOutput: result.effective_rate.list_output,
-        listCache: result.effective_rate.list_cache_read, asOf: result.effective_rate.as_of || '' }
+        listCache: result.effective_rate.list_cache_read,
+        listWrite: result.effective_rate.list_cache_write ?? null,
+        asOf: result.effective_rate.as_of || '' }
     }
     backendRateBook[key] = entry
     $backendRates.set({ ...backendRateBook })
@@ -2553,13 +2555,6 @@ function backendSummaryBucket(state) {
   }
 }
 
-function sessionGuardrailValue(history, snapshots, sessionId) {
-  const snapshot = snapshots?.[String(sessionId)]?.guardrail || null
-  const scope = membershipScopeNow()
-  const trusted = value => value?.usageValueVersion === 2 && value.usageValueScope === scope
-  return trusted(history) ? history : trusted(snapshot) ? snapshot : history || snapshot || null
-}
-
 function localCacheEvidence(bucket) {
   if (bucket?.cacheReadEvidence || bucket?.cacheWriteEvidence) {
     return {
@@ -2825,249 +2820,78 @@ function closeLedger() {
 
 const $none = atom(null)
 
-/** The focused session's live numbers, priced with ITS provider's catalog. */
-function liveScope(hist) {
-  return hist ? 'conversation' : 'run'
+/** One verified session summary for the pane and chip. Host frames indicate
+ * activity only. They are never an alternative set of accounting figures. */
+function writePricingNote(evidence, t) {
+  // In a mixed population the unverified rows still need qualification.
+  if (evidence?.native_write_total_assumed) return t('nativeWriteAssumption')
+  return evidence?.native_write_total_tested ? t('nativeWriteTested') : null
 }
 
 function useLive() {
   const sessionId = useValue(host.state.focusedSessionId)
   const storedId = useValue(host.state.focusedStoredSessionId || $none)
-  const rawUsage = useValue(host.state.focusedUsage)
-  const stateModel = useValue(host.state.model)
-  const led = useValue($ledger)
-  const allowRefresh = useValue($automaticModelOptions)
   const identity = useValue($membershipIdentity)
-  const summaryRead = useQuery({ ...sessionSummaryQuery(identity, sessionId, storedId),
-    enabled: !!sessionId && membershipIdentityCurrent(identity) })
-  // After a restart the host seeds the focused session with an all-zero usage
-  // object; treat that as "nothing yet" so the UI falls back to the ledger.
-  // Cache-only frames are valid usage too: normalisation splits them into
-  // fresh, read and write prompt tokens.
-  const usage =
-    rawUsage && (num(rawUsage.input) || num(rawUsage.output) || num(rawUsage.total) || num(rawUsage.calls) ||
-      num(rawUsage.cache_read) || num(rawUsage.cache_write))
-      ? rawUsage
-      : null
-
-  // The live usage stream carries the model actually running; without it fall
-  // back to the host's selected model, then to the catalog's own value.
-  const activeModel = (usage && usage.model) || stateModel || ''
-  const modelQuery = catalogQuery(sessionId, activeModel, allowRefresh)
-  const hasCachedOptions = queryClient.getQueryData(modelQuery.queryKey) != null
-  const { data: payload, error, isLoading } = useQuery({
-    ...modelQuery,
-    enabled: allowRefresh || hasCachedOptions,
-    staleTime: allowRefresh ? modelQuery.staleTime : Infinity,
-    refetchInterval: allowRefresh ? 15 * 60 * 1000 : false
-  })
-
-  const provider = liveProvider(payload, activeModel)
-  const model = activeModel || (payload && payload.model) || ''
-  const resolved = resolveRates({ model, payload, provider, remembered: led.rates })
-  const bucket = usage ? readUsage(usage) : null
-  const computed = costOf(bucket, resolved.rates)
-  const backendCost = usage && typeof usage.cost_usd === 'number' && Number.isFinite(usage.cost_usd)
-    ? usage.cost_usd : null
-
-  const hist = storedId && led.sessions ? led.sessions[storedId] : null
-  const summaryCurrent = !!sessionId && membershipIdentityCurrent(identity)
-  const summaryState = sessionSavingsState(summaryCurrent ? summaryRead.data : undefined, sessionId, identity, storedId)
-  const summaryBucket = backendSummaryBucket(summaryState)
-  const summaryActive = summaryState.scopeProven && !summaryState.empty && !!summaryBucket
-  // Why the sidebar falls back to conversation scope, in one raw diagnostic
-  // line (English by design, like backend error text). Silent fallbacks
-  // hide backend outages and session mismatches; this photographs.
-  const scopeReason = summaryActive ? null
-    : !sessionId ? 'no focused session'
-    : summaryRead.error ? `backend read failed: ${summaryRead.error?.message || summaryRead.error}`
-    : summaryRead.isLoading || summaryRead.isFetching ? null
-    : !membershipIdentityCurrent(identity) ? 'identity changed'
-    : summaryState.reason || 'unknown'
-  if (summaryActive) {
-    const valuation = summaryState.valuation || {}
-    const savings = summaryState.available ? summaryState : null
-    const apiValue = finiteValue(valuation.api_equivalent_usd)
-    const apiValueHigh = finiteValue(valuation.api_equivalent_usd_high)
-    // The session surface reports the API-equivalent value, never the
-    // membership-aware expenditure: a session running on a paid membership
-    // would otherwise headline a spend of zero beside a large token count.
-    // True spend belongs to the Overview card, which owns the expenditure
-    // question; the sidebar and Usage answer "what was this worth at API
-    // rates". The figure keeps the same list basis and bounds as the card.
-
-    // A focused historical session has no live usage stream, so identity and
-    // rates must come from the conversation's own ledger record; without this
-    // the pane presents the host's selected (default) model as if it had
-    // served the session. Model and provider are taken from one record: a
-    // recorded model never keeps the default model's provider, and a live run
-    // never borrows a recorded route.
-    const histModel = (hist && hist.model) || ''
-    const liveModel = (usage && usage.model) || ''
-    const summaryModel = liveModel || histModel || model
-    const summaryProvider = liveModel ? (provider || null)
-      : histModel ? ((hist && hist.provider) || null)
-        : (provider || null)
-    const summaryRates = liveModel ? resolved
-      : resolveRates({ model: summaryModel, payload, provider: summaryProvider, remembered: led.rates })
-    // The prompt-cache gauge describes the same population as the prompt mix
-    // beside it: the mix's own read share of its prompt tokens, including any
-    // unclassified prompt the recorded total carries. A read counter without
-    // usable evidence stays unavailable — a stored zero is not a measured
-    // miss — and the backend valuation rate is only a fallback.
-    const summaryShares = compositionShares(summaryBucket)
-    const summaryReadKnown = ['reported', 'estimated', 'partial']
-      .includes(localCacheEvidence(summaryBucket).read)
-    const allCallsRate = summaryReadKnown && summaryShares.prompt > 0
-      ? summaryShares.read / summaryShares.prompt : null
-    return {
-      bucket: summaryBucket,
-      guardrailValue: sessionGuardrailValue(hist, led.snapshots, sessionId),
-      cacheHitPct: allCallsRate != null ? allCallsRate * 100
-        : finiteValue(valuation.cache_hit_rate) == null
-          ? null : finiteValue(valuation.cache_hit_rate) * 100,
-      cost: apiValue,
-      costHigh: apiValueHigh,
-      costSource: apiValue == null ? 'none' : 'backend_summary',
-      costBasis: valuation.api_equivalent_basis || null,
-      costPartial: valuation.api_equivalent_basis !== 'exact',
-      foreignSlug: null,
-      fromHistory: true,
-      model: summaryModel,
-      partial: !savings || savings.partial || Number(valuation.excluded_calls) > 0 ||
-        valuation.api_equivalent_basis !== 'exact',
-      pricingError: error ? String(error.message || error) : null,
-      pricingLoading: isLoading,
-      provider: summaryProvider || null,
-      providerUnknown: !summaryProvider,
-      rates: summaryRates.rates,
-      effective: summaryRates.effective || null,
-      saved: savings?.kind === 'value' ? savings.value : null,
-      savedRange: savings?.kind === 'range' ? savings.range : null,
-      savedBound: savings && ['upper', 'lower'].includes(savings.kind)
-        ? { kind: savings.kind, value: savings.value } : null,
-      savedEstimated: false,
-      savedCoverage: savings?.coverage ?? null,
-      savedPartial: savings?.partial ?? false,
-      excludedCalls: savings?.excludedCalls ?? 0,
-      savedReason: savings?.reason || (summaryState.available ? null : summaryState.reason),
-      savedSource: 'backend_summary',
-      savedPopulation: 'all',
-      savedEvidence: summaryState.evidence,
-      savedBasis: savings?.basis || null,
-      readBenefit: readBenefitState(valuation, summaryState.totalCalls),
-      cacheCoverage: summaryState.evidence.read === 'reported' && summaryState.evidence.write === 'reported'
-        ? 1 : null,
-      sinceAt: null,
-      usage,
-      population: 'all',
-      evidence: summaryState.evidence,
-      apiEquivalent: true,
-      cacheHitRateBasis: allCallsRate != null ? 'all_calls'
-        : valuation.cache_hit_rate_basis || null
-    }
+  const raw = useValue(host.state.focusedUsage)
+  const current = !!sessionId && membershipIdentityCurrent(identity)
+  const read = useQuery({ ...sessionSummaryQuery(identity, sessionId, storedId), enabled: current })
+  const envelope = current ? read.data : null
+  const state = sessionSavingsState(envelope, sessionId, identity, storedId)
+  const bucket = backendSummaryBucket(state)
+  const v = state.valuation
+  if (!bucket || state.empty || !v || typeof v !== 'object' || Array.isArray(v)) {
+    return { bucket: null, unavailable: current && !state.empty,
+      reset: !current || state.empty || (envelope && !state.scopeProven) }
   }
 
-  if (liveScope(hist) === 'conversation') {
-    const kinds = Object.keys(hist.sources || {}).filter(k => num(hist.sources[k]))
-    const histSource = !hist.pricedTokens ? 'none' : kinds.length === 1 ? kinds[0] : 'mixed'
-    const histModel = hist.model || model
-    const histRates = usage ? resolved : resolveRates({ model: histModel, payload, provider: hist.provider || provider, remembered: led.rates })
-    // The figure is the measured part of the conversation, not a complete
-    // total: print it with its coverage instead of hiding it because one
-    // increment (every conversation's cold start) had no cache evidence.
-    const savings = savingsState(hist, histRates.rates)
-    const evidence = localCacheEvidence(hist)
-    return {
-      bucket: { ...hist, ...evidence },
-      guardrailValue: hist,
-      cacheHitPct: hitPctOf(hist),
-      cost: hist.pricedTokens ? hist.cost : null,
-      costSource: histSource,
-      foreignSlug: hist.foreignSlug || resolved.foreignSlug,
-      // This branch always returns the durable conversation bucket, so the
-      // scope chip must say "conversation" even while a run is live. It used to
-      // read "this run" beside a note saying "conversation total since …".
-      fromHistory: true,
-      model: (usage && usage.model) || histModel,
-      partial: num(hist.unpricedTokens) > 0 || num(hist.unpricedCalls) > 0 ||
-        num(hist.missingUsageCalls) > 0 || coverageUnknown(hist) || cacheEvidenceIncomplete(hist),
-      costPartial: num(hist.unpricedTokens) > 0 || num(hist.unpricedCalls) > 0 ||
-        num(hist.missingUsageCalls) > 0 || coverageUnknown(hist) || cacheEvidenceIncomplete(hist),
-      pricingError: error ? String(error.message || error) : null,
-      pricingLoading: isLoading,
-      // While a run is live, the current route is the live one or unknown;
-      // never present a previously recorded route as the active selection.
-      provider: provider || (!usage ? (hist.provider || null) : null),
-      providerUnknown: !(provider || (!usage && hist.provider)),
-      rates: histRates.rates,
-      effective: histRates.effective || null,
-      saved: savings.value,
-      savedRange: savings.range,
-      savedBound: null,
-      savedEstimated: true,
-      savedCoverage: savings.coverage,
-      savedPartial: savings.partial,
-      savedReason: savings.reason,
-      savedSource: 'local_conversation_estimate',
-      scopeReason,
-      savedPopulation: 'unverified',
-      savedEvidence: evidence,
-      savedBasis: savings.range ? 'range' : savings.value == null ? null : 'local_estimate',
-      cacheCoverage: cacheCoverage(hist),
-      sinceAt: hist.firstAt,
-      population: 'local_conversation',
-      evidence,
-      apiEquivalent: true,
-      usage
-    }
-  }
-
-  const promptContext = num(bucket?.input) + num(bucket?.cacheRead) + num(bucket?.cacheWrite)
-  const runBounds = bucket?.cacheSource !== 'unknown' && bucket?.cacheReadEvidence !== 'unknown' &&
-    bucket?.cacheWriteEvidence !== 'unknown' && num(bucket?.calls) === 1 && resolved.rates
-    ? cacheSavingsBounds(bucket.cacheRead, resolved.rates, bucket.cacheWrite, {
-      derivedWrite: derivedWrites(bucket), contextPrompt: promptContext,
-      cacheCounterUncertainty: cacheCounterUncertaintyFor(bucket)
-    })
-    : null
-  const runState = runBounds?.exact ? runBounds.min : null
+  const model = envelope.payload.recorded_model || ''
+  const provider = envelope.payload.recorded_provider || null
+  const rates = backendRateBook[JSON.stringify([identity, rateKey(provider, model)])]
+  const billing = Array.isArray(v.billing) ? v.billing : []
+  const amount = finiteValue(v.api_expenditure_usd)
+  const equivalent = finiteValue(v.api_equivalent_usd)
+  const spend = amount != null && (billing.includes('charged') ||
+    (!billing.includes('included') && equivalent == null))
+  const cost = spend ? amount : equivalent
+  const high = finiteValue(spend ? v.api_expenditure_usd_high : v.api_equivalent_usd_high)
+  const basis = spend && v.api_expenditure_basis === 'exact' && high != null && high > amount
+    ? 'range' : spend ? v.api_expenditure_basis : v.api_equivalent_basis
+  const shares = compositionShares(bucket)
+  const readKnown = ['reported', 'partial', 'estimated'].includes(state.evidence.read)
+  const usage = raw && (raw.calls || raw.total || raw.input || raw.output || raw.cache_read || raw.cache_write)
+    ? raw : null
   return {
-    bucket,
-    guardrailValue: led.snapshots[String(sessionId)]?.guardrail || null,
-    cacheHitPct: bucket ? hitPctOf(bucket) : null,
-    cost: backendCost != null ? backendCost : computed ? computed.total : null,
-    costSource: backendCost != null ? 'gateway' : computed ? resolved.origin : 'none',
-    foreignSlug: resolved.foreignSlug,
-    model,
-    pricingError: error ? String(error.message || error) : null,
-    pricingLoading: isLoading,
-    provider: provider || null,
-    providerUnknown: !provider,
-    rates: resolved.rates,
-    effective: resolved.effective || null,
-    // A cumulative run can span models; one current price cannot value it.
-    saved: runState,
-    savedRange: runBounds && !runBounds.exact ? { min: runBounds.min, max: runBounds.max } : null,
-    savedBound: null,
-    savedEstimated: true,
-    savedCoverage: runBounds ? 1 : null,
-    savedPartial: false,
-    savedReason: runBounds ? null
-      : bucket && num(bucket.calls) > 1 && bucket.cacheSource !== 'unknown' ? 'cumulative_run'
-        : savingsGapReason(bucket, resolved.rates),
-    partial: cacheEvidenceIncomplete(bucket),
-    costPartial: cacheEvidenceIncomplete(bucket),
-    savedSource: 'local_run_estimate',
-    scopeReason,
-    savedPopulation: 'unverified',
-    savedEvidence: bucket ? { read: bucket.cacheReadEvidence, write: bucket.cacheWriteEvidence } : null,
-    savedBasis: runBounds ? 'local_estimate' : null,
-    cacheCoverage: cacheCoverage(bucket),
-    population: 'focused_run',
-    evidence: bucket ? { read: bucket.cacheReadEvidence, write: bucket.cacheWriteEvidence } : null,
-    apiEquivalent: true,
-    usage
+    bucket, model, provider, usage,
+    sessionBudgetValue: {
+      amount: equivalent,
+      basis: v.api_equivalent_basis,
+      floor: v.api_equivalent_floor === true,
+      assumed: v.api_equivalent_bound_reason === 'native_write_total_assumed',
+      tested: v.api_equivalent_bound_reason === 'native_write_total_tested',
+      partial: v.api_equivalent_basis !== 'exact' || state.evidence.read !== 'reported' ||
+        state.evidence.write !== 'reported'
+    },
+    native_write_total_assumed: v.native_write_total_assumed === true,
+    native_write_total_tested: v.native_write_total_tested === true,
+    rates: rates?.rates || null, effective: rates?.effective || null,
+    asOf: envelope.payload.as_of || read.dataUpdatedAt,
+    stale: !!read.error || read.fetchStatus === 'paused',
+    savedSource: 'backend_summary', evidence: state.evidence,
+    cacheCoverage: state.evidence.read === 'reported' && state.evidence.write === 'reported' ? 1 : null,
+    cacheHitPct: readKnown && shares.prompt ? shares.read / shares.prompt * 100 : null,
+    cacheHitRateBasis: 'all_calls',
+    cost, costBasis: basis, costSource: cost == null ? 'none' : 'backend_summary',
+    costHigh: high,
+    costKind: spend ? (billing.includes('charged') && !billing.includes('unknown')
+      ? 'estimatedActualCost' : 'estimatedUsage') : 'apiEquivalent',
+    costPartial: !['exact', 'range', 'estimated'].includes(basis) ||
+      (spend && (state.evidence.read !== 'reported' || state.evidence.write !== 'reported')),
+    costReason: spend ? v.api_expenditure_reason : v.api_equivalent_bound_reason,
+    included: billing.includes('included'), apiEquivalent: !spend,
+    readBenefit: readBenefitState(v, state.totalCalls),
+    savedCoverage: state.coverage ?? null, savedReason: state.reason,
+    savedEvidence: state.evidence, excludedCalls: state.excludedCalls ?? 0,
+    savedPopulation: 'all', population: 'all'
   }
 }
 
@@ -3190,7 +3014,7 @@ function analyticsListDisplay(totals, plain = false) {
     const high = finiteValue(economics.api_equivalent_usd_high)
     return high == null || high < amount ? '—' : `${value}–${analyticMoney(high)}`
   }
-  if (basis && !['exact', 'incomplete', 'lower_bound', 'upper_bound'].includes(basis)) return '—'
+  if (basis && !['exact', 'estimated', 'incomplete', 'lower_bound', 'upper_bound'].includes(basis)) return '—'
   // Coverage is carried separately, not appended to the recorded figure.
   return value
 }
@@ -3206,8 +3030,7 @@ function analyticsListPartial(totals) {
 }
 
 function desktopTodayText(report, t, filtered = false) {
-  // The chrome reports the API-equivalent value, like the session figure
-  // beside it. Actual spend is the Overview's expenditure card.
+  // Today's API-equivalent total is separate from the session's configured metric.
   return `${t(filtered ? 'desktopTodayFilteredScope' : 'desktopTodayScope')} ${analyticsListDisplay(report?.totals, true)}`
 }
 
@@ -3225,7 +3048,7 @@ function desktopTodayTooltip(report, t, filtered = false) {
 
 function Chip() {
   const t = usePluginI18n(ID)
-  const live = useLive()
+  const { view: live, stale } = useStableLive()
   const profile = useValue(host.state.profile)
   const gateway = useValue(host.state.gateway)
   const connection = useValue(host.state.connectionId || $none)
@@ -3239,18 +3062,16 @@ function Chip() {
   const today = todayRead.error || !analyticsReadVisible(todayRead.data, identity) ? null : todayRead.data
   const budgetRead = useQuery(budgetQuery(identity))
   const budgetData = membershipDataVisible(budgetRead.data?.identity, identity) ? budgetRead.data : null
-  const latestGuard = sessionBudgetStatus(live, budgetData?.budgets)
+  const latestGuard = sessionBudgetStatus(live, budgetData?.budgets, stale)
   const guard = latestGuard && budgetRead.error ? { ...latestGuard, level: 'unavailable' } : latestGuard
   const monthlyIndicator = jsx(BudgetStatusIndicator, { data: budgetData, error: budgetRead.error, t })
   const monthlyTooltip = budgetRead.error ? t('budgetStale') : (budgetData?.statuses || []).filter(row => row.budget.enabled).map(row => budgetTooltip(row, t)).join('\n')
   const open = openLedger
   const todayText = desktopTodayText(today, t, todayFiltered)
   const todayTooltip = desktopTodayTooltip(today, t, todayFiltered)
-  const liveScopeLabel = live.savedSource === 'backend_summary' ? t('scopeSession')
-    : live.savedSource === 'local_conversation_estimate' ? t('scopeLocalConversationEstimate')
-      : live.fromHistory ? t('scopeConversation') : t('scopeRun')
+  const liveScopeLabel = t('scopeSession')
 
-  if (!live.bucket) {
+  if (!live.bucket && !guard) {
     return jsx(Tip, {
       label: [t('chipTipIdle'), todayTooltip, monthlyTooltip].filter(Boolean).join('\n'),
       children: jsx('button', {
@@ -3273,7 +3094,7 @@ function Chip() {
     : [sourceLabel(t, live.costSource, live.foreignSlug, live.providerUnknown), costStatus]
       .filter(Boolean).join(' · ')
   return jsx(Tip, {
-    label: (guard ? budgetTooltip(guard, t) + (budgetRead.error ? ' · ' + t('budgetStale') : '') + ' · ' + t('scopeLocalBudget') + '\n' : '') + liveScopeLabel + '\n' + t(
+    label: (guard ? budgetTooltip(guard, t) + (budgetRead.error ? ' · ' + t('budgetStale') : '') + '\n' : '') + liveScopeLabel + '\n' + t(
       'chipTip',
       live.model || '—',
       tipSource,
@@ -3287,15 +3108,16 @@ function Chip() {
       onClick: open,
       type: 'button',
       children: [
-        jsx('span', { children: `${fmtTokens(live.bucket.input)}↑ ${fmtTokens(live.bucket.output)}↓` }),
-        jsx('span', { className: 'text-(--ui-text-quaternary)', children: '·' }),
+        stale ? jsx('span', { children: t('meterUpdating') }) : null,
+        live.bucket ? jsx('span', { children: `${fmtTokens(live.bucket.input)}↑ ${fmtTokens(live.bucket.output)}↓` }) : null,
+        live.bucket ? jsx('span', { className: 'text-(--ui-text-quaternary)', children: '·' }) : null,
         jsx('span', {
           className: guard?.spend != null ? 'text-(--ui-accent)' : live.cost == null ? 'text-(--ui-text-quaternary)' : warn ? 'text-(--ui-warning)' : 'text-(--ui-accent)',
           'data-session-budget': guard?.level || 'none',
           style: { color: budgetColour(guard?.level) },
           'aria-label': guard ? budgetTooltip(guard, t) : undefined,
           role: guard ? 'img' : undefined,
-          children: guard?.spend != null ? sessionBudgetFigure(guard)
+          children: guard ? (sessionBudgetFigure(guard) ?? (live.cost == null || !live.apiEquivalent ? t('noPrice') : apiEquivalentDisplay(live)))
             : live.cost == null ? t('noPrice') : `${warn ? '⚠ ' : ''}${apiEquivalentDisplay(live)}`
         }),
         live.cacheHitPct != null
@@ -3351,70 +3173,20 @@ function compositionShares(bucket) {
   }
 }
 
-/** The display fields retained across a transient refresh gap. */
-function snapshotLive(live) {
-  return {
-    bucket: live.bucket ? { ...live.bucket } : null,
-    cacheCoverage: live.cacheCoverage,
-    cacheHitPct: live.cacheHitPct,
-    cost: live.cost,
-    costHigh: live.costHigh,
-    costSource: live.costSource,
-    foreignSlug: live.foreignSlug,
-    fromHistory: live.fromHistory,
-    model: live.model,
-    partial: live.partial,
-    provider: live.provider,
-    providerUnknown: live.providerUnknown,
-    rates: live.rates,
-    saved: live.saved,
-    savedRange: live.savedRange,
-    savedBound: live.savedBound,
-    savedEstimated: live.savedEstimated,
-    savedCoverage: live.savedCoverage,
-    savedPartial: live.savedPartial,
-    excludedCalls: live.excludedCalls,
-    savedReason: live.savedReason,
-    savedSource: live.savedSource,
-    savedPopulation: live.savedPopulation,
-    savedEvidence: live.savedEvidence,
-    savedBasis: live.savedBasis,
-    readBenefit: live.readBenefit,
-    scopeReason: live.scopeReason,
-    population: live.population,
-    evidence: live.evidence,
-    costBasis: live.costBasis,
-    costPartial: live.costPartial,
-    apiEquivalent: live.apiEquivalent,
-    cacheHitRateBasis: live.cacheHitRateBasis,
-    sinceAt: live.sinceAt
-  }
-}
-
-/**
- * Stable pane reading. The current live value wins whenever it carries live
- * usage; while the stream is briefly empty (refresh, gateway restart) the
- * last reading for the SAME session is shown and marked stale. A session
- * change resets: one conversation's numbers must never render under another's
- * name. A bucket without usage is the recorded fallback, not a fresh
- * reading, so it never refreshes the retained snapshot.
- */
+// Never retain figures across a profile, connection or session change.
 function mergeStableLive(prev, live, key) {
-  const cur = live && live.bucket && (live.usage || live.savedSource === 'backend_summary') ? snapshotLive(live) : null
-  if (!key || !prev || prev.key !== key) {
-    return { view: live, stale: false, cache: cur ? { key, snapshot: cur } : null }
+  if (!key || live.reset) return { view: live, stale: false, cache: null }
+  if (live.bucket && live.savedSource === 'backend_summary') {
+    return { view: live, stale: !!live.stale, cache: { key, snapshot: live } }
   }
-  if (cur) return { view: live, stale: false, cache: { key, snapshot: cur } }
-  // Retained figures keep the CURRENT fallback reason: a saved reason would
-  // hide a new backend failure behind the old reading.
-  if (prev.snapshot) return { view: { ...live, ...prev.snapshot, scopeReason: live.scopeReason }, stale: true, cache: prev }
-  return { view: live, stale: false, cache: prev }
+  if (prev?.key === key && prev.snapshot) {
+    return { view: prev.snapshot, stale: true, cache: prev }
+  }
+  return { view: live, stale: false, cache: null }
 }
 
 function stableLiveRetentionKey(live, identity, sessionId, storedId) {
-  return live?.savedSource === 'backend_summary'
-    ? JSON.stringify(['backend_summary', identity, String(sessionId || ''), String(storedId || '')])
-    : String(storedId || sessionId || '')
+  return sessionId ? JSON.stringify([identity, String(sessionId), String(storedId || '')]) : null
 }
 
 let stableLiveCache = null
@@ -3631,11 +3403,9 @@ function modelDisplayName(model) {
 /** Section A: brand, live presence, model, provider, scope. Always mounted. */
 function MeterHeader({ presence, t, view }) {
   const stateLabel = presence === 'live' ? t('meterLive')
-    : presence === 'updating' ? t('meterUpdating') : t('meterRecorded')
-  const scopeLabel = view.savedSource === 'backend_summary' ? t('scopeSession')
-    : view.savedSource === 'local_conversation_estimate' ? t('scopeLocalConversationEstimate')
-      : view.savedSource === 'local_run_estimate' ? t('scopeLocalRunEstimate')
-        : view.fromHistory ? t('scopeConversation') : t('scopeRun')
+    : presence === 'updating' ? [t('meterUpdating'), view.asOf && fmtDate(new Date(view.asOf).getTime())].filter(Boolean).join(' · ')
+      : t('meterRecorded')
+  const scopeLabel = t('scopeSession')
   return jsxs('header', { className: 'wm-meter-head', children: [
     jsxs('div', { className: 'wm-meter-brandrow', children: [
       jsx('span', { className: 'wm-meter-mark', children: jsx(BrandMark, { size: 18, id: 'pane' }) }, 'mark'),
@@ -3646,8 +3416,7 @@ function MeterHeader({ presence, t, view }) {
         jsx('span', { className: 'wm-dot', 'data-state': presence, 'aria-hidden': true }, 'dot'),
         jsx('span', { children: stateLabel }, 'label')
       ] }, 'presence'),
-    jsx('span', { className: view.savedSource === 'backend_summary'
-      ? 'wm-scope-chip wm-scope-chip-session' : 'wm-scope-chip',
+    jsx('span', { className: 'wm-scope-chip wm-scope-chip-session',
         children: scopeLabel }, 'scope')
     ] }, 'status'),
     jsxs('div', { className: 'wm-meter-modelrow', children: [
@@ -3666,45 +3435,39 @@ function MeterHeader({ presence, t, view }) {
   ] })
 }
 
-/** Section B: the conversation's API-equivalent value and supporting metrics.
- *  This surface never reports expenditure: it answers what the recorded usage
- *  was worth at API rates, including the part a membership covered. */
+/** Section B uses the same valuation as historical analytics. */
 function CostKpi({ t, view }) {
   const warn = view.costSource === 'foreign' || view.costSource === 'none'
-  const unknownCoverage = coverageUnknown(view.bucket)
+  const unknownCoverage = view.apiEquivalent && coverageUnknown(view.bucket)
   const cacheEvidenceGap = cacheEvidenceIncomplete(view.bucket)
-  const evidenceNote = view.savedSource === 'backend_summary'
-    ? t('sessionEvidenceNote', t('scopeSession'),
-      t(`tokenEvidence_${view.evidence?.read || 'unknown'}`),
-      t(`tokenEvidence_${view.evidence?.write || 'unknown'}`), view.costBasis || 'unknown')
-    : view.savedSource === 'local_conversation_estimate' ? t('localEstimateScopeNote')
-      : view.savedSource === 'local_run_estimate' ? t('costLocalRunNote') : null
+  const evidenceNote = t('sessionEvidenceNote', t('scopeSession'),
+    t(`tokenEvidence_${view.evidence?.read || 'unknown'}`),
+    t(`tokenEvidence_${view.evidence?.write || 'unknown'}`), view.costBasis || 'unknown')
   const completenessNotes = [
-    num(view.bucket?.unpricedTokens) ? t('unpricedNote', fmtTokens(view.bucket.unpricedTokens)) : null,
-    num(view.bucket?.unpricedCalls) ? t('unpricedCallsNote', fmtTokens(view.bucket.unpricedCalls)) : null,
+    view.apiEquivalent && num(view.bucket?.unpricedTokens) ? t('unpricedNote', fmtTokens(view.bucket.unpricedTokens)) : null,
+    view.apiEquivalent && num(view.bucket?.unpricedCalls) ? t('unpricedCallsNote', fmtTokens(view.bucket.unpricedCalls)) : null,
     num(view.bucket?.missingUsageCalls) ? t('missingUsageCallsNote', fmtTokens(view.bucket.missingUsageCalls)) : null,
     unknownCoverage ? t('coverageUnknownNote') : null,
-    cacheEvidenceGap ? t('partialCacheEvidence') : null,
-    view.excludedCalls > 0 ? t('savedPartialCallsNote', view.excludedCalls) : null
+    cacheEvidenceGap ? t('partialCacheEvidence') : null
   ].filter(Boolean)
-  // Rule 62: the figure renders bare. Ranges, bounds and the dash carry
-  // their own meaning; partial coverage stays in the source info control.
   const costText = sidebarCostDisplay(view)
-  // Rule 62: the figure renders bare. Ranges, bounds and the dash carry
-  // their own meaning; partial coverage stays in the source info control.
+  const missing = { write_rate_missing: 'unpricedWrites', read_rate_missing: 'unpricedReads',
+    cache_rates_missing: 'unpricedCache' }[view.costReason]
   return jsxs('section', { className: 'wm-card', 'aria-label': t('cost'), children: [
     jsxs('div', {
       className: cn('wm-kpi-figure', warn && 'wm-warn'),
       children: [costText]
     }, 'figure'),
     jsxs('div', { className: 'wm-kpi-source', children: [
-      jsx('span', { children: t('apiEquivalent') }, 'label'),
+      jsx('span', { children: t(view.costKind || 'apiEquivalent') }, 'label'),
       jsx(InfoTip, {
         id: 'cost-source',
         label: t('infoLabel'),
         text: [sourceLabel(t, view.costSource, view.foreignSlug, view.providerUnknown),
           t('costSourceInfo'), evidenceNote,
-          view.scopeReason ? t('scopeFallbackNote', view.scopeReason) : null,
+          view.included ? t(view.apiEquivalent ? 'includedUsageNote' : 'meterIncludesPlan') : null,
+          view.costPartial && view.cost != null ? t(missing || 'sidebarCostPartial') : null,
+          writePricingNote(view, t),
           ...completenessNotes].filter(Boolean).join(' · ')
       }, 'info')
     ] }, 'source'),
@@ -3793,6 +3556,9 @@ function apiEquivalentDisplay(view) {
   if (basis === 'range' && high != null && high >= value) {
     return `${fmtUsd(value)}–${fmtUsd(high)}`
   }
+  const known = view.bucket?.unpricedTokens != null || view.bucket?.unpricedCalls != null
+  const unpriced = Number(view.bucket?.unpricedTokens) > 0 || Number(view.bucket?.unpricedCalls) > 0
+  if (value === 0 && view.costPartial && (!known || unpriced)) return '—'
   return fmtUsd(value)
 }
 
@@ -3801,7 +3567,12 @@ function sidebarCostDisplay(view) {
   if (value == null) return '—'
   const high = finiteValue(view.costHigh)
   if (view.costBasis === 'range' && high != null && high >= value) return `${fmtUsd(value)}–${fmtUsd(high)}`
-  if (value === 0 && view.costPartial) return '—'
+  // A priced $0 (free rates, nothing unpriced) reads as $0.00. A partial
+  // zero with an unpriced remainder, or with no bucket evidence at all,
+  // stays unavailable rather than $0.00.
+  const known = view.bucket?.unpricedTokens != null || view.bucket?.unpricedCalls != null
+  const unpriced = Number(view.bucket?.unpricedTokens) > 0 || Number(view.bucket?.unpricedCalls) > 0
+  if (value === 0 && view.costPartial && (!known || unpriced)) return '—'
   return fmtUsd(value)
 }
 
@@ -3906,9 +3677,7 @@ function CacheGauge({ t, view }) {
   const readBenefit = view.readBenefit
   // Rule 62: no certainty pill. Bounds carry their own wording; partial
   // coverage stays in the read-benefit info control.
-  const coverageScope = view.population === 'main' ? t('coverageScopeMainCalls')
-    : view.savedSource === 'local_conversation_estimate' ? t('coverageScopeLocalConversation')
-      : view.fromHistory ? t('coverageScopeConversation') : t('coverageScopeRun')
+  const coverageScope = t('meterCoverageScope')
   const arc = pct == null ? 0 : (pct / 100) * RING_C
   return jsxs('section', { className: 'wm-card', 'aria-label': t('cacheTitle'), children: [
     jsxs('div', { className: 'wm-card-title', children: [
@@ -3917,8 +3686,7 @@ function CacheGauge({ t, view }) {
         text: [t('cacheMethodInfo'),
           view.savedSource === 'backend_summary' ? t('cacheRatePopulationNote') : null,
           cacheCoverageLine(t, view.cacheCoverage, b),
-          t('cacheCoverageHelp', coverageScope,
-            view.fromHistory && view.sinceAt ? fmtDate(view.sinceAt) : null)]
+          t('cacheCoverageHelp', coverageScope)]
           .filter(Boolean).join(' ') }, 'info'),
     ] }, 'title'),
     jsxs('div', { className: 'wm-gauge-row', children: [
@@ -3948,7 +3716,11 @@ function CacheGauge({ t, view }) {
           jsxs('span', { className: 'wm-metric-label', children: [
             jsx('span', { children: t('readBenefitLabel') }, 't'),
             jsx(InfoTip, { id: 'read-benefit', label: t('infoLabel'),
-              text: [t('readBenefitSessionExplanation'), readBenefit?.available
+              text: [readBenefitExplanationKey(readBenefit) === 'readBenefitMixedExplanation'
+                  ? t('readBenefitMixedSessionExplanation')
+                  : readBenefitExplanationKey(readBenefit) === 'readBenefitBilledExplanation'
+                    ? t('readBenefitBilledExplanation')
+                    : t('readBenefitSessionExplanation'), readBenefit?.available
                 ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens)) : '',
                 readBenefit?.basis === 'lower_bound' ? t('savedLowerBoundNote')
                   : readBenefit?.basis === 'upper_bound' ? t('savedUpperBoundNote') : ''].filter(Boolean).join(' '),
@@ -3971,20 +3743,23 @@ function RatesPanel({ t, view }) {
   const billed = view.effective || null
   const rates = billed ? {
     input: billed.input, output: billed.output, cache: billed.cache,
-    write: null, cacheWriteRates: []
+    write: billed.write ?? null, cacheWriteRates: []
   } : view.rates
   const cells = [
     { key: 'input', label: t('input'), value: fmtRate(rates?.input) },
     { key: 'output', label: t('output'), value: fmtRate(rates?.output) },
     { key: 'cache', label: t('cacheRead'), value: fmtRate(rates?.cache) }
   ]
-  if (billed) {
+  if (billed && billed.listInput != null && billed.listOutput != null) {
     // The original (undiscounted) comparison, one compact line.
     cells.push({ key: 'list', label: t('originalRates'), value: [
-      fmtRate(billed.listInput), fmtRate(billed.listOutput), fmtRate(billed.listCache)
+      fmtRate(billed.listInput), fmtRate(billed.listOutput), fmtRate(billed.listCache), billed.listWrite != null ? fmtRate(billed.listWrite) : null
     ].filter(v => v != null).join(' / ') })
   }
-  if (!billed && rates && rates.write != null) {
+  if (billed) {
+    cells.push({ key: 'write', label: t('cacheWrite'),
+      value: rates.write != null ? fmtRate(rates.write) : t('notPublished') })
+  } else if (rates && rates.write != null) {
     const options = Array.isArray(rates.cacheWriteRates) ? rates.cacheWriteRates : []
     cells.push({ key: 'write', label: t('cacheWrite'), value: options.length
       ? options.map(option => `${option.retention} ${fmtRate(option.rate)}`).join(' · ')
@@ -4003,7 +3778,8 @@ function RatesPanel({ t, view }) {
           jsx('span', { className: cn('wm-chevron', open && 'wm-chevron-open'), 'aria-hidden': true, children: '›' }, 'chevron')
         ]
       }, 'toggle'),
-      jsx(InfoTip, { id: 'rates-source', dir: 'up', label: t('infoLabel'), text: billed ? t('billedRatesNote') : t('ratesNote'), wide: true }, 'info')
+      jsx(InfoTip, { id: 'rates-source', dir: 'up', label: t('infoLabel'), text: [billed ? t('billedRatesNote') : t('ratesNote'),
+        writePricingNote(view, t), t('ratesCurrentNote')].filter(Boolean).join(' '), wide: true }, 'info')
     ] }, 'head'),
     open
       ? jsxs('div', { id: 'wm-rates-body', children: [
@@ -4022,13 +3798,13 @@ function RatesPanel({ t, view }) {
   ] })
 }
 
-function MeterEmpty({ t }) {
+function MeterEmpty({ t, unavailable }) {
   return jsxs('div', { className: 'wm-meter-empty', children: [
     jsxs('div', { className: 'wm-meter-brandrow', children: [
       jsx('span', { className: 'wm-meter-mark', children: jsx(BrandMark, { size: 18, id: 'pane' }) }, 'mark'),
       jsx('span', { className: 'wm-meter-name', children: 'SpendSense' }, 'name')
     ] }, 'brand'),
-    jsx(Note, { children: t('empty') }, 'note'),
+    jsx(Note, { children: t(unavailable ? 'meterUnavailable' : 'empty') }, 'note'),
     jsx('button', { type: 'button', className: 'wm-open-ledger',
       onClick: openLedger, children: t('openLedger') }, 'open')
   ] })
@@ -4208,8 +3984,6 @@ const METER_CSS = [
 function Meter() {
   const t = usePluginI18n(ID)
   const { view, stale } = useStableLive()
-  const storageError = useValue($storageError)
-  const ledgerPaused = useValue($ledgerReadError)
   useValue($backendRates)
   const rateIdentity = useValue($membershipIdentity)
   const provider = view.provider
@@ -4231,29 +4005,17 @@ function Meter() {
     },
     children: [
     jsx('style', { children: METER_CSS }, 'css'),
-    jsx(LedgerSafetyNotice, {}, 'ledger-safety'),
-    ledgerPaused
-      ? jsx('p', { className: 'wm-meter-empty', role: 'status', children: t('ledgerHistoryUnavailable') }, 'body')
-      : !view.bucket
-        ? jsx(MeterEmpty, { t }, 'body')
+    !view.bucket
+      ? jsx(MeterEmpty, { t, unavailable: view.unavailable }, 'body')
       : jsxs('div', { className: cn('wm-meter-sections', stale && 'wm-stale'), children: [
           jsx(MeterHeader, { presence, t, view }, 'head'),
           jsx(CostKpi, { t, view }, 'cost'),
           jsx(TokenComposition, { t, view }, 'mix'),
           jsx(CacheGauge, { t, view }, 'cache'),
-          // Shared layout rule: the Rates panel renders in every scope.
-          // RatesPanel reads view.rates, which all three useLive branches
-          // populate identically; suppressing it in Session scope was an
-          // inconsistent guard added with #86 (conversations span models
-          // too). The panel stays collapsed by default and names its own
-          // unavailable state when no rates resolve.
           jsx(RatesPanel, { t, view }, 'rates'),
           jsx('button', { type: 'button', className: 'wm-open-ledger',
             onClick: openLedger, children: t('openLedger') }, 'open')
-        ] }, 'body'),
-    storageError
-      ? jsx(Note, { warn: true, children: t('storageError', storageError) }, 'st')
-      : null
+        ] }, 'body')
   ].filter(Boolean) })
 }
 
@@ -4602,12 +4364,13 @@ function analyticsSavingsDisplay(economics, t) {
     return high == null ? t('savingsLowerBoundValue', analyticMoney(value))
       : t('savingsRangeValue', analyticMoney(value), analyticMoney(high))
   }
+  if (basis === 'estimated') return `${analyticMoney(value)} · ${t('nativeWriteAssumption')}`
   if (basis === 'upper_bound') return t('savingsUpperBoundValue', analyticMoney(value))
   if (basis === 'lower_bound') return t('savingsLowerBoundValue', analyticMoney(value))
   return t('savingsBoundValue', analyticMoney(value))
 }
 function analyticsSavingsValue(economics) {
-  if (!['exact','range','upper_bound','lower_bound'].includes(economics?.savings_basis)) return null
+  if (!['exact','range','upper_bound','lower_bound','estimated'].includes(economics?.savings_basis)) return null
   const value = finiteValue(economics?.savings_usd)
   if (value == null) return null
   if (economics.savings_basis === 'range' && (finiteValue(economics.savings_usd_high) == null || economics.savings_usd_high < value)) return null
@@ -4618,11 +4381,22 @@ function readBenefitState(economics, totalCalls) {
   const calls = economics?.read_benefit_calls
   const tokens = economics?.read_benefit_tokens
   const basis = economics?.read_benefit_basis
-  const valid = ['exact','lower_bound','upper_bound'].includes(basis) && value != null &&
+  const valid = ['exact','lower_bound','upper_bound','billed','mixed'].includes(basis) && value != null &&
     Number.isSafeInteger(calls) && calls >= 0 && Number.isSafeInteger(tokens) && tokens >= 0 &&
     Number.isSafeInteger(totalCalls) && totalCalls > 0 && calls <= totalCalls
-  return valid ? { available: true, value, basis, calls, tokens, total: totalCalls,
-    partial: calls < totalCalls } : { available: false }
+  const bases = Array.isArray(economics?.read_benefit_bases)
+    ? economics.read_benefit_bases : []
+  return valid ? { available: true, value, basis, bases, calls, tokens,
+    total: totalCalls, partial: calls < totalCalls } : { available: false }
+}
+function readBenefitExplanationKey(benefit) {
+  // A total priced partly at provider billed rates keeps both bases named,
+  // including directional (bound) totals.
+  const bases = Array.isArray(benefit?.bases) ? benefit.bases : []
+  if (benefit?.basis === 'mixed' || (bases.includes('billed') && bases.length > 1))
+    return 'readBenefitMixedExplanation'
+  return benefit?.basis === 'billed' || bases.includes('billed')
+    ? 'readBenefitBilledExplanation' : 'readBenefitExplanation'
 }
 function readBenefitDisplay(t, benefit, plain = false) {
   if (!benefit?.available) return '—'
@@ -4935,8 +4709,8 @@ function analyticsExplorerCsv(rows) {
   const line = row => [row.model || '',row.provider || '',row.calls ?? '',row.tokens ?? '',row.list_usd ?? '',
     row.per_call == null ? '' : row.per_call.toFixed(6),row.per_million == null ? '' : row.per_million.toFixed(4),
     row.cache_hit_rate == null ? '' : row.cache_hit_rate.toFixed(4),
-    row.priced_tokens ?? '',row.unpriced_tokens ?? '',row.provider_effective_usd ?? '',
-    row.api_expenditure_basis === 'exact' ? (row.api_expenditure_usd ?? '') : ''].map(v => csvCell(v)).join(',')
+    row.priced_tokens ?? '',row.unpriced_tokens ?? '',['incomplete', 'estimated', 'partial'].includes(row.provider_effective_basis) ? '' : row.provider_effective_usd ?? '',
+    row.api_expenditure_basis === 'exact' && !row.api_expenditure_usd_high && !row.api_expenditure_lower ? (row.api_expenditure_usd ?? '') : ''].map(v => csvCell(v)).join(',')
   return [head.join(','), ...rows.map(line)].join('\n') + '\n'
 }
 function downloadAnalyticsCsv(rows) {
@@ -5020,7 +4794,7 @@ function AnalyticsEconomics({data}) {
   const detail = showNetSavings
     ? [t('usageEconExplainRates'),t('usageEconExplainNet'),coverage,basisDetail].filter(Boolean).join(' ')
     : readBenefit.available
-      ? [t('readBenefitExplanation'),t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)),basisDetail].filter(Boolean).join(' ')
+      ? [t(readBenefitExplanationKey(readBenefit)),t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)),basisDetail].filter(Boolean).join(' ')
       : [t('usageEconExplainRates'),t('readBenefitUnavailable')].filter(Boolean).join(' ')
   const comparison = showNetSavings && finiteValue(e.uncached_usd) != null && finiteValue(e.cached_usd) != null
     ? jsx('div',{className:'wm-comparison',children:[[t('usageEconWithoutCache'),e.uncached_usd,CHART_COLORS[0]],[t('usageEconWithCache'),e.cached_usd,CHART_COLORS[1]]].map(([name,amount,color])=>jsxs('div',{className:'wm-comparerow',children:[jsxs('div',{className:'wm-comparelabel',children:[jsx('span',{children:name}),jsx('span',{className:'wm-mono',children:analyticMoney(amount)})]}),jsx('div',{className:'wm-comparetrack',role:'img','aria-label':t('usageEconBarAria', name, analyticMoney(amount)),children:finiteValue(amount)!=null?jsx('span',{style:{width:`${num(amount)/max*100}%`,background:color}}):null})]},name))}) : null
@@ -5182,8 +4956,8 @@ function AnalyticsDashboard({data,state,dispatch,query={},scope='',profile='',pr
   // Usage reports the API-equivalent value: true expenditure plus the value
   // of usage a membership already covered. Actual spend is the Overview's
   // expenditure card; it is never the figure on this surface.
-  const apiLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('usageStatApiEquiv'),jsx(InfoTip,{id:'usage-api-equivalent',label:t('infoLabel'),text:[t('usageStatApiInfo'),apiPartial?t('usageCoverageRateBasis'):null].filter(Boolean).join(' '),wide:true})]})
-  const readBenefitLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('readBenefitLabel'),jsx(InfoTip,{id:'usage-read-benefit',label:t('infoLabel'),text:[t('readBenefitExplanation'),readBenefit.available?t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)):t('readBenefitUnavailable')].filter(Boolean).join(' '),wide:true})]})
+  const apiLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('usageStatApiEquiv'),jsx(InfoTip,{id:'usage-api-equivalent',label:t('infoLabel'),text:[t('usageStatApiInfo'),writePricingNote(totals, t),apiPartial?t('usageCoverageRateBasis'):null].filter(Boolean).join(' '),wide:true})]})
+  const readBenefitLabel=jsxs('span',{className:'wm-stat-with-info',children:[t('readBenefitLabel'),jsx(InfoTip,{id:'usage-read-benefit',label:t('infoLabel'),text:[t(readBenefitExplanationKey(readBenefit)),readBenefit.available?t('readBenefitCoverage',readBenefit.calls,readBenefit.total,fmtTokens(readBenefit.tokens)):t('readBenefitUnavailable')].filter(Boolean).join(' '),wide:true})]})
   const header=jsxs('header',{className:'wm-topline',children:[jsxs('div',{children:[jsx('h1',{children:t('usageTitle')}),jsx('p',{className:'wm-subtle wm-usage-scope',children:subtitle})]}),
     jsxs('div',{className:'wm-topactions',children:[jsx(AnalyticsButton,{label:t('usageRefreshTip'),disabled:query.isFetching,onClick:refresh,children:query.isFetching?t('usageRefreshing'):t('usageRefresh')}),jsx(AnalyticsButton,{label:t('usageThisDesktopTip'),onClick:()=>$view.set(VIEW_DESKTOP),children:t('usageThisDesktop')})]})]})
   // Rule 62: the seven sections render openly in reading order, exactly as
@@ -6287,9 +6061,10 @@ function budgetQuery(identity = membershipIdentityNow()) {
     retry: false, staleTime: 10_000, refetchInterval: 15_000
   }
 }
-function budgetLevel(value, budget, partial = false) {
+function budgetLevel(value, budget, partial = false, basis = null, floor = false) {
   if (!budget?.enabled) return 'disabled'
   if (!Number.isFinite(value)) return 'unavailable'
+  if (partial && !floor && (basis === 'incomplete' || basis === 'indeterminate')) return 'unavailable'
   const pct = value / budget.amount * 100
   const thresholds = budget.thresholds || [50, 80, 100]
   if (pct >= thresholds[2]) return 'exceeded'
@@ -6335,16 +6110,16 @@ function usageValueDelta(previous, delta, resolved, scope = membershipScopeNow()
   }
 }
 
-function sessionBudgetStatus(live, configured) {
+function sessionBudgetStatus(live, configured, stale = false) {
   const limits = (configured || []).filter(b => b.enabled && b.scope === 'session' && b.measurement === 'api_equivalent' && b.currency === 'USD')
-  const bucket = live.guardrailValue
-  const trusted = bucket?.usageValueScope === membershipScopeNow() && bucket?.usageValueVersion === 2
-  const cost = trusted && num(bucket.usageValuePriced) > 0 ? bucket.usageValueCost : null
-  const partial = !trusted || num(bucket.usageValueMissing) > 0 || tokensOf(bucket) > num(bucket.usageValuePriced) ||
-    num(bucket.usageValueMissingCalls) > 0 || num(bucket.calls) > num(bucket.usageValueCallsTracked)
-  return limits.map(budget => ({ budget, spend: cost, partial,
+  const value = live.sessionBudgetValue
+  const amount = finiteValue(value?.amount)
+  const cost = amount != null && amount >= 0 ? amount : null
+  const partial = cost == null || value?.partial !== false || Number(live.bucket?.unpricedCalls) > 0
+  return limits.map(budget => ({ budget, spend: cost, partial, stale,
+    native_write_total_assumed: value?.assumed, native_write_total_tested: value?.tested,
     percentage: cost == null ? null : cost / budget.amount * 100,
-    level: budgetLevel(cost, budget, partial) }))
+    level: stale ? 'unavailable' : budgetLevel(cost, budget, partial, value?.basis, value?.floor === true) }))
     .sort((a, b) => BUDGET_RANK[b.level] - BUDGET_RANK[a.level] || (b.percentage || 0) - (a.percentage || 0))[0] || null
 }
 function budgetMetric(t, measurement) {
@@ -6354,7 +6129,10 @@ function budgetTooltip(row, t) {
   const b = row.budget
   const amount = row.spend == null ? '—' : fmtMoney(row.spend, b.currency)
   const percent = row.percentage == null ? '—' : `${Math.round(row.percentage)}%`
-  return `${b.label} · ${budgetMetric(t, b.measurement)} · ${amount} / ${fmtMoney(b.amount, b.currency)} (${percent}) · ${t('budgetLevel_' + row.level)}`
+  return [`${b.label} · ${budgetMetric(t, b.measurement)} · ${amount} / ${fmtMoney(b.amount, b.currency)} (${percent}) · ${t('budgetLevel_' + row.level)}`,
+    row.partial && row.spend != null ? t('sidebarCostPartial') : null,
+    row.stale ? t('budgetStale') : null,
+    writePricingNote(row, t)].filter(Boolean).join(' · ')
 }
 function BudgetStatusIndicator({ data, error, t }) {
   if (!data?.budgets?.some(b => b.enabled && b.scope !== 'session')) return null
@@ -6398,7 +6176,7 @@ function BudgetPanel({ manage = false, forecasts = false }) {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
   useValue($retainedStore)
-  const live = useLive()
+  const { view: live, stale } = useStableLive()
   const query = useQuery(budgetQuery(identity))
   const rawDraft = useValue($budgetDraft)
   const busy = useValue($budgetBusy)
@@ -6449,7 +6227,7 @@ function BudgetPanel({ manage = false, forecasts = false }) {
     current && !list.length ? jsxs('p', { children: [t('budgetEmpty'), ' ', !manage ? jsx('button', {
       type: 'button', className: 'wm-source-link', onClick: () => goLedgerTab('settings'), children: t('budgetManage') }) : null] }) : null,
     jsx('div', { className: 'wm-cost-list', children: list.map(budget => {
-      const session = budget.scope === 'session' ? sessionBudgetStatus(live, [budget]) : null
+      const session = budget.scope === 'session' ? sessionBudgetStatus(live, [budget], stale) : null
       const row = session ? { ...session, complete: !session.partial, measurement: 'api_equivalent' } : statusMap.get(budget.id)
       const level = query.error ? 'unavailable' : row?.level || (budget.enabled ? 'unavailable' : 'disabled')
       const f = row?.forecast
@@ -6457,6 +6235,8 @@ function BudgetPanel({ manage = false, forecasts = false }) {
       return jsxs('article', { className: 'wm-budget-row', 'data-budget-id': budget.id, children: [
         jsxs('div', { className: 'wm-budget-heading', children: [
           jsx('strong', { children: budget.label }),
+          session?.stale ? jsx('span', { children: t('meterUpdating') }) : null,
+          session?.partial && session.spend != null ? jsx('span', { children: t('sidebarCostPartial') }) : null,
           jsx('span', { className: 'wm-certainty', children: budgetMetric(t, budget.measurement) }),
           jsx('span', { style: { color: budgetColour(level) }, children: `${level === 'warning' ? '▲ ' : level === 'exceeded' ? '■ ' : ''}${t('budgetLevel_' + level)}` })
         ] }),
@@ -7018,7 +6798,8 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
   const meteredCalls = finiteValue(billing?.metered_calls) ?? 0
   const expenditureUsd = meteredCalls > 0 ? finiteValue(billing?.metered_usd) : null
   const countedCalls = finiteValue(totals?.calls)
-  const expenditurePartial = expenditureUsd != null && countedCalls != null && countedCalls > meteredCalls
+  const expenditurePartial = expenditureUsd != null && (billing?.metered_partial ||
+    (countedCalls != null && countedCalls > meteredCalls))
   const feeValue = feeLines.length ? jsx('ul', { className: 'wm-cost-detail-fees', children: feeLines.map(line =>
     jsx('li', { children: line.label }, `${line.currency}/${line.period}`)) })
     : accountsReady ? unknownFees ? t('costsFeesUnknown') : t('ovNoFees') : t('costsEvidenceUnavailable')
@@ -7038,6 +6819,7 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
       value: expenditureUsd == null ? '—' : fmtUsd(expenditureUsd),
       children: jsxs('div', { children: [
         jsx('p', { children: t('costsExpenditureDetail') }),
+        writePricingNote(billing, t) && jsx('p', { children: writePricingNote(billing, t) }),
         jsx('p', { children: t('costsExpenditureRows', exactTokens(meteredCalls),
           exactTokens(countedCalls ?? meteredCalls)) })
       ] }) }, 'expenditure'),
@@ -7045,7 +6827,7 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
       value: savings === null ? '—' : savingsDisplay, children: cacheDetails }, 'cache'),
     jsx(CostsEvidenceDetail, { label: t('readBenefitLabel'),
       value: readBenefit.available ? readBenefitDisplay(t, readBenefit, true) : '—',
-      children: jsx('p', { children: [t('readBenefitExplanation'), readBenefit.available
+      children: jsx('p', { children: [t(readBenefitExplanationKey(readBenefit)), readBenefit.available
         ? t('readBenefitCoverage', readBenefit.calls, readBenefit.total, fmtTokens(readBenefit.tokens))
         : t('readBenefitUnavailable')].filter(Boolean).join(' ') }) }, 'readbenefit'),
     jsx(CostsEvidenceDetail, { label: t('costsFeesLabel'), value: feeValue,
@@ -8147,12 +7929,16 @@ function OverviewPage() {
           jsxs('div', { className: 'wm-kpi-eyebrow', children: [
             jsx(OverviewIcon, { name: 'charges' }), jsx('span', { children: chargesRecorded != null ? t('ovChargesLabel') : t('ovExpenditureLabel') })
           ] }),
-          jsx('div', { className: 'wm-kpi-figure', children:
+          jsx('div', { className: 'wm-kpi-figure',
+            title: meteredEstimate != null ? writePricingNote(billingReport, t) : undefined,
+            children:
             ledgerPaused && chargesRecorded == null && meteredEstimate == null
               ? t('ledgerHistoryUnavailable')
             : chargesRecorded != null ? fmtUsd(chargesRecorded)
             : meteredEstimate != null ? fmtUsd(meteredEstimate)
-            : ledgerPaused ? t('ledgerHistoryUnavailable') : t('ovNotRecorded') })
+            : ledgerPaused ? t('ledgerHistoryUnavailable') : t('ovNotRecorded') }),
+          meteredEstimate != null && (billingReport.metered_partial || billingReport.metered_calls < result.calls)
+            ? jsx('p', { className: 'wm-kpi-prov', children: t('sidebarCostPartial') }) : null
         ] }),
         jsxs(ProductCard, { as: 'article', className: 'wm-product-stat wm-kpi', 'data-kpi': 'api-equivalent-estimate', children: [
           jsxs('div', { className: 'wm-kpi-eyebrow', children: [
@@ -8919,6 +8705,10 @@ function AboutPage() {
           jsx('p', { children: t('aboutFaqMismatchA2') }),
           jsx('p', { children: jsx(ExternalLink, { href: TROUBLESHOOTING_URL,
             className: 'wm-source-link', t, children: t('aboutFaqTroubleshooting') }) })
+        ] }),
+        jsxs('details', { id: 'about-faq-connection', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqConnectionQ') }),
+          jsx('p', { children: t('aboutFaqConnectionA') })
         ] }),
         jsxs('details', { id: 'about-faq-equivalent', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqEquivalentQ') }),
@@ -9848,6 +9638,7 @@ function noteVerifiedStore(dataIdentity, storeId) {
 
 function dropReadsForStoreChange(dataIdentity) {
   forgetQuarantine(dataIdentity)
+  resetStableLive()
   const matches = query => queryServesData(query, dataIdentity) && query.queryKey[1] !== 'health'
   try {
     // Reset clears the other store's payload and refetches what is on screen.
@@ -12872,10 +12663,15 @@ const PROJECTS_CSS = `
 .wm-product .wm-project-table{width:100%;border-collapse:collapse;font-size:12px}.wm-product .wm-project-table th,.wm-product .wm-project-table td{padding:9px;text-align:left;border-bottom:1px solid var(--wm-border)}
 .wm-product .wm-project-table th{color:var(--ui-text-secondary)}.wm-product .wm-project-scroll{overflow-x:auto}.wm-product .wm-project-grid{display:grid;gap:16px}
 `
-function projectExpenditure(row) {
+function projectExpenditure(row, t) {
   const low = finiteValue(row?.api_expenditure_usd), high = finiteValue(row?.api_expenditure_usd_high)
   if (low == null) return '—'
-  return high != null && high > low ? `${analyticMoney(low)}–${analyticMoney(high)}` : analyticMoney(low)
+  const amount = high != null && high > low ? `${analyticMoney(low)}–${analyticMoney(high)}` : analyticMoney(low)
+  const qualifiers = []
+  if (row.api_expenditure_basis === 'estimated') qualifiers.push(t('estimatedLabel'))
+  if (['incomplete', 'partial'].includes(row.api_expenditure_basis) || row.api_expenditure_lower)
+    qualifiers.push(t('sidebarCostPartial'))
+  return qualifiers.length ? `${amount} · ${qualifiers.join(' · ')}` : amount
 }
 function projectCache(row) {
   if (row.cache_read_state === 'unknown' && row.cache_write_state === 'unknown') return '—'
@@ -12925,13 +12721,13 @@ function ProjectsPage() {
     data && !selected.length && !(data.projects || []).length ? jsx('p', { role: 'status', children: t('projectEmpty') }) : null,
     totals ? jsxs('div', { className: 'wm-product-summary wm-usage-grid wm-usage-summary', children: [
       jsx(AnalyticsKpiCard, { kpi: 'usage-api', icon: 'estimate', label: t('projectApi'), figure: analyticsListDisplay(totals, true) }),
-      jsx(AnalyticsKpiCard, { kpi: 'usage-benefit', icon: 'recorded', label: t('projectSpend'), figure: projectExpenditure(totals) }),
+      jsx(AnalyticsKpiCard, { kpi: 'usage-benefit', icon: 'recorded', label: t('projectSpend'), figure: projectExpenditure(totals, t) }),
       jsx(AnalyticsKpiCard, { kpi: 'usage-tokens', icon: 'models', label: t('projectTokens'), figure: fmtTokens(totals.tokens) }),
       jsx(AnalyticsKpiCard, { kpi: 'usage-calls', icon: 'calls', label: t('projectCalls'), figure: exactTokens(totals.calls) })
     ] }) : null,
     data ? jsx(AnalyticsPanel, { number: '01', title: t('projectComparison'), children: projectTable(data.projects || [], [
       [t('projectTitle'), r => jsx(ProjectDisplayName, { row:r, label:labels.get(r.id), tipId:`project-table-${r.id}`, t })], [t('projectApi'), r => analyticsListDisplay(r,true)],
-      [t('projectSpend'), r => projectExpenditure(r)], [t('projectCalls'), r => exactTokens(r.calls)],
+      [t('projectSpend'), r => projectExpenditure(r, t)], [t('projectCalls'), r => exactTokens(r.calls)],
       [t('projectTokens'), r => fmtTokens(r.tokens)], [t('projectCache'), r => projectCache(r)]
     ], t) }) : null,
     data ? jsx(AnalyticsTrendChart, { data, state: trend, dispatch }) : null,
@@ -12951,11 +12747,11 @@ function projectReport(data, days, t, allProjects = data.projects || []) {
   const projectsById = new Map((data.projects || []).map(row => [row.id, row]))
   const names = new Map((data.projects || []).map(row => [row.id, projectName(row,t)]))
   const columns = [t('projectTitle'), t('projectCalls'), t('projectTokens'), t('projectApi'), t('projectSpend'), t('projectCoverage')]
-  const rows = (data.projects || []).map(row => [names.get(row.id), exactTokens(row.calls), fmtTokens(row.tokens), analyticsListDisplay(row,true), projectExpenditure(row), `${row.expenditure_calls ?? 0}/${row.calls ?? 0}`])
+  const rows = (data.projects || []).map(row => [names.get(row.id), exactTokens(row.calls), fmtTokens(row.tokens), analyticsListDisplay(row,true), projectExpenditure(row, t), `${row.expenditure_calls ?? 0}/${row.calls ?? 0}`])
   const modelColumns = [t('projectModels'), t('projectProvider'), t('projectCalls'), t('projectApi')]
   const modelRows = (data.by_model || []).map(row => [modelDisplayName(escapeControls(row.model)), row.provider, exactTokens(row.calls), analyticsListDisplay(row,true)])
   const monthColumns = [t('projectTitle'), t('projectMonth'), t('projectSpend'), t('projectCoverage')]
-  const monthRows = (data.project_months || []).map(row => [names.get(row.id), row.month, projectExpenditure(row), `${row.expenditure_calls ?? 0}/${row.calls ?? 0}`])
+  const monthRows = (data.project_months || []).map(row => [names.get(row.id), row.month, projectExpenditure(row, t), `${row.expenditure_calls ?? 0}/${row.calls ?? 0}`])
   const md = markdownLiteral
   const table = (cols, values) => [cols.map(md).join(' | '), cols.map(() => '---').join(' | '), ...values.map(row => row.map(md).join(' | '))].join('\n')
   const markdown = `# ${md(t('projectReport'))}\n\n${days}d\n\n## ${md(t('projectComparison'))}\n\n${table(columns,rows)}\n\n## ${md(t('projectMonthly'))}\n\n${table(monthColumns,monthRows)}\n\n## ${md(t('projectModels'))}\n\n${table(modelColumns,modelRows)}\n\n## ${md(t('usageMethodologyTitle'))}\n\n${md(t('projectMethod'))}\n`
@@ -15617,7 +15413,9 @@ function NewsOfficial({ official, t }) {
       : Array.isArray(win.days) && win.days.length
         ? `${t('newsOfficialDays')} ${win.days.join(', ')}`
         : ''
-    return [daysLabel, span.trim()]
+    const bounds = [win.from, win.until].filter(Boolean).map(fmtDay)
+    const boundsLabel = bounds.length ? bounds.join(' – ') : ''
+    return [daysLabel, span.trim(), boundsLabel]
   }
   const children = [
     official.verified_at
@@ -15627,13 +15425,16 @@ function NewsOfficial({ official, t }) {
     official.source_note
       ? jsx('p', { className: 'wm-news-official', children: `${t('newsOfficialNote')}: ${String(official.source_note)}` }, 'note')
       : null,
+    official.note
+      ? jsx('p', { className: 'wm-news-official', children: `${t('newsOfficialNote')}: ${String(official.note)}` }, 'note-text')
+      : null,
     ...windows.map((win, index) => {
-      const [daysLabel, span] = windowHead(win)
+      const [daysLabel, span, boundsLabel] = windowHead(win)
       const bits = NEWS_RATE_FIELDS
         .filter(key => win[key] != null)
         .map(key => `${t(NEWS_FIELD_KEYS[key])} ${fmtRate(win[key])}`)
       return jsx('p', { className: 'wm-news-officialrow',
-        children: [daysLabel, span, bits.join(' · ')].filter(Boolean).join(' · ') }, `win${index}`)
+        children: [daysLabel, span, boundsLabel, bits.join(' · ')].filter(Boolean).join(' · ') }, `win${index}`)
     }),
   ]
   // Exact recoverable values behind a native disclosure: the verified ISO
@@ -15646,12 +15447,12 @@ function NewsOfficial({ official, t }) {
         ? jsx('p', { className: 'wm-news-official', children: t('newsOfficialVerified', official.verified_at) }, 'verified-exact')
         : null,
       ...windows.map((win, index) => {
-        const [daysLabel, span] = windowHead(win)
+        const [daysLabel, span, boundsLabel] = windowHead(win)
         const bits = NEWS_RATE_FIELDS
           .filter(key => win[key] != null)
           .map(key => `${t(NEWS_FIELD_KEYS[key])} ${Number.isFinite(win[key]) ? `$${win[key]}` : '—'}`)
         return jsx('p', { 'data-news-official-exactrow': 'true',
-          children: [daysLabel, span, bits.join(' · ')].filter(Boolean).join(' · ') }, `exact${index}`)
+          children: [daysLabel, span, boundsLabel, bits.join(' · ')].filter(Boolean).join(' · ') }, `exact${index}`)
       }),
     ] }, 'exact'),
   ]
@@ -16900,7 +16701,7 @@ const I18N = {
     budgetTitle: 'Budget guardrails', budgetShort: 'Budget', budgetAdd: 'Add limit', budgetManage: 'Manage limits',
     budgetEstimated: 'Estimated usage value · not billed', budgetActual: 'API expenditure',
     budgetHelp: 'Advisory limits only. Estimated usage value uses catalogue prices, including subscription usage; it is not a bill. API expenditure limits count only estimated actual spend outside a paid membership and need timestamped charge evidence. Fees and allowances are never added. Partial amounts are known subtotals (+), not complete spending. Forecasts need at least three active days, full sample pricing and a fully observed cycle.',
-    budgetSessionHelp: 'Applies to the focused run or recorded conversation, as labelled in the status tooltip. Uses separately recorded catalogue estimates, even when the existing cost mixes gateway figures. Older or unpriced activity stays uncovered; this is never a cash limit.',
+    budgetSessionHelp: 'Session limits use the recorded session’s API-equivalent value. Incomplete evidence cannot confirm that you are within budget.',
     budgetEmpty: 'Choose a monthly spending or estimated usage-value limit, or a session estimate limit.',
     budgetLoading: 'Reading local limits…', budgetFailed: 'Budget data is unavailable. Retry before editing.',
     budgetStale: 'Budget snapshot is stale. Warning colours are paused until a successful refresh.', budgetRetry: 'Retry',
@@ -16990,9 +16791,23 @@ const I18N = {
     meterRecorded: 'Recorded',
     meterPartial: 'Partial',
     scopeFallbackNote: reason => `Session scope unavailable (${reason})`,
-    meterUpdating: 'Updating…',
+    meterUpdating: 'Stale',
+    meterCoverageScope: 'this session',
+    meterUnavailable: 'Session figures unavailable',
+    estimatedUsage: 'Estimated usage value',
+    unpricedWrites: 'Excludes cache writes',
+    unpricedReads: 'Excludes cache reads',
+    unpricedCache: 'Excludes cache charges',
+    meterIncluded: 'Included',
+    meterIncludesPlan: 'Includes plan usage',
+    nativeWriteAssumption: 'We assume the cache write price includes input.',
+    nativeWriteTested: 'In controlled tests, the cache write price included input.',
+    includedUsageNote: 'Included usage adds no extra spend.',
     apiEquivalent: 'API equivalent',
-    sidebarCostPartial: 'partial estimate',
+    estimatedActualCost: 'Estimated spend',
+    actualCost: 'Actual cost',
+    notPublished: 'not published',
+    sidebarCostPartial: 'Partial',
     sidebarEvidenceDetails: 'Evidence details',
     sidebarPartialCoverage: 'Partial coverage',
     sidebarCoveragePercent: value => `${value}% covered`,
@@ -17000,11 +16815,14 @@ const I18N = {
     readBenefitCoverage: (calls, total, tokens) => `${calls} of ${total} calls · ${tokens} read tokens`,
     readBenefitUnavailable: 'Read benefit unavailable for the selected calls.',
     readBenefitExplanation: 'API-equivalent value of recorded cache reads. Not net savings or provider charges.',
-    readBenefitSessionExplanation: 'API-equivalent cache-read benefit for this runtime session. Not net savings or provider charges.',
+    readBenefitSessionExplanation: 'API-equivalent cache-read benefit for this session. Not net savings or provider charges.',
+    readBenefitBilledExplanation: 'Cache-read benefit at provider billed rates. Not net savings.',
+    readBenefitMixedExplanation: 'Cache-read benefit partly at provider billed rates and partly at API-equivalent rates in this period. Not net savings.',
+    readBenefitMixedSessionExplanation: 'Cache-read benefit partly at provider billed rates and partly at API-equivalent rates for this session. Not net savings.',
     usageCompInfo: 'The chart uses recorded input, output and cache-read counts. Cache writes appear only when reported; missing counts are left out.',
     usageWritesUnknown: 'Cache-write tokens are unknown. Chart shares cover known streams only.',
     usageKnownStreams: 'tokens in known streams',
-    costSourceInfo: 'SpendSense prices this conversation from Hermes backend estimates or catalogue $/Mtok rates, depending on what is available. A provider invoice may differ by route, peak pricing or rounding.',
+    costSourceInfo: 'Provider or catalogue rates apply. The invoice may differ.',
     totalTokens: 'Total tokens',
     sinceDate: d => `since ${d}`,
     promptMix: 'Prompt mix',
@@ -17124,7 +16942,7 @@ const I18N = {
     coverageHelpLabel: 'Coverage details',
     coverageScopeRun: 'the current run',
     coverageScopeConversation: 'the recorded conversation',
-    cacheCoverageHelp: (scope, since) => `Coverage is prompt tokens with an exact or estimated cache split ÷ all prompt tokens for ${scope}.${since ? ` Conversation coverage is cumulative since ${since}.` : ''} The ring is cache hit rate: cache reads ÷ split-known prompt tokens. The savings note uses priced-savings coverage, which can differ.`,
+    cacheCoverageHelp: scope => `The ring shows cache reads ÷ all recorded prompt tokens for ${scope}. Read benefit covers only reads with applicable rates.`,
     econFullyPriced: 'Fully priced',
     econNearlyAllPriced: 'Nearly all priced',
     econPricedPct: pct => `${pct}% priced`,
@@ -18005,6 +17823,7 @@ const I18N = {
     originalRates: 'Original (list)',
     billedRatesNote:
       'The provider’s own billed (effective) rates for this account, with the original undiscounted list price for comparison. These are the rates the expenditure estimate uses.',
+    ratesCurrentNote: 'These are current rates. Calls recorded earlier may have been priced at the rates in effect at their recorded times, so this panel may not reproduce the session total.',
     connStatus_live: 'Live',
     connStatus_loading: 'Loading data…',
     connStatus_refreshing: 'Refreshing…',
@@ -18040,21 +17859,17 @@ const I18N = {
     inclEstimatedCache: ' · incl. estimated cache',
     inclPartialCache: ' · incl. partial cache evidence',
     scopeMainCalls: 'main calls',
-    scopeLocalBudget: 'local session budget estimate',
-    scopeLocalConversationEstimate: 'conversation',
-    scopeLocalRunEstimate: 'focused run estimate',
     coverageScopeMainCalls: 'main calls in this focused session',
     coverageScopeLocalConversation: 'this locally recorded conversation; population unverified',
     cacheRateAllCalls: 'all calls',
     cacheRateReportedCalls: 'calls with reported cache evidence',
     sessionEvidenceNote: (scope, read, write, basis) =>
-      `${scope} · cache read ${read} · cache write ${write} · API-equivalent basis ${basis}`,
-    sessionSavingsSourceNote: 'Theoretical API-equivalent estimate from recorded calls in this runtime session; not billed or subscription savings.',
+      `${scope} · cache read ${read} · cache write ${write} · pricing basis ${basis}`,
+    sessionSavingsSourceNote: 'Theoretical API-equivalent estimate from recorded calls in this session; not billed or subscription savings.',
     localEstimateScopeNote: 'Population unverified.',
     savedBackendNote: (read, write, rateScope) =>
       `Backend session valuation · read evidence ${read} · write evidence ${write} · cache-hit denominator ${rateScope}. Theoretical API-equivalent value, not billed or subscription savings.`,
     savedLocalRunNote: () => 'Run population unverified.',
-    costLocalRunNote: 'Focused run estimate · population unverified · not a provider charge or subscription saving.',
     partialCacheEvidence: 'Cache read/write evidence is unknown or partial; this figure may exclude or estimate those tokens.',
     savedUpperBoundNote: 'Qualified upper bound; the sign is preserved.',
     savedLowerBoundNote: 'Qualified lower bound; the sign is preserved.',
@@ -18080,7 +17895,7 @@ const I18N = {
     savedReasonCumulativeRun: 'the live run may span models',
     sessionTokens: 'This session',
     src_backend: 'Hermes backend estimate',
-    src_backend_summary: 'Hermes main-call API-equivalent summary',
+    src_backend_summary: 'Recorded session usage',
     src_bundled: 'estimated from models.dev rates',
     src_foreign: slug => `⚠ rates borrowed from ${slug} — may not match your route`,
     src_fallback: slug => `estimate at ${slug} rates — no exact rate for this route`,
@@ -18351,7 +18166,7 @@ const I18N = {
     settingsModelsHeading: 'Hermes model availability',
     settingsModelsExplain: 'This refresh asks Hermes to refresh the current profile’s model list. Hermes may probe configured provider endpoints using credentials managed by Hermes.',
     settingsModelsDetailHeading: 'How model availability works',
-    settingsAutoRefreshToggle: 'Allow automatic Hermes model-options refresh for live pricing. Off by default; when off, cached options and bundled/offline rates are used, with uncertain routes labelled or left unpriced.',
+    settingsAutoRefreshToggle: 'Allow automatic Hermes model-options refresh for live pricing. Off by default; when off, cached options are used. The session meter always reads the backend session summary and is not affected by this setting.',
     settingsModelsConfirmText: 'This can make authenticated requests to configured providers. Continue with the current Hermes profile?',
     settingsModelsConfirm: 'Confirm model refresh',
     settingsCancel: 'Cancel',
@@ -18446,9 +18261,11 @@ const I18N = {
     externalLinkNote: ' (opens outside SpendSense)',
     aboutSupportNote: 'Voluntary contributions go to WolfMark Ltd. They are not charitable donations and come with no guaranteed rewards or privileges.',
     aboutMoreHeading: 'More information',
-    aboutFaqMismatchQ: 'Why don’t my SpendSense figures match my provider’s usage or billing dashboard?',
-    aboutFaqMismatchA1: 'The windows rarely match. The Desktop figure covers the calendar month to date across every profile in this ledger, while the backend estimate covers timestamped calls for the active profile over the rolling last 30 days at current catalogue rates. Provider dashboards may use a billing cycle, a different timezone, or a subscription allowance period instead.',
-    aboutFaqMismatchA2: 'The money is measured differently too. SpendSense figures are API-equivalent estimates, not payments: captured costs keep the rates applied when recorded, backend values are recalculated estimates, and actual provider charges are not recorded. Calls with missing usage or pricing are reported separately rather than guessed, and provider credits, discounts and subscription billing sit outside this accounting.',
+    aboutFaqMismatchQ: 'Why doesn’t the amount I was charged match SpendSense?',
+    aboutFaqMismatchA1: 'SpendSense estimates what you spent from the requests Hermes recorded. Check that you’re comparing the same account and dates, and that you’re looking at API Expenditure. API Equivalent also includes usage covered by your plan.',
+    aboutFaqMismatchA2: 'For example, Hermes might time out and retry a request. If the provider processes both attempts, it may charge for both even if Hermes records only one.',
+    aboutFaqConnectionQ: 'The pane flicks between Connection error and live after an update. What should I do?',
+    aboutFaqConnectionA: 'Restart Hermes fully and reopen the pane. If Hermes runs as services, restart the desktop backend service as well as the gateway: plugin code loads in the desktop backend, so a gateway restart alone can leave the old code running.',
     aboutFaqEquivalentQ: 'What does API Equivalent mean?',
     aboutFaqEquivalentA: 'API Equivalent is a comparison price: what your recorded tokens would cost at published pay-as-you-go API rates. It includes subscription-covered usage, so it answers “what would this have cost without the plan?” — handy when judging whether a membership is worth keeping. It is never money you spent and never a provider bill.',
     aboutFaqExpenditureQ: 'What does API Expenditure mean?',
@@ -18780,7 +18597,7 @@ const I18N = {
     budgetTitle: '预算护栏', budgetShort: '预算', budgetAdd: '添加限额', budgetManage: '管理限额',
     budgetEstimated: '估算用量价值 · 非账单', budgetActual: 'API 支出',
     budgetHelp: '仅提供建议，不阻止调用。估算用量价值按目录价格计算，包括订阅用量，并非账单。API 支出限额仅统计未被付费会员覆盖的估计实际支出，需要带时间戳的费用证据。会员费和额度不会相加。部分金额为已知小计（+），不是完整支出。预测需要至少三个活跃日、样本定价完整且完整观察当前周期。',
-    budgetSessionHelp: '适用于状态栏提示中标明的当前运行或已记录会话。使用独立记录的目录估算，即使原费用混有网关数据也不影响。旧数据和未定价活动保持未知。这不是现金支出限额。',
+    budgetSessionHelp: '会话限额使用已记录会话的 API 等值。证据不完整时无法确认是否在预算内。',
     budgetEmpty: '设置月度支出或估算用量价值限额，也可设置会话估算限额。',
     budgetLoading: '正在读取本地限额…', budgetFailed: '预算数据不可用。编辑前请重试。',
     budgetStale: '预算快照已过期。成功刷新前暂停警告着色。', budgetRetry: '重试',
@@ -18870,9 +18687,23 @@ const I18N = {
     meterRecorded: '已记录',
     meterPartial: '部分',
     scopeFallbackNote: reason => `会话范围不可用（${reason}）`,
-    meterUpdating: '更新中…',
+    meterUpdating: '上次更新',
+    meterCoverageScope: '当前会话',
+    meterUnavailable: '暂无可用的会话数据',
+    estimatedUsage: '估算用量价值',
+    unpricedWrites: '未计缓存写入',
+    unpricedReads: '未计缓存读取',
+    unpricedCache: '未计缓存费用',
+    meterIncluded: '套餐内',
+    meterIncludesPlan: '含套餐内用量',
+    nativeWriteAssumption: '估算假设缓存写入价格已包含输入费用。',
+    nativeWriteTested: '在对照测试中，缓存写入价格已包含输入费用。',
+    includedUsageNote: '套餐内用量不产生额外支出。',
     apiEquivalent: 'API 等值',
-    sidebarCostPartial: '部分估算',
+    estimatedActualCost: '实际费用估算',
+    actualCost: '实际费用',
+    notPublished: '未公布',
+    sidebarCostPartial: '部分',
     sidebarEvidenceDetails: '证据详情',
     sidebarPartialCoverage: '部分覆盖',
     sidebarCoveragePercent: value => `覆盖率 ${value}%`,
@@ -18880,11 +18711,14 @@ const I18N = {
     readBenefitCoverage: (calls, total, tokens) => `${total} 次调用中 ${calls} 次 · ${tokens} 个读取令牌`,
     readBenefitUnavailable: '所选调用的读取收益不可用。',
     readBenefitExplanation: '已记录缓存读取的 API 等值。不代表净节省或服务商费用。',
-    readBenefitSessionExplanation: '当前运行会话的 API 等值缓存读取收益。不代表净节省或服务商费用。',
+    readBenefitSessionExplanation: '当前会话的 API 等值缓存读取收益。不代表净节省或服务商费用。',
+    readBenefitBilledExplanation: '按服务商实际费率计算的缓存读取收益。不代表净节省。',
+    readBenefitMixedExplanation: '该期间缓存读取收益部分按服务商实际费率、部分按 API 等值计算。不代表净节省。',
+    readBenefitMixedSessionExplanation: '当前会话缓存读取收益部分按服务商实际费率、部分按 API 等值计算。不代表净节省。',
     usageCompInfo: '图表使用已记录的输入、输出和缓存读取计数。仅在有报告时纳入缓存写入；缺失计数不会补为零。',
     usageWritesUnknown: '缓存写入令牌数未知。图表比例仅涵盖已知数据。',
     usageKnownStreams: '已知类别中的令牌',
-    costSourceInfo: 'SpendSense 按 Hermes 后端估算或目录单价（$/百万令牌）为本次对话计价，具体取决于可用数据。实际账单可能因线路、峰谷价或取整而不同。',
+    costSourceInfo: 'SpendSense 按会话记录及适用的供应商或目录单价计价。实际账单可能因线路、峰谷价或取整而不同。',
     totalTokens: '总令牌',
     sinceDate: d => `自 ${d} 起`,
     promptMix: '提示词构成',
@@ -19007,7 +18841,7 @@ const I18N = {
     coverageHelpLabel: '覆盖率说明',
     coverageScopeRun: '本轮',
     coverageScopeConversation: '当前对话',
-    cacheCoverageHelp: (scope, since) => `覆盖率 = ${scope}中具有精确或估算缓存拆分的提示词令牌 ÷ 全部提示词令牌。${since ? `对话覆盖率从 ${since} 起累计。` : ''}圆环表示缓存命中率：缓存读取令牌 ÷ 拆分已知的提示词令牌。节省说明使用的是可定价净节省覆盖率，因此两者可能不同。`,
+    cacheCoverageHelp: scope => `圆环表示${scope}的缓存读取令牌 ÷ 全部已记录提示词令牌。读取收益仅涵盖有适用价格的读取。`,
     econSpanDays: n => `过去 ${n} 天内`,
     econPerMonth: money => `${money}/月`,
     econApiUsage: 'API 等值用量',
@@ -19825,21 +19659,17 @@ const I18N = {
     inclEstimatedCache: ' · 含估算缓存',
     inclPartialCache: ' · 含部分缓存证据',
     scopeMainCalls: '主调用',
-    scopeLocalBudget: '本地会话预算估算',
-    scopeLocalConversationEstimate: '对话',
-    scopeLocalRunEstimate: '当前运行估算',
     coverageScopeMainCalls: '此焦点会话中的主调用',
     coverageScopeLocalConversation: '总体分类尚未验证的本地记录对话',
     cacheRateAllCalls: '全部调用',
     cacheRateReportedCalls: '有缓存证据的调用',
     sessionEvidenceNote: (scope, read, write, basis) =>
-      `${scope} · 缓存读取 ${read} · 缓存写入 ${write} · API 等值依据 ${basis}`,
-    sessionSavingsSourceNote: '根据当前运行会话中已记录调用计算的理论 API 等值估算；不是账单费用或订阅节省。',
+      `${scope} · 缓存读取 ${read} · 缓存写入 ${write} · 计价依据 ${basis}`,
+    sessionSavingsSourceNote: '根据当前会话中已记录调用计算的理论 API 等值估算；不是账单费用或订阅节省。',
     localEstimateScopeNote: '主／辅助总体未验证。',
     savedBackendNote: (read, write, rateScope) =>
       `后端会话估值 · 读取证据 ${read} · 写入证据 ${write} · 缓存命中分母 ${rateScope}。理论 API 等值，不是账单费用或订阅节省。`,
     savedLocalRunNote: () => '本轮主／辅助总体未验证。',
-    costLocalRunNote: '当前运行估算 · 主／辅助总体未验证 · 不是供应商费用或订阅节省。',
     partialCacheEvidence: '缓存读取／写入证据未知或部分缺失；此数值可能未包含这些令牌，或使用了估算值。',
     savedUpperBoundNote: '合格上界；保留正负号。',
     savedLowerBoundNote: '合格下界；保留正负号。',
@@ -19876,6 +19706,7 @@ const I18N = {
     originalRates: '原价（目录）',
     billedRatesNote:
       '该账户的供应商实付（有效）费率，并列出未打折的目录原价供比较。支出估算即按此费率计算。',
+    ratesCurrentNote: '显示为当前单价。较早记录的调用可能按其记录时间对应的单价计价，因此本面板可能无法复现会话总金额。',
     connStatus_live: '已连接',
     connStatus_loading: '正在加载数据…',
     connStatus_refreshing: '正在刷新…',
@@ -19894,7 +19725,7 @@ const I18N = {
     connSubError: '无法获取数据',
     sessionTokens: '本次会话',
     src_backend: 'WolfMark 后端估算',
-    src_backend_summary: 'Hermes 主调用 API 等值汇总',
+    src_backend_summary: '会话用量记录',
     src_bundled: '按 models.dev 单价估算',
     src_foreign: slug => `⚠ 借用了 ${slug} 的价格，可能与你的线路不符`,
     src_gateway: '来自网关',
@@ -20225,7 +20056,7 @@ const I18N = {
     settingsModelsHeading: 'Hermes 模型可用性',
     settingsModelsDetailHeading: '模型可用性工作原理',
     settingsModelsExplain: '此刷新会请求 Hermes 刷新当前配置文件的模型列表。Hermes 可能使用其管理的凭据探测已配置的供应商端点。',
-    settingsAutoRefreshToggle: '允许自动刷新 Hermes 模型选项以支持实时计价。默认关闭；关闭时使用缓存选项与内置/离线单价，不确定的线路会明确标注或保持未定价。',
+    settingsAutoRefreshToggle: '允许自动刷新 Hermes 模型选项以支持实时计价。默认关闭；关闭时使用缓存选项。此设置不影响会话计量器，会话计量器始终读取后端会话汇总。',
     settingsModelsConfirmText: '这可能向已配置的供应商发起认证请求。继续使用当前 Hermes 配置文件吗？',
     settingsModelsConfirm: '确认刷新模型',
     settingsCancel: '取消',
@@ -20320,9 +20151,11 @@ const I18N = {
     externalLinkNote: '（在 SpendSense 外部打开）',
     aboutSupportNote: '自愿赞助将支付给 WolfMark Ltd。这不是慈善捐赠，不附带任何保证的回报或特权。',
     aboutMoreHeading: '更多信息',
-    aboutFaqMismatchQ: '为什么 SpendSense 的数据与服务商的用量或账单面板对不上？',
-    aboutFaqMismatchA1: '统计口径常常不同。桌面数据覆盖本日历月至今、此账本中所有配置文件；后端估算仅涵盖当前配置文件滚动 30 天内带时间戳的调用，按当前目录价格计算。而服务商面板可能按账单周期、不同时区或订阅额度周期统计。',
-    aboutFaqMismatchA2: '金额的计量方式也不同。SpendSense 数据是 API 等值估算，而非实际付款：已捕获成本保留记录时的单价，后端数值为重算估算，且不记录实际服务商费用。缺失用量或价格的调用会单独报告而不猜测；服务商的抵扣、折扣与订阅计费不在此记账范围内。',
+    aboutFaqMismatchQ: '为什么实际扣费与 SpendSense 显示的金额不同？',
+    aboutFaqMismatchA1: 'SpendSense 根据 Hermes 记录的请求估算支出。请确认比较的是同一账户、同一时段的 API 支出。API 等值还包括套餐内的用量。',
+    aboutFaqMismatchA2: '例如，Hermes 等待响应超时后可能会重试。如果服务商处理了两次请求，即使 Hermes 只记录了一次，服务商也可能收取两次费用。',
+    aboutFaqConnectionQ: '更新后，面板在“连接错误”和实时之间闪烁，该怎么办？',
+    aboutFaqConnectionA: '请完全重启 Hermes，并重新打开面板。如果 Hermes 以服务方式运行，请同时重启桌面后端服务和网关：插件代码在桌面后端加载，因此仅重启网关可能会让旧代码继续运行。',
     aboutFaqEquivalentQ: 'API 等值是什么意思？',
     aboutFaqEquivalentA: 'API 等值是一个比价：您已记录的 token 按已发布的按量付费 API 单价计算会是多少。它包含订阅覆盖的用量，回答的是“如果没有这个套餐要花多少？”——适合用来判断某个会员是否值得保留。它从来不是您实际花的钱，也不是服务商账单。',
     aboutFaqExpenditureQ: 'API 支出是什么意思？',
@@ -20874,7 +20707,6 @@ export const __test = {
   daysAgoKey,
   dayKey,
   emptyLedger,
-  liveScope,
   enqueueUsage,
   findPricing,
   providerMatches,
@@ -20900,7 +20732,7 @@ export const __test = {
   readUsage, cacheCoverage, cacheCoverageDetail, cacheCoverageLine, localCacheEvidence,
   resolveRates,
   summarize,
-  sessionSummaryQuery, sessionSavingsState, backendSummaryBucket, sessionGuardrailValue,
+  sessionSummaryQuery, sessionSavingsState, backendSummaryBucket,
   Meter, MeterHeader, CostKpi, TokenComposition, CacheGauge, RatesPanel, MeterEmpty, InfoTip, infoTipPlacement, LedgerSafetyNotice,
   useStableLive, mergeStableLive, stableLive, stableLiveRetentionKey, resetStableLive, meterPresence, compositionShares,
   $ratesOpen, $infoOpen, METER_CSS, RING_R, RING_C,

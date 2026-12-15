@@ -32,13 +32,29 @@ i18nBackend.t = t
 const b = (extra = {}) => ({ id: 'session', label: 'Session estimate', amount: 1, currency: 'USD', enabled: true, scope: 'session',
   measurement: 'api_equivalent', provider: '', model: '', thresholds: [50, 80, 100], cycle_day: 1, timezone: 'UTC', ...extra })
 let payload, requestError, requests = []
-let responder
+let responder, sessionResponse
+const backend = (amount, basis = 'exact', write = 'reported') => ({
+  ok: true, session_id: 'conversation', population: { requested: 'all', satisfied: true },
+  totals: { calls: 3, input_tokens: 10, cache_read_tokens: 20, cache_write_tokens: 0, output_tokens: 4,
+    prompt_tokens: 30, cache_read_state: 'reported', cache_write_state: write },
+  valuation: { billing: ['charged'], api_expenditure_usd: .014, api_expenditure_basis: 'exact',
+    api_equivalent_usd: amount, api_equivalent_basis: basis }
+})
+async function refreshSession(value) {
+  sessionResponse = value
+  await React.act(async () => { await queryClient.invalidateQueries({ queryKey: ['spendsense', 'session-summary'] }) })
+  await flush()
+}
 const events = new Map(), intervals = []
 plugin.register({
   rest: async (path, options = {}) => {
     requests.push({ path, ...options })
     if (responder) return responder(path, options)
     if (requestError) throw requestError
+    if (path.startsWith('/session/summary?')) {
+      if (!sessionResponse) throw new Error('offline')
+      return sessionResponse
+    }
     return payload
   }, storage: { get: (_key, fallback) => fallback, set() {}, delete() {} }, register() {}, onDispose() {},
   onEvent(name, fn) { events.set(name, fn) }, setInterval(fn, ms) { intervals.push({ fn, ms }) }, i18n: { register() {} }, os: {}
@@ -53,6 +69,7 @@ const reset = async () => {
     host.state.focusedSessionId.set(null); host.state.focusedStoredSessionId.set(null); host.state.focusedUsage.set(null)
     T.$budgetDraft.set(null); T.$budgetNotice.set(null); T.$budgetBusy.set(null)
   })
+  T.resetStableLive(); sessionResponse = null
   payload = { ok: true, budgets: [b()], statuses: [], rev: 'r1' }
 }
 after(async () => { await reset(); queryClient.clear() })
@@ -85,23 +102,24 @@ test('catalogue estimates remain independent of gateway cost and survive usage d
 })
 
 test('actual Chip updates informational, amber and red on live session activity', async () => {
-  await reset(); await usage(400000)
+  await reset(); await usage(9000000)
+  sessionResponse = backend(.4)
   const el = await mount(T.Chip)
   let amount = () => el.querySelector('[data-session-budget]')
   assert.equal(amount().dataset.sessionBudget, 'normal')
   assert.equal(amount().textContent, T.fmtUsd(.4))
-  await usage(500000)
+  await refreshSession(backend(0.5))
   assert.equal(amount().dataset.sessionBudget, 'info')
-  await usage(800000)
+  await refreshSession(backend(0.8))
   assert.equal(amount().dataset.sessionBudget, 'warning')
   assert.equal(amount().style.color, 'var(--ui-warning)')
   assert.match(amount().getAttribute('aria-label'), /Estimated usage value · not billed/)
   assert.match(amount().getAttribute('aria-label'), /80%/)
-  await usage(1000000)
+  await refreshSession(backend(1.0))
   assert.equal(amount().dataset.sessionBudget, 'exceeded')
   assert.equal(amount().style.color, 'var(--ui-error)')
   assert.equal(amount().textContent, T.fmtUsd(1))
-  assert.match(el.querySelector('[title]').title, /conversation/i)
+  assert.match(el.querySelector('[title]').title, /this session/i)
   assert.equal(el.querySelectorAll('button').length, 1)
 })
 
@@ -123,46 +141,71 @@ test('legacy, unpriced, unknown-rate and cross-gateway activity never become com
   assert.equal(T.usageValueDelta(null, writes, { ...good, rates: retentionRates }).usageValueMissing, 100)
   assert.equal(T.usageValueDelta(null, writes, { ...good, rates: { ...retentionRates, cacheWriteRates: [{ rate: 2 }] } }).usageValuePriced, 100)
   await usage(800000)
-  const live = { guardrailValue: T.$ledger.get().sessions.conversation }
-  assert.equal(T.sessionBudgetStatus(live, [b()]).level, 'warning')
+  const el = await mount(T.Chip)
+  assert.equal(el.querySelector('[data-session-budget]').dataset.sessionBudget, 'unavailable')
   await React.act(async () => $testConnectionId.set('gateway-b'))
-  assert.equal(T.sessionBudgetStatus(live, [b()]).level, 'unavailable')
+  await flush()
+  assert.doesNotMatch(el.textContent, /0\.800/)
 })
 
 test('partial estimates prove reached thresholds but cannot claim within limit', async () => {
   await reset(); await usage(800000)
-  const bucket = { ...T.$ledger.get().sessions.conversation, usageValueMissing: 1000 }
-  const partial = T.sessionBudgetStatus({ guardrailValue: bucket }, [b()])
+  const bucket = { amount: .8, partial: true }
+  const partial = T.sessionBudgetStatus({ sessionBudgetValue: bucket }, [b()])
   assert.equal(partial.level, 'warning')
   assert.equal(T.sessionBudgetFigure(partial), T.fmtUsd(partial.spend),
     'rule 62: a partial session subtotal renders bare in the taskbar')
   assert.doesNotMatch(T.budgetTooltip(partial, key => key), /\+/,
     'the tooltip must not append a coverage marker either')
-  const complete = T.sessionBudgetStatus({ guardrailValue: T.$ledger.get().sessions.conversation }, [b()])
+  const complete = T.sessionBudgetStatus({ sessionBudgetValue: { amount: .8, partial: false } }, [b()])
   assert.equal(T.sessionBudgetFigure(complete), T.fmtUsd(complete.spend))
-  assert.equal(T.sessionBudgetStatus({ guardrailValue: bucket }, [b({ amount: 10 })]).level, 'unavailable')
-  assert.equal(T.sessionBudgetStatus({ guardrailValue: bucket }, [b({ enabled: false })]), null)
+  assert.equal(T.sessionBudgetStatus({ sessionBudgetValue: bucket }, [b({ amount: 10 })]).level, 'unavailable')
+  assert.equal(T.sessionBudgetStatus({ sessionBudgetValue: bucket }, [b({ enabled: false })]), null)
 })
 
-test('a main-call display keeps independently scoped local session-budget evidence', () => {
-  const history = { usageValueVersion: 2, usageValueScope: T.membershipScopeNow(),
-    usageValueCost: 1, usageValuePriced: 100, usageValueMissing: 0,
-    usageValueCallsTracked: 1, usageValueMissingCalls: 0,
-    input: 100, output: 0, cacheRead: 0, cacheWrite: 0, calls: 1 }
-  const snapshot = { ...history, usageValueCost: .25 }
-  const selected = T.sessionGuardrailValue(history, { runtime: { guardrail: snapshot } }, 'runtime')
-  assert.strictEqual(selected, history, 'a recorded conversation guardrail keeps its established scope')
-  assert.equal(T.sessionBudgetStatus({ guardrailValue: selected }, [b({ amount: .5 })]).level, 'exceeded',
-    'the local budget threshold does not use or disappear behind backend main-call valuation')
-  assert.strictEqual(T.sessionGuardrailValue(null, { runtime: { guardrail: snapshot } }, 'runtime'), snapshot,
-    'when no conversation ledger exists the focused runtime snapshot remains available')
-  assert.strictEqual(T.sessionGuardrailValue({ input: 50, calls: 1 },
-    { runtime: { guardrail: snapshot } }, 'runtime'), snapshot,
-    'a trusted current-scope runtime guardrail survives an unclassified legacy conversation')
+test('session budgets reject local costs, missing equivalent and unverified coverage', async () => {
+  await reset(); await usage(950000)
+  const el = await mount(T.Chip)
+  const chip = () => el.querySelector('[data-session-budget]')
+  assert.equal(chip().dataset.sessionBudget, 'unavailable')
+  assert.equal(chip().textContent, t('noPrice'))
+  await refreshSession(backend(null))
+  assert.equal(chip().textContent, t('noPrice'), 'charged spend must not replace equivalent')
+  for (const summary of [backend(.2, 'estimated'), backend(.2, 'exact', 'unknown')]) {
+    await refreshSession(summary)
+    assert.equal(chip().dataset.sessionBudget, 'unavailable')
+    assert.equal(chip().textContent, T.fmtUsd(.2))
+  }
+  await refreshSession(backend(0))
+  assert.equal(chip().dataset.sessionBudget, 'normal')
+})
+
+test('chip and panel retain only matching stale backend value and recover together', async () => {
+  await reset(); await usage(950000)
+  sessionResponse = backend(.6)
+  const el = await mount(T.Chip)
+  const panel = await mount(T.BudgetPanel)
+  const chip = () => el.querySelector('[data-session-budget]')
+  assert.equal(chip().textContent, T.fmtUsd(.6))
+  assert.match(panel.textContent, /60%/)
+  await refreshSession(null)
+  assert.match(el.textContent, /Stale/)
+  assert.match(panel.textContent, /Stale/)
+  assert.equal(chip().dataset.sessionBudget, 'unavailable')
+  assert.equal(chip().textContent, T.fmtUsd(.6))
+  await refreshSession(backend(.9))
+  assert.equal(chip().dataset.sessionBudget, 'warning')
+  assert.match(panel.textContent, /90%/)
+  sessionResponse = null
+  await React.act(async () => { host.state.focusedSessionId.set('different'); host.state.focusedStoredSessionId.set(null) })
+  await flush()
+  assert.equal(chip().textContent, t('noPrice'))
+  assert.doesNotMatch(panel.textContent, /90%/)
 })
 
 test('failed refresh keeps content and neutralises session and monthly warning colours', async () => {
   await reset(); await usage(800000)
+  sessionResponse = backend(.8)
   payload.budgets.push(b({ id: 'monthly', scope: 'total' }))
   payload.statuses = [{ id: 'monthly', budget: payload.budgets[1], spend: 1, percentage: 100, complete: true, level: 'exceeded' }]
   const el = await mount(T.Chip)
@@ -199,6 +242,7 @@ test('budget management renders labelled modes and sends a revision-checked crea
 test('dismissal, delete and edit use identity-scoped revision writes', async () => {
   await reset()
   const monthly = b({ id: 'monthly', scope: 'total' })
+  T.resetStableLive(); sessionResponse = null
   payload = { ok: true, budgets: [monthly], rev: 'current', statuses: [{ id: 'monthly', budget: monthly,
     level: 'warning', complete: true, spend: .8, percentage: 80, budget_rev: 'budget-r1', cycle: { id: 'cycle', start: '2026-11-01', end: '2026-12-01' },
     coverage: { calls: 4, measured_calls: 4 }, forecast: { available: false, reason: 'insufficient_days' } }] }
@@ -216,6 +260,7 @@ test('dismissal, delete and edit use identity-scoped revision writes', async () 
 test('budget cards show an incomplete recorded subtotal without a plus suffix', async () => {
   await reset()
   const monthly = b({ id: 'monthly', scope: 'total' })
+  T.resetStableLive(); sessionResponse = null
   payload = { ok: true, budgets: [monthly], rev: 'r', statuses: [{ id: monthly.id, budget: monthly,
     level: 'warning', complete: false, spend: .8, percentage: 80, cycle: {},
     coverage: { calls: 4, measured_calls: 3 } }] }
@@ -230,6 +275,7 @@ test('both languages cover all guardrail states and render refusal explanations'
   assert.ok(enKeys.length > 50)
   assert.deepEqual(enKeys.sort(), Object.keys(T.I18N.zh).filter(k => k.startsWith('budget')).sort())
   const monthly = b({ scope: 'total', measurement: 'actual_metered' })
+  T.resetStableLive(); sessionResponse = null
   payload = { ok: true, budgets: [monthly], rev: 'r', statuses: [{ id: monthly.id, budget: monthly,
     level: 'unavailable', complete: false, spend: null, cycle: {}, coverage: { calls: 3, measured_calls: 0 },
     forecast: { available: false, reason: 'metered_unavailable' } }] }
@@ -329,7 +375,7 @@ test('subscription OAuth routes can use their own catalogue value without a bill
   const bucket = led.sessions.conversation
   assert.equal(bucket.usageValueCost, .5)
   assert.equal(bucket.usageValueMissing, 0)
-  assert.equal(T.sessionBudgetStatus({ guardrailValue: bucket }, [b()]).level, 'info')
+  assert.equal(T.sessionBudgetStatus({ bucket }, [b()]).level, 'unavailable')
 })
 
 // PR #32 review regressions: reproduce before changing accounting.
@@ -337,15 +383,18 @@ const reviewedApply = (led, usage, pricing = { input: '1', output: '1', cache: '
   T.applyUsage(led, { now: Date.now(), profile: 'default', provider: 'review-provider', sessionId: 'review-run', storedId: 'review-conversation',
     payload: { model: 'review-model', provider: 'review-provider', providers: [{ slug: 'review-provider', pricing: { 'review-model': pricing } }] },
     usage: { model: 'review-model', ...usage }, ...extra })
-const reviewedStatus = led => T.sessionBudgetStatus({ guardrailValue: led.sessions['review-conversation'] }, [b()])
+// These are legacy recorder assertions only. Never feed the ledger into a live budget.
+const recorderPartial = led => {
+  const bucket = led.sessions['review-conversation']
+  return bucket.usageValueVersion !== 2 || !!(bucket.usageValueMissing || bucket.usageValueMissingCalls)
+}
 
 test('review: an unknown zero-token call makes a previously measured conversation partial', async () => {
   await reset()
   let led = reviewedApply(T.emptyLedger(), { input: 100000, output: 0, calls: 1 })
-  assert.equal(reviewedStatus(led).level, 'normal')
+  assert.equal(recorderPartial(led), false)
   led = reviewedApply(led, { input: 100000, output: 0, calls: 2 })
-  assert.equal(reviewedStatus(led).partial, true)
-  assert.equal(reviewedStatus(led).level, 'unavailable')
+  assert.equal(recorderPartial(led), true)
   assert.equal(led.sessions['review-conversation'].usageValueMissingCalls, 1)
   assert.equal(led.snapshots['review-run'].guardrail.usageValueMissingCalls, 1)
 })
@@ -353,8 +402,7 @@ test('review: an unknown zero-token call makes a previously measured conversatio
 test('review: missing output usage cannot be converted into a measured zero', async () => {
   await reset()
   const led = reviewedApply(T.emptyLedger(), { input: 100000, calls: 1 })
-  assert.equal(reviewedStatus(led).partial, true)
-  assert.equal(reviewedStatus(led).level, 'unavailable')
+  assert.equal(recorderPartial(led), true)
 })
 
 test('review: unresolved live context tiers cover neither input nor output-only deltas', async () => {
@@ -363,7 +411,7 @@ test('review: unresolved live context tiers cover neither input nor output-only 
   for (const usage of [{ input: 200000, output: 0, calls: 1 }, { input: 0, output: 200000, calls: 1 }]) {
     const led = reviewedApply(T.emptyLedger(), usage, pricing)
     assert.equal(led.sessions['review-conversation'].usageValuePriced, 0)
-    assert.equal(reviewedStatus(led).level, 'unavailable')
+    assert.equal(recorderPartial(led), true)
   }
 })
 
@@ -372,7 +420,7 @@ test('review: remembered live prices preserve unresolved tier restrictions', asy
   let led = reviewedApply(T.emptyLedger(), { input: 100000, output: 0, calls: 1 }, { input: '1', output: '1', tiers: [{ threshold: 1 }] })
   led = reviewedApply(led, { input: 200000, output: 0, calls: 2 }, null)
   assert.equal(led.sessions['review-conversation'].usageValuePriced, 0)
-  assert.equal(reviewedStatus(led).level, 'unavailable')
+  assert.equal(recorderPartial(led), true)
 })
 
 test('review: missing cache read or write prices never cause a false exceeded warning', async () => {
@@ -383,7 +431,7 @@ test('review: missing cache read or write prices never cause a false exceeded wa
   ]) {
     const led = reviewedApply(T.emptyLedger(), usage, prices)
     assert.equal(led.sessions['review-conversation'].usageValuePriced, 0)
-    assert.equal(reviewedStatus(led).level, 'unavailable')
+    assert.equal(recorderPartial(led), true)
   }
 })
 
@@ -393,7 +441,7 @@ test('review: bundled context-tier models cannot look completely priced at base 
   const led = T.applyUsage(T.emptyLedger(), { sessionId: 'review-run', storedId: 'review-conversation', profile: 'default', provider,
     payload: { model, provider, providers: [] }, usage: { model, input: 300000, output: 0, calls: 1 } })
   assert.equal(led.sessions['review-conversation'].usageValuePriced, 0)
-  assert.equal(reviewedStatus(led).level, 'unavailable')
+  assert.equal(recorderPartial(led), true)
 })
 
 test('review: explicit zero and positive cache prices remain fully supported', async () => {
@@ -401,8 +449,7 @@ test('review: explicit zero and positive cache prices remain fully supported', a
   for (const [read, write] of [['0', '0'], ['.1', '2']]) {
     const led = reviewedApply(T.emptyLedger(), { input: 100000, output: 0, cache_read: 10000, cache_write: 10000, calls: 1 },
       { input: '1', output: '1', cache: read, cache_write: write, tiers: [] })
-    assert.equal(reviewedStatus(led).partial, false)
-    assert.equal(reviewedStatus(led).level, 'normal')
+    assert.equal(recorderPartial(led), false)
     assert.equal(led.sessions['review-conversation'].usageValuePriced, 120000)
   }
 })
@@ -411,15 +458,15 @@ test('review: late usage completes only its current missing call, including a ze
   await reset()
   let led = reviewedApply(T.emptyLedger(), { input: 100000, output: 0, calls: 1 })
   led = reviewedApply(led, { input: 100000, output: 0, calls: 2 })
-  assert.equal(reviewedStatus(led).partial, true)
+  assert.equal(recorderPartial(led), true)
   led = reviewedApply(led, { input: 200000, output: 0, calls: 2 })
-  assert.equal(reviewedStatus(led).partial, false)
+  assert.equal(recorderPartial(led), false)
   assert.equal(led.sessions['review-conversation'].usageValueMissingCalls, 0)
   assert.equal(led.snapshots['review-run'].guardrail.usageValueMissingCalls, 0)
   led = reviewedApply(led, { input: 300000, calls: 3 })
-  assert.equal(reviewedStatus(led).partial, true)
+  assert.equal(recorderPartial(led), true)
   led = reviewedApply(led, { input: 300000, output: 0, calls: 3 })
-  assert.equal(reviewedStatus(led).partial, false, 'explicit final zero output completes reported input usage')
+  assert.equal(recorderPartial(led), false, 'explicit final zero output completes reported input usage')
 })
 
 test('review: later calls and restarts cannot erase earlier missing usage, but real subtotal warnings survive', async () => {
@@ -427,13 +474,13 @@ test('review: later calls and restarts cannot erase earlier missing usage, but r
   let led = reviewedApply(T.emptyLedger(), { input: 800000, output: 0, calls: 1, cost_usd: 500 })
   led = reviewedApply(led, { input: 800000, output: 0, calls: 2, cost_usd: 501 })
   led = reviewedApply(led, { input: 810000, output: 0, calls: 3 })
-  assert.equal(reviewedStatus(led).level, 'warning')
-  assert.equal(reviewedStatus(led).partial, true)
+  assert.ok(led.sessions['review-conversation'].usageValueCost >= .8)
+  assert.equal(recorderPartial(led), true)
   assert.equal(led.sessions['review-conversation'].usageValueMissingCalls, 1)
   led = reviewedApply(led, { input: 10000, output: 0, calls: 1 })
   assert.equal(led.snapshots['review-run'].guardrail.usageValueMissingCalls, 0)
   assert.equal(led.sessions['review-conversation'].usageValueMissingCalls, 1)
-  assert.equal(reviewedStatus(led).level, 'warning')
+  assert.ok(led.sessions['review-conversation'].usageValueCost >= .8)
 })
 
 test('review: partial cache and tier evidence cannot contaminate a previously proved warning', async () => {
@@ -442,8 +489,7 @@ test('review: partial cache and tier evidence cannot contaminate a previously pr
     let led = reviewedApply(T.emptyLedger(), { input: 800000, output: 0, calls: 1 })
     led = reviewedApply(led, { input: 900000, output: 0, cache_read: 1000000, cache_write: 0, calls: 2 }, prices)
     assert.equal(led.sessions['review-conversation'].usageValueCost, .8)
-    assert.equal(reviewedStatus(led).level, 'warning')
-    assert.equal(reviewedStatus(led).partial, true)
+    assert.equal(recorderPartial(led), true)
   }
 })
 
@@ -453,11 +499,10 @@ test('review: old tallies without trustworthy pricing provenance cannot prove co
   const bucket = led.sessions['review-conversation']
   delete bucket.usageValueVersion
   bucket.usageValueCost = 999
-  assert.equal(reviewedStatus(led).level, 'unavailable')
+  assert.equal(recorderPartial(led), true)
   led = reviewedApply(led, { input: 200000, output: 0, calls: 2 })
   assert.equal(led.sessions['review-conversation'].usageValueCost, .1)
-  assert.equal(reviewedStatus(led).level, 'unavailable')
-  assert.equal(reviewedStatus(led).partial, true)
+  assert.equal(recorderPartial(led), true)
 })
 
 test('review: a restarted run can complete its own pending usage without inheriting the old counter baseline', async () => {
@@ -474,7 +519,7 @@ test('review: bundled explicit cache prices and remembered flat rates stay usabl
   const model = 'claude-opus-5', provider = 'github-copilot'
   const led = T.applyUsage(T.emptyLedger(), { sessionId: 'review-run', storedId: 'review-conversation', profile: 'default', provider,
     payload: { model, provider, providers: [] }, usage: { model, input: 10000, output: 0, cache_read: 10000, cache_write: 10000, calls: 1 } })
-  assert.equal(reviewedStatus(led).partial, false)
+  assert.equal(recorderPartial(led), false)
   assert.equal(led.sessions['review-conversation'].usageValuePriced, 30000)
   assert.ok(Math.abs(led.sessions['review-conversation'].usageValueCost - .1175) < 1e-9)
   let flat = reviewedApply(T.emptyLedger(), { input: 100000, output: 0, calls: 1 })
@@ -483,7 +528,7 @@ test('review: bundled explicit cache prices and remembered flat rates stay usabl
   assert.equal(remembered.usageCacheKnown, true)
   assert.equal(remembered.usageWriteKnown, true)
   flat = reviewedApply(flat, { input: 200000, output: 0, calls: 2 }, null)
-  assert.equal(reviewedStatus(flat).partial, false)
+  assert.equal(recorderPartial(flat), false)
   assert.equal(flat.sessions['review-conversation'].usageValueCost, .2)
 })
 
@@ -502,14 +547,14 @@ test('review: backend tier and provisional cache evidence is preserved without d
     assert.equal(resolved.origin, 'backend')
     assert.equal(resolved.rates.usagePriceSource, 'official_verified')
     const led = reviewedApply(T.emptyLedger(), scenario.usage, null, { provider, payload: { model: 'review-model', provider, providers: [] } })
-    assert.equal(reviewedStatus(led).partial, scenario.partial)
+    assert.equal(recorderPartial(led), scenario.partial)
   }
 })
 
 test('review: a coalesced multi-call reading cannot manufacture a proved warning at one current-model rate', async () => {
   await reset()
   const led = reviewedApply(T.emptyLedger(), { input: 2000000, output: 0, calls: 2 })
-  assert.equal(reviewedStatus(led).level, 'unavailable')
+  assert.equal(recorderPartial(led), true)
   assert.equal(led.sessions['review-conversation'].usageValuePriced, 0)
 })
 

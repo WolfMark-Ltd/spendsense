@@ -66,8 +66,20 @@ const storageSets = []
 const intervals = new Set()
 // Pre-seeded storage values, read when plugin.register() runs.
 const storageSeed = {}
+const sessionFixture = (path, extra = {}) => ({
+  ok: true, session_id: new URL(path, 'http://localhost').searchParams.get('session_id'),
+  recorded_model: 'gpt-4o', recorded_provider: 'openai',
+  population: { requested: 'all', satisfied: true },
+  totals: { calls: 2, input_tokens: 1200, cache_read_tokens: 4800, cache_write_tokens: 120,
+    output_tokens: 300, prompt_tokens: 6120, cache_read_state: 'reported', cache_write_state: 'reported' },
+  valuation: { billing: ['charged'], api_expenditure_usd: .021, api_expenditure_basis: 'exact',
+    api_equivalent_usd: .123, api_equivalent_basis: 'exact', read_benefit_usd: .004,
+    read_benefit_basis: 'billed', read_benefit_calls: 2, read_benefit_tokens: 4800 },
+  ...extra
+})
+const fixtureRest = async path => path.startsWith('/session/summary?') ? sessionFixture(path) : { ok: true }
 const makeCtx = () => ({
-  rest: async () => ({ ok: true }),
+  rest: fixtureRest,
   storage: {
     get: (k, d) => (k in storageSeed ? storageSeed[k] : d),
     set: (k, v) => { storageSets.push([k, v]) },
@@ -102,6 +114,7 @@ const histBucket = (over = {}) => ({
 })
 
 const resetHost = () => {
+  T.setRest(fixtureRest)
   host.state.focusedSessionId.set(null)
   host.state.focusedStoredSessionId.set(null)
   host.state.focusedUsage.set(null)
@@ -179,9 +192,8 @@ test('live usage renders all five sections with labelled values', async () => {
   assert.equal(cards.length, 4, 'cost, composition, gauge and rates cards render')
   const figure = container.querySelector('.wm-kpi-figure')
   assert.ok(figure && figure.textContent !== '—', `cost figure renders: ${figure?.textContent}`)
-  assert.equal(container.querySelector('.wm-scope-chip').textContent, 'scopeLocalRunEstimate',
-    'the run is the fallback before a conversation record exists')
-  assert.match(container.textContent, /apiEquivalent/)
+  assert.equal(container.querySelector('.wm-scope-chip').textContent, 'scopeSession')
+  assert.match(container.textContent, /estimatedActualCost/)
   assert.match(container.textContent, /promptMix/)
   const legendValues = [...container.querySelectorAll('.wm-legend-value')].map(el => el.textContent)
   assert.ok(legendValues.includes('1.2k'), `fresh input labelled: ${legendValues}`)
@@ -205,7 +217,8 @@ test('a transient gap keeps every section mounted and marks the reading stale', 
   const figureBefore = container.querySelector('.wm-kpi-figure').textContent
   assert.equal(before.cards.length, 4)
 
-  // The stream drops: same session, briefly no reading.
+  T.setRest(async () => { throw new Error('offline') })
+  await React.act(async () => queryClient.invalidateQueries())
   host.state.focusedUsage.set(null)
   await flush()
   const during = sectionsOf(container)
@@ -216,7 +229,8 @@ test('a transient gap keeps every section mounted and marks the reading stale', 
   assert.equal(container.querySelector('.wm-kpi-figure').textContent, figureBefore,
     'the retained figure does not flash to a placeholder')
 
-  // The stream returns with bigger counters.
+  T.setRest(fixtureRest)
+  await React.act(async () => queryClient.invalidateQueries())
   host.state.focusedUsage.set(liveUsage({ input: 2400, calls: 3 }))
   await flush()
   const afterGap = sectionsOf(container)
@@ -226,184 +240,123 @@ test('a transient gap keeps every section mounted and marks the reading stale', 
   assert.match(container.textContent, /meterLive/)
 })
 
-test('a recorded conversation stays selected when the current run has larger totals', async () => {
+test('completed and reopened sessions keep the same meter despite contradictory local totals', async () => {
   resetHost()
-  host.state.focusedSessionId.set('s1')
-  host.state.focusedStoredSessionId.set('stored-1')
-  const firstAt = Date.UTC(2026, 10, 17, 18, 6)
-  const ledger = T.emptyLedger()
-  ledger.sessions['stored-1'] = histBucket({
-    input: 200, output: 100, cacheRead: 50, cacheWrite: 0, calls: 1,
-    pricedTokens: 350, unpricedTokens: 0, cost: 0.001,
-    sources: { bundled: 350 }, netSavingsPrompt: 250, netSavings: 0.0001,
-    firstAt,
-  })
-  T.$ledger.set(ledger)
-  host.state.focusedUsage.set(liveUsage())
+  host.state.focusedSessionId.set('runtime')
+  host.state.focusedStoredSessionId.set('saved')
+  const led = T.emptyLedger()
+  led.sessions.saved = histBucket({ calls: 999, cost: 999, provider: 'wrong' })
+  T.$ledger.set(led)
+  host.state.focusedUsage.set(liveUsage({calls: 700, cost_usd: 99}))
   const container = await renderMeter()
   await flush()
-  const before = sectionsOf(container)
-  const figureEl = container.querySelector('.wm-kpi-figure')
-  assert.equal(figureEl.textContent, '$0.0010', 'the cost figure renders bare with no qualifier')
-  assert.equal(figureEl.querySelector('[data-certainty]'), null,
-    'rule 62: no certainty pill beside the figure')
-  assert.doesNotMatch(figureEl.textContent, /[+≈]/, 'no legacy figure markers survive')
-  const figureBefore = figureEl.textContent
-  assert.match(container.querySelector('.wm-kpi-source').textContent, /apiEquivalent/)
-  assert.doesNotMatch(container.querySelector('.wm-kpi-source').textContent, /sidebarCostPartial/)
-  assert.match(await openTip(container, 'cost-source'), /localEstimateScopeNote/)
-  assert.match(await openTip(container, 'cost-source'), /coverageUnknownNote/,
-    'the coverage gap stays in the existing info control')
-  assert.deepEqual([...container.querySelectorAll('.wm-kpi-metrics .wm-metric-value')]
-    .map(el => el.textContent), ['350', '1'])
-  assert.equal(container.querySelector('.wm-scope-chip').textContent, 'scopeLocalConversationEstimate')
-  assert.ok(container.querySelector('.wm-kpi-since'), 'conversation period remains visible')
-  const savedBefore = container.querySelector('[data-kind="saved"] .wm-metric-value').textContent
-  assert.equal(savedBefore, '—', 'a local net-savings estimate is not shown as cache-read benefit')
-
-  host.state.focusedUsage.set(liveUsage({ input: 2400, calls: 3 }))
-  await flush()
-  assert.equal(container.querySelector('.wm-scope-chip').textContent, 'scopeLocalConversationEstimate')
-  assert.equal(container.querySelector('.wm-kpi-figure').textContent, figureBefore)
-  assert.deepEqual([...container.querySelectorAll('.wm-kpi-metrics .wm-metric-value')]
-    .map(el => el.textContent), ['350', '1'])
-  assert.equal(container.querySelector('[data-kind="saved"] .wm-metric-value').textContent, savedBefore)
-  assert.ok(container.querySelector('.wm-kpi-since'), 'conversation period remains visible on later calls')
-
+  const cards = sectionsOf(container).cards
+  const figures = () => cards.map(node => node.textContent)
+  const before = figures()
+  assert.equal(container.querySelector('.wm-kpi-figure').textContent, '$0.021')
+  assert.doesNotMatch(container.textContent, /999|wrong|scopeLocal|scopeConversation/)
   host.state.focusedUsage.set(null)
   await flush()
-  const during = sectionsOf(container)
-  assert.equal(during.head, before.head, 'header node is retained')
-  assertSameCards(during.cards, before.cards, 'all four cards keep their DOM nodes')
-  assert.equal(container.querySelector('.wm-kpi-figure').textContent, figureBefore,
-    'the conversation figure remains stable during a stream gap')
-  assert.match(container.textContent, /meterUpdating/, 'the retained reading is stale')
-  assert.ok(container.querySelector('.wm-meter-sections.wm-stale'), 'stale readings are dimmed')
-  assert.equal(container.querySelector('.wm-scope-chip').textContent, 'scopeLocalConversationEstimate')
-  assert.equal(container.querySelector('[data-kind="saved"] .wm-metric-value').textContent, savedBefore)
-  assert.ok(container.querySelector('.wm-kpi-since'), 'conversation period survives the gap')
-
-  host.state.focusedUsage.set(liveUsage({ input: 2400, calls: 3 }))
+  assert.match(container.textContent, /meterRecorded/)
+  assertSameCards(sectionsOf(container).cards, cards, 'completion')
+  assert.deepEqual(figures(), before)
+  host.state.focusedSessionId.set('reopened')
   await flush()
-  assertSameCards(sectionsOf(container).cards, before.cards, 'cards survive the round trip')
-  assert.doesNotMatch(container.textContent, /meterUpdating/)
-  assert.match(container.textContent, /meterLive/)
-  assert.equal(container.querySelector('.wm-scope-chip').textContent, 'scopeLocalConversationEstimate')
-  assert.equal(container.querySelector('.wm-kpi-figure').textContent, figureBefore)
-  assert.equal(container.querySelector('[data-kind="saved"] .wm-metric-value').textContent, savedBefore)
-  assert.ok(container.querySelector('.wm-kpi-since'), 'conversation period survives the round trip')
+  assert.deepEqual(sectionsOf(container).cards.map(node => node.textContent), before)
 })
 
-test('a model change updates the header without remounting sections', async () => {
+test('an unavailable new session never inherits the last verified reading', async () => {
   resetHost()
-  host.state.focusedSessionId.set('s1')
-  host.state.focusedUsage.set(liveUsage())
-  const container = await renderMeter()
-  await flush()
-  const before = sectionsOf(container)
-  host.state.focusedUsage.set(liveUsage({ model: 'gpt-5' }))
-  await flush()
-  const afterModel = sectionsOf(container)
-  assert.equal(afterModel.head, before.head)
-  assertSameCards(afterModel.cards, before.cards, 'cards survive the model change')
-  assert.equal(container.querySelector('.wm-model').textContent, 'GPT 5')
-  assert.equal(container.querySelector('.wm-model').title, 'gpt-5')
-})
-
-test('a session switch never bleeds the previous reading', async () => {
-  resetHost()
-  host.state.focusedSessionId.set('s1')
-  host.state.focusedUsage.set(liveUsage())
+  host.state.focusedSessionId.set('first')
   const container = await renderMeter()
   await flush()
   assert.ok(container.querySelector('.wm-kpi-figure'))
-
-  host.state.focusedSessionId.set('s2')
-  host.state.focusedUsage.set(null)
+  T.setRest(async () => { throw new Error('offline') })
+  host.state.focusedSessionId.set('second')
   await flush()
   assert.equal(container.querySelector('.wm-kpi-figure'), null)
-  assert.equal(container.querySelector('.wm-meter-sections'), null)
-  assert.match(container.textContent, /empty/)
-  assert.doesNotMatch(container.textContent, /meterUpdating/)
+  assert.match(container.textContent, /meterUnavailable/)
 })
 
-test('recorded conversation figures stay simple while scope details remain available', async () => {
+test('included work leads with a plain equivalent label while qualifiers stay in the tooltip', async () => {
   resetHost()
-  host.state.focusedSessionId.set('runtime-9')
-  host.state.focusedStoredSessionId.set('stored-9')
-  host.state.model.set('gpt-4o')
-  const ledger = T.emptyLedger()
-  ledger.sessions['stored-9'] = histBucket()
-  T.$ledger.set(ledger)
+  host.state.focusedSessionId.set('included')
+  T.setRest(async path => {
+    const payload = sessionFixture(path)
+    Object.assign(payload.valuation, { billing: ['included'], api_expenditure_usd: 0 })
+    return payload
+  })
   const container = await renderMeter()
   await flush()
-  assert.equal(container.querySelector('.wm-kpi-figure').textContent, '$1.23',
-    'the cost figure renders bare with no qualifier')
-  assert.equal(container.querySelector('.wm-kpi-figure [data-certainty]'), null,
-    'rule 62: no certainty pill beside the figure')
-  assert.match(container.querySelector('.wm-kpi-source').textContent, /apiEquivalent/)
-  assert.doesNotMatch(container.querySelector('.wm-kpi-source').textContent, /sidebarCostPartial/)
-  assert.match(await openTip(container, 'cost-source'), /localEstimateScopeNote/)
-  assert.match(await openTip(container, 'cost-source'), /coverageUnknownNote/,
-    'the coverage gap stays in the existing info control')
-  assert.match(container.textContent, /meterRecorded/)
-  assert.match(container.textContent, /scopeLocalConversationEstimate/)
-  const metrics = [...container.querySelectorAll('.wm-metric-value')].map(el => el.textContent)
-  assert.ok(metrics.includes('1.39M'), `total tokens: ${metrics}`)
-  assert.ok(metrics.includes('57'), `calls: ${metrics}`)
-  const ring = container.querySelector('.wm-ring')
-  assert.match(ring.getAttribute('aria-label'), /75%/)
-  const expected = (1000000 / 1328500) * T.RING_C
-  const dash = ring.querySelector('.wm-ring-value').getAttribute('stroke-dasharray')
-  assert.ok(Math.abs(parseFloat(dash) - expected) < 1e-6, `ring arc ${dash} matches 75.27%`)
-  // Compact gauge metrics keep the supported cache-read figure prominent.
-  const stats = container.querySelector('.wm-gauge-stats').textContent
-  assert.doesNotMatch(stats, /coverageLabel|savedGauge|\$0\.50/)
-  assert.equal(container.querySelector('[data-kind="saved"] .wm-metric-value').textContent, '—',
-    'a local net-savings estimate is not presented as the cache-read benefit')
-  assert.match(await openTip(container, 'cache-coverage'), /cacheCoverageHelp/,
-    'coverage scope remains available behind the title tooltip')
-  assert.doesNotMatch(stats, /hitRate/, 'the ring is the only hit-rate display')
+  assert.match(container.textContent, /apiEquivalent/)
+  assert.doesNotMatch(container.textContent, /meterIncluded/)
+  assert.equal(container.querySelector('.wm-kpi-figure').textContent, '$0.123')
+  assert.match(await openTip(container, 'cost-source'), /includedUsageNote/)
+  T.setRest(async path => {
+    const payload = sessionFixture(path)
+    Object.assign(payload.valuation, { api_expenditure_basis: 'incomplete', api_expenditure_reason: 'write_rate_missing' })
+    return payload
+  })
+  host.state.focusedSessionId.set('partial')
+  T.$infoOpen.set(null)
+  await flush()
+  assert.doesNotMatch(container.textContent, /unpricedWrites/)
+  assert.equal(container.querySelector('.wm-kpi-figure').textContent, '$0.021')
+  assert.match(await openTip(container, 'cost-source'), /unpricedWrites/)
 })
 
-test('a cache coverage change redraws the gauge in place', async () => {
+test('published expenditure range keeps both endpoints and uncertain counters qualify the figure', async () => {
   resetHost()
-  host.state.focusedSessionId.set('s1')
-  host.state.focusedUsage.set(liveUsage())
+  host.state.focusedSessionId.set('range')
+  T.setRest(async path => {
+    const payload = sessionFixture(path)
+    if (payload.session_id === 'range') payload.valuation.api_expenditure_usd_high = .045
+    else payload.totals.cache_write_state = 'unknown'
+    return payload
+  })
   const container = await renderMeter()
   await flush()
-  const ringBefore = container.querySelector('.wm-ring')
-  const dashBefore = ringBefore.querySelector('.wm-ring-value').getAttribute('stroke-dasharray')
-  const exactMetrics = [...container.querySelectorAll('.wm-kpi-metrics .wm-metric-value')]
-    .map(el => el.textContent)
-  assert.equal(exactMetrics[0], '6.4k', 'exact totals carry no marker')
-
-  // The gateway now reports a reconstructed percentage instead of counters.
-  host.state.focusedUsage.set({ input: 1000, prompt: 2000, cache_hit_pct: 50, output: 100, calls: 1, model: 'gpt-4o' })
+  assert.equal(container.querySelector('.wm-kpi-figure').textContent, '$0.021–$0.045')
+  host.state.focusedSessionId.set('unknown')
   await flush()
-  const ringAfter = container.querySelector('.wm-ring')
-  assert.equal(ringAfter, ringBefore, 'the ring element is reused')
-  const dashAfter = ringAfter.querySelector('.wm-ring-value').getAttribute('stroke-dasharray')
-  assert.notEqual(dashAfter, dashBefore, 'the arc follows the new hit rate')
-  assert.equal(ringAfter.querySelector('.wm-ring-text').textContent, '50%')
-  assert.equal(ringAfter.getAttribute('aria-label'), 'weightedCacheHit: 50% (estimatedLabel)')
-  assert.ok(ringAfter.querySelector('.wm-ring-value').classList.contains('wm-ring-estimated'),
-    'reconstructed coverage dims the ring')
-  const estMetrics = [...container.querySelectorAll('.wm-kpi-metrics .wm-metric-value')]
-    .map(el => el.textContent)
-  assert.equal(estMetrics[0], '2.1k', `reconstructed totals render bare: ${estMetrics}`)
-  assert.equal(container.querySelector('.wm-kpi-metrics [data-certainty]'), null,
-    'rule 62: no certainty pill on the reconstructed totals')
-  assert.match(await openTip(container, 'prompt-mix'), /partialCacheEvidence/,
-    'the partial streams stay in the composition info control')
-  // Rounded hit percentages cannot establish the backend cache-read benefit.
-  assert.equal(container.querySelector('[data-kind="saved"] .wm-metric-value').textContent, '—')
-  assert.doesNotMatch(container.textContent, /readBenefitUsageLink/)
+  assert.doesNotMatch(container.textContent, /sidebarCostPartial/)
+  assert.match(await openTip(container, 'cost-source'), /sidebarCostPartial/)
+})
 
-  host.state.focusedUsage.set({ input: 1000, prompt: 2000, cache_hit_pct: 50, output: 100, calls: 1, model: 'no-such-model-9z' })
+test('native write assumption stays in pricing detail and mixed plans are visible', async () => {
+  resetHost()
+  host.state.focusedSessionId.set('estimate')
+  T.setRest(async path => {
+    const payload = sessionFixture(path)
+    Object.assign(payload.valuation, { billing: ['charged', 'included'],
+      api_expenditure_basis: 'estimated', native_write_total_assumed: true })
+    return payload
+  })
+  const el = await renderMeter()
   await flush()
-  assert.equal(container.querySelector('[data-kind="saved"] .wm-metric-value').textContent, '—')
+  assert.equal(el.querySelector('.wm-kpi-figure').textContent, '$0.021')
+  assert.doesNotMatch(el.textContent, /meterIncludesPlan/)
+  assert.doesNotMatch(el.textContent, /nativeWriteAssumption|sidebarCostPartial/)
+  const detail = await openTip(el, 'cost-source')
+  assert.match(detail, /nativeWriteAssumption/)
+  assert.match(detail, /meterIncludesPlan/)
+})
 
+test('tested write semantics stay in detail and never turn an estimate into a receipt', async () => {
+  resetHost()
+  host.state.focusedSessionId.set('tested-write')
+  T.setRest(async path => {
+    const payload = sessionFixture(path)
+    Object.assign(payload.valuation, { api_expenditure_basis: 'estimated', native_write_total_tested: true })
+    return payload
+  })
+  const el = await renderMeter()
+  await flush()
+  assert.match(el.textContent, /estimatedActualCost/)
+  assert.doesNotMatch(el.textContent, /nativeWriteTested|nativeWriteAssumption|time out and retry/)
+  const detail = await openTip(el, 'cost-source')
+  assert.match(detail, /nativeWriteTested/)
+  assert.doesNotMatch(detail, /nativeWriteAssumption/)
 })
 
 test('rounded hit-rate residual is unclassified rather than a measured write', () => {
@@ -418,54 +371,23 @@ test('rounded hit-rate residual is unclassified rather than a measured write', (
   assert.equal(shares.prompt, 1000)
 })
 
-test('a partial local conversation keeps coverage details off the sidebar figures', async () => {
+test('a priced zero renders as $0.00 while a partial zero with unpriced remainder stays unavailable', async () => {
   resetHost()
-  host.state.focusedSessionId.set('s1')
-  host.state.focusedStoredSessionId.set('stored-partial')
-  const ledger = T.emptyLedger()
-  // 70% of the prompt tokens carry a priced, known cache split; the cold start
-  // never did. The figure is the measured part, never a complete total.
-  ledger.sessions['stored-partial'] = histBucket({
-    input: 400000, output: 50000, cacheRead: 600000, cacheWrite: 0, calls: 10,
-    pricedTokens: 1050000, unpricedTokens: 0, cost: 1.5,
-    sources: { bundled: 1050000 }, cacheEstimated: false, cacheSource: undefined,
-    cacheCoveredPrompt: 700000, cacheCoveredRead: 600000, cacheExactPrompt: 700000,
-    netSavingsPrompt: 700000, netSavings: 1.5,
-  })
-  T.$ledger.set(ledger)
-  host.state.focusedUsage.set(null)
+  host.state.focusedSessionId.set('free-session')
+  const freePayload = path => {
+    const payload = sessionFixture(path)
+    Object.assign(payload.valuation, { billing: ['charged'], api_expenditure_usd: 0,
+      api_expenditure_basis: 'partial', api_equivalent_usd: 0, api_equivalent_basis: 'exact' })
+    return payload
+  }
+  T.setRest(async path => { const payload = freePayload(path); payload.totals.unpriced_tokens = 0; return payload })
   const container = await renderMeter()
   await flush()
-  assert.equal(container.querySelector('[data-kind="saved"] .wm-metric-value').textContent, '—',
-    'partial local net savings are not substituted for the supported cache-read figure')
-  assert.doesNotMatch(container.querySelector('.wm-gauge-stats').textContent, /\$1\.50/)
-  assert.match(await openTip(container, 'cache-coverage'), /cacheCoverageHelp/,
-    'scope and methodology remain available on demand')
-})
-
-test('a net cache loss renders as a signed figure, not $0.00', async () => {
-  // Greptile P1 on the sidebar surface: the write premium exceeds the read
-  // discount, so the conversation has a real net loss.
-  resetHost()
-  host.state.focusedSessionId.set('s1')
-  host.state.focusedStoredSessionId.set('stored-loss')
-  const ledger = T.emptyLedger()
-  ledger.sessions['stored-loss'] = histBucket({
-    input: 100, output: 10, cacheRead: 200, cacheWrite: 1000, calls: 1,
-    pricedTokens: 1310, unpricedTokens: 0, cost: 0.002,
-    sources: { live: 1310 }, cacheEstimated: false, cacheSource: 'exact',
-    cacheCoveredPrompt: 1300, cacheCoveredRead: 200, cacheExactPrompt: 1300,
-    netSavingsPrompt: 1300, netSavings: -1.25,
-  })
-  T.$ledger.set(ledger)
-  host.state.focusedUsage.set(null)
-  const container = await renderMeter()
+  assert.equal(container.querySelector('.wm-kpi-figure').textContent, '$0.00')
+  T.setRest(async path => { const payload = freePayload(path); payload.totals.unpriced_tokens = 500; return payload })
+  host.state.focusedSessionId.set('partial-zero')
   await flush()
-  const stats = container.querySelector('.wm-gauge-stats')
-  assert.equal(container.querySelector('[data-kind="saved"] .wm-metric-value').textContent, '—',
-    'a local cache loss is not shown as the cache-read benefit')
-  assert.doesNotMatch(stats.textContent, /−\$1\.25/)
-  assert.doesNotMatch(stats.textContent, /\$0\.00/, 'a loss never renders as zero')
+  assert.equal(container.querySelector('.wm-kpi-figure').textContent, '—')
 })
 
 test('an exact backend zero cache-read benefit remains distinct from unavailable', async () => {
@@ -514,7 +436,7 @@ test('a proven session summary renders the cache-read benefit with coverage in i
   T.setRest(async path => {
     requests.push(path)
     if (path.startsWith('/session/summary?')) return {
-      ok: true, session_id: 'summary-session',
+      ok: true, session_id: 'summary-session', recorded_provider: 'openai', recorded_model: 'gpt-4o',
       population: { requested: 'all', satisfied: true, separable: false },
       totals: { calls: 2, input_tokens: 100, output_tokens: 10, prompt_tokens: 200,
         cache_read_tokens: 100, cache_write_tokens: 0,
@@ -551,7 +473,7 @@ test('a proven session summary renders the cache-read benefit with coverage in i
     assert.doesNotMatch(container.textContent, /1 of 1 calls|100 read tokens|readBenefitUsageLink/,
       'coverage details and the Usage link stay out of the normal pane')
     const benefitTip = await openTip(container, 'read-benefit')
-    assert.match(benefitTip, /API-equivalent cache-read benefit for this runtime session/)
+    assert.match(benefitTip, /API-equivalent cache-read benefit for this session/)
     assert.match(benefitTip, /1 of 2 calls · 100 read tokens/)
     assert.match(container.querySelector('.wm-kpi-figure').textContent, /\$0\.0010/)
     // Shared layout rule (#Rates-panel): the panel renders in Session scope
@@ -592,7 +514,7 @@ test('a focused session shows its recorded model and provider, not the host defa
   }
   T.setRest(async path => {
     if (path.startsWith('/session/summary?')) return {
-      ok: true, session_id: 'identity-session',
+      ok: true, session_id: 'identity-session', recorded_provider: 'nous', recorded_model: 'deepseek/deepseek-v4.1-flash-1017',
       population: { requested: 'all', satisfied: true, separable: false },
       totals: { calls: 4, input_tokens: 34300, output_tokens: 514, prompt_tokens: 118100,
         cache_read_tokens: 83800, cache_write_tokens: 0,
@@ -702,35 +624,6 @@ test('an unreported cache-read counter stays unavailable instead of 0%', async (
   }
 })
 
-test('an empty session summary does not present unsupported local net savings', async () => {
-  resetHost()
-  const originalRest = T.getRest()
-  T.setRest(async path => {
-    if (path.startsWith('/session/summary?')) return {
-      ok: true, session_id: 'empty-summary-session',
-      population: { requested: 'all', satisfied: true, separable: false },
-      totals: { calls: 0, input_tokens: 0, output_tokens: 0, prompt_tokens: 0,
-        cache_read_tokens: 0, cache_write_tokens: 0,
-        cache_read_state: 'reported', cache_write_state: 'reported' },
-      valuation: { savings_basis: 'indeterminate', covered_calls: 0, excluded_calls: 0 }
-    }
-    return { rate: null }
-  })
-  host.state.focusedSessionId.set('empty-summary-session')
-  host.state.focusedStoredSessionId.set('empty-summary-conversation')
-  const ledger = T.emptyLedger()
-  ledger.sessions['empty-summary-conversation'] = histBucket({ netSavings: .5 })
-  T.$ledger.set(ledger)
-  const container = await renderMeter()
-  await flush()
-  try {
-    assert.equal(container.querySelector('.wm-scope-chip').textContent, 'scopeLocalConversationEstimate')
-    assert.equal(container.querySelector('[data-kind="saved"] .wm-metric-value').textContent, '—')
-  } finally {
-    T.restoreRest(originalRest)
-  }
-})
-
 test('a backend API-equivalent range keeps both endpoints in the pane and chip formatter', async () => {
   resetHost()
   const originalRest = T.getRest()
@@ -762,94 +655,34 @@ test('a backend API-equivalent range keeps both endpoints in the pane and chip f
     assert.equal(T.sidebarCostDisplay({cost: 0, costPartial: true}), '—')
     assert.match(T.apiEquivalentDisplay({ cost: .202, costHigh: .502, costSource: 'backend_summary',
       costBasis: 'range', costPartial: true }), /^\$0\.202–\$0\.502$/)
+    assert.equal(T.apiEquivalentDisplay({ cost: 0, costPartial: true,
+      bucket: { unpricedTokens: 5, unpricedCalls: 0 } }), '—')
+    assert.equal(T.apiEquivalentDisplay({ cost: 0, costPartial: true,
+      bucket: { unpricedTokens: 0, unpricedCalls: 0 } }), '$0.00')
+    assert.equal(T.budgetLevel(11, { enabled: true, amount: 10, thresholds: [50, 80, 100] },
+      true, 'incomplete'), 'unavailable')
+    assert.equal(T.budgetLevel(11, { enabled: true, amount: 10, thresholds: [50, 80, 100] },
+      true, 'lower_bound'), 'exceeded')
+    assert.equal(T.budgetLevel(11, { enabled: true, amount: 10, thresholds: [50, 80, 100] },
+      true, 'incomplete', true), 'exceeded')
+    assert.equal(T.budgetLevel(8, { enabled: true, amount: 10, thresholds: [50, 80, 100] },
+      true, 'incomplete', true), 'warning')
+    assert.equal(T.budgetLevel(2, { enabled: true, amount: 10, thresholds: [50, 80, 100] },
+      true, 'incomplete', true), 'unavailable')
   } finally {
     T.restoreRest(originalRest)
   }
 })
 
-test('a refused session summary does not present unsupported local net savings', async () => {
+test('a refused population never falls through to desktop accounting', async () => {
   resetHost()
-  const requests = []
-  const originalRest = T.getRest()
-  T.setRest(async path => {
-    requests.push(path)
-    if (path.startsWith('/session/summary?')) return {
-      ok: true, session_id: 'refused-session', model: 'gpt-4o', provider: 'openai',
-      population: { requested: 'all', satisfied: false, separable: false,
-        reason: 'population_not_recorded' }, totals: null, valuation: null,
-      alternate: { scope: 'all_calls', valuation: { savings_usd: 999999, savings_basis: 'exact' } }
-    }
-    return { rate: null }
-  })
-  host.state.focusedSessionId.set('refused-session')
-  host.state.focusedStoredSessionId.set('refused-conversation')
-  const ledger = T.emptyLedger()
-  ledger.sessions['refused-conversation'] = histBucket({
-    input: 100, output: 10, cacheRead: 200, cacheWrite: 1000, calls: 1,
-    netSavingsPrompt: 1300, netSavings: -.5, cacheSource: 'exact', cacheExactPrompt: 1300,
-    cacheReadEvidence: 'reported', cacheWriteEvidence: 'reported'
-  })
-  T.$ledger.set(ledger)
+  host.state.focusedSessionId.set('refused')
+  host.state.focusedUsage.set(liveUsage())
+  T.setRest(async path => sessionFixture(path, { population: { requested: 'main', satisfied: true } }))
   const container = await renderMeter()
   await flush()
-  try {
-    assert.ok(requests.some(path => path.startsWith('/session/summary?') && path.includes('population=all')))
-    assert.equal(container.querySelector('.wm-scope-chip').textContent, 'scopeLocalConversationEstimate')
-    assert.equal(container.querySelector('[data-kind="saved"] .wm-metric-value').textContent, '—')
-    assert.doesNotMatch(container.textContent, /999999/,
-      'the refused response alternate all-calls block is never rendered')
-  } finally {
-    T.restoreRest(originalRest)
-  }
-})
-
-test('a failed session summary explains the fallback inside the cost-source tip only', async () => {
-  resetHost()
-  const originalRest = T.getRest()
-  const previousTranslate = i18nBackend.t
-  i18nBackend.t = (key, ...args) => {
-    const value = T.I18N.en[key]
-    return typeof value === 'function' ? value(...args) : value ?? key
-  }
-  T.setRest(async path => {
-    if (path.startsWith('/session/summary?')) throw new Error('boom-unreachable')
-    return { rate: null }
-  })
-  host.state.focusedSessionId.set('failed-session')
-  host.state.focusedStoredSessionId.set('failed-conversation')
-  const ledger = T.emptyLedger()
-  ledger.sessions['failed-conversation'] = histBucket({
-    input: 100, output: 10, cacheRead: 0, cacheWrite: 0, calls: 1,
-    pricedTokens: 110, unpricedTokens: 0, cost: 0.01, sources: { live: 110 },
-  })
-  T.$ledger.set(ledger)
-  const container = await renderMeter()
-  await flush()
-  try {
-    assert.equal(container.querySelector('.wm-scope-chip').textContent, 'conversation')
-    assert.match(await openTip(container, 'cost-source'),
-      /Session scope unavailable \(backend read failed: boom-unreachable\)/,
-      'the fallback reason lives in the existing info control')
-    assert.equal(container.querySelector('[data-scope-reason]'), null,
-      'no raw diagnostic line in the header')
-    assert.doesNotMatch(container.querySelector('.wm-meter-head').textContent, /boom-unreachable/,
-      'the header stays clean')
-  } finally {
-    T.restoreRest(originalRest)
-    i18nBackend.t = previousTranslate
-  }
-})
-
-test('a retained stale reading keeps the current fallback reason, not the saved one', () => {
-  const key = 'stale-reason-session'
-  const prev = { key,
-    snapshot: { bucket: { input: 100, calls: 1 }, cost: 0.01, scopeReason: 'summary_no_calls' } }
-  const live = { bucket: null, usage: null, scopeReason: 'backend read failed: boom-unreachable' }
-  const merged = T.mergeStableLive(prev, live, key)
-  assert.equal(merged.stale, true, 'the gap still retains the last reading')
-  assert.equal(merged.view.bucket, prev.snapshot.bucket, 'retained figures survive the gap')
-  assert.equal(merged.view.scopeReason, 'backend read failed: boom-unreachable',
-    'a saved reason never hides a new backend failure')
+  assert.equal(container.querySelector('.wm-kpi-figure'), null)
+  assert.match(container.textContent, /meterUnavailable/)
 })
 
 test('a bounded read benefit keeps the direction in its existing info control', async () => {
@@ -877,105 +710,26 @@ test('a bounded read benefit keeps the direction in its existing info control', 
     'bounds carry their own meaning and take no chip')
 })
 
-test('a cache-only frame renders as valid live usage', async () => {
+test('an empty verified result never adopts a non-empty host frame', async () => {
   resetHost()
-  host.state.focusedSessionId.set('s1')
-  host.state.focusedUsage.set(liveUsage({ input: 0, output: 0, calls: 0 }))
-  const container = await renderMeter()
-  await flush()
-  // Display: the sections render with the cache tokens counted.
-  assert.equal(sectionsOf(container).cards.length, 4)
-  const metrics = [...container.querySelectorAll('.wm-kpi-metrics .wm-metric-value')]
-    .map(el => el.textContent)
-  assert.equal(metrics[0], '4.9k', `cache-only total: ${metrics}`)
-  const legendValues = [...container.querySelectorAll('.wm-legend-value')].map(el => el.textContent)
-  assert.ok(legendValues.includes('4.8k'), `cache read labelled: ${legendValues}`)
-  const ring = container.querySelector('.wm-ring')
-  assert.match(ring.getAttribute('aria-label'), /98%/)
-  // Session identity: this run's scope, not the conversation fallback.
-  assert.equal(container.querySelector('.wm-scope-chip').textContent, 'scopeLocalRunEstimate')
-  // A refresh keeps every section standing.
-  const before = sectionsOf(container)
-  host.state.focusedUsage.set(liveUsage({ input: 0, output: 0, calls: 0, cache_read: 5000 }))
-  await flush()
-  const after = sectionsOf(container)
-  assert.equal(after.head, before.head)
-  assertSameCards(after.cards, before.cards, 'cards survive the refresh')
-  assert.equal(container.querySelector('.wm-scope-chip').textContent, 'scopeLocalRunEstimate')
-})
-
-test('a calls-only frame still renders without token data', async () => {
-  resetHost()
-  host.state.focusedSessionId.set('s1')
-  host.state.focusedUsage.set(liveUsage({ input: 0, output: 0, cache_read: 0, cache_write: 0, calls: 3 }))
-  const container = await renderMeter()
-  await flush()
-  assert.equal(sectionsOf(container).cards.length, 4)
-  const metrics = [...container.querySelectorAll('.wm-kpi-metrics .wm-metric-value')]
-    .map(el => el.textContent)
-  assert.equal(metrics[0], '0', `no tokens yet: ${metrics}`)
-  assert.equal(metrics[1], '3', `calls counted: ${metrics}`)
-  assert.equal(container.querySelector('.wm-scope-chip').textContent, 'scopeLocalRunEstimate')
-  const ring = container.querySelector('.wm-ring')
-  assert.match(ring.getAttribute('aria-label'), /—/, 'no prompt means no hit rate')
-  assert.equal(container.querySelector('.wm-kpi-figure').textContent, '—')
-  assert.doesNotMatch(container.querySelector('.wm-kpi-source').textContent, /sidebarCostPartial|partialCacheEvidence|coverageUnknownNote/,
-    'the normal sidebar has no prominent technical coverage caveat')
-  assert.match(await openTip(container, 'cost-source'), /partialCacheEvidence/,
-    'the detail remains available in the tooltip by the figure')
-  const method = container.querySelector('[aria-controls="wm-info-cache-coverage"]')
-  await React.act(async () => {
-    method.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
-  })
-  await flush(2)
-  assert.doesNotMatch(container.querySelector('#wm-info-cache-coverage').textContent, /0%/,
-    'unavailable coverage is omitted, not shown as 0%')
-  const before = sectionsOf(container)
-  host.state.focusedUsage.set(liveUsage({ input: 0, output: 0, cache_read: 0, cache_write: 0, calls: 4 }))
-  await flush()
-  const after = sectionsOf(container)
-  assert.equal(after.head, before.head)
-  assertSameCards(after.cards, before.cards, 'cards survive the refresh')
-})
-
-test('an all-zero frame keeps the genuine empty state', async () => {
-  resetHost()
-  host.state.focusedSessionId.set('s1')
-  host.state.focusedUsage.set(liveUsage({ input: 0, output: 0, calls: 0, cache_read: 0, cache_write: 0 }))
-  const container = await renderMeter()
-  await flush()
-  assert.equal(container.querySelector('.wm-meter-sections'), null)
-  assert.match(container.textContent, /empty/)
-  // The first real reading still brings the sections up.
+  host.state.focusedSessionId.set('empty')
   host.state.focusedUsage.set(liveUsage())
-  await flush()
-  assert.equal(sectionsOf(container).cards.length, 4)
-})
-
-test('an activation bump and fresh tick leave the sections standing', async () => {
-  resetHost()
-  host.state.focusedSessionId.set('s1')
-  host.state.focusedUsage.set(liveUsage())
+  T.setRest(async path => sessionFixture(path, { totals: { calls: 0 } }))
   const container = await renderMeter()
   await flush()
-  const before = sectionsOf(container)
-  __bumpActivation()
-  host.state.focusedUsage.set(liveUsage({ input: 1300 }))
-  await flush(10)
-  const afterBump = sectionsOf(container)
-  assert.equal(afterBump.head, before.head)
-  assertSameCards(afterBump.cards, before.cards, 'cards survive the activation bump')
-  assert.ok(container.querySelector('.wm-kpi-figure').textContent !== '—')
+  assert.ok(container.querySelector('.wm-meter-empty'))
 })
 
 test('a fresh session shows the stable empty state', async () => {
   resetHost()
+  T.setRest(async path => sessionFixture(path, { totals: { calls: 0 } }))
   host.state.focusedSessionId.set('brand-new')
   const container = await renderMeter()
   await flush()
   assert.match(container.textContent, /empty/)
   assert.equal(container.querySelector('.wm-meter-sections'), null)
-  // …and the sections appear once the first reading lands.
+  T.setRest(fixtureRest)
+  await React.act(async () => queryClient.invalidateQueries())
   host.state.focusedUsage.set(liveUsage())
   await flush()
   assert.equal(sectionsOf(container).cards.length, 4)
@@ -1160,10 +914,10 @@ test('info popovers open on keyboard focus', async () => {
 })
 
 for (const [locale, label, wording] of [
-  ['en', 'Coverage details', /all prompt tokens for the current run/],
-  ['zh', '覆盖率说明', /本轮中具有精确或估算缓存拆分的提示词令牌 ÷ 全部提示词令牌/],
+  ['en', 'Coverage details', /all recorded prompt tokens for this session/],
+  ['zh', '覆盖率说明', /当前会话的缓存读取令牌 ÷ 全部已记录提示词令牌/],
 ]) {
-  test(`current-run Coverage help opens on focus and explains its scope (${locale})`, async () => {
+  test(`session Coverage help opens on focus and explains its scope (${locale})`, async () => {
     resetHost()
     host.state.focusedSessionId.set('s1')
     host.state.focusedUsage.set(liveUsage({
@@ -1205,7 +959,7 @@ for (const [locale, label, wording] of [
       assert.equal(button.getAttribute('aria-expanded'), 'false')
       assert.equal(container.querySelector(`#${tipId}`), null)
       assert.equal(document.activeElement, button, 'Escape leaves focus on Coverage help')
-      assert.deepEqual(errors, [], 'current-run Coverage help reports no runtime errors')
+      assert.deepEqual(errors, [], 'session Coverage help reports no runtime errors')
     } finally {
       window.removeEventListener('error', recordError)
       window.removeEventListener('unhandledrejection', recordError)
@@ -1362,7 +1116,7 @@ test('the savings label keeps its methodology tooltip', async () => {
   await flush(2)
   const pop = container.querySelector('#wm-info-read-benefit')
   assert.ok(pop, 'the cache-read popover opens')
-  assert.match(pop.textContent, /readBenefitSessionExplanation/)
+  assert.match(pop.textContent, /readBenefitBilledExplanation/)
   assert.ok(pop.classList.contains('wm-info-pop-wide'), 'the narrow column gets the wide popover')
   assert.ok(pop.classList.contains('wm-info-up'), 'the low-anchored popover opens upward')
 })
@@ -1444,7 +1198,7 @@ const renderHeader = async (view, presence = 'live', t = key => key) => {
 test('the model label is readable while its exact ID stays in the title', async () => {
   resetHost()
   host.state.focusedSessionId.set('s1')
-  host.state.focusedUsage.set(liveUsage({ model: WP13_LONG_MODEL }))
+  T.setRest(async path => sessionFixture(path, { recorded_model: WP13_LONG_MODEL, recorded_provider: null }))
   const container = await renderMeter()
   await flush()
   const model = container.querySelector('.wm-model')
@@ -1481,7 +1235,8 @@ test('a recorded route renders the provider badge with the membership label', as
   host.state.focusedStoredSessionId.set('stored-9')
   host.state.model.set('gpt-4o')
   const ledger = T.emptyLedger()
-  ledger.sessions['stored-9'] = histBucket({ provider: 'anthropic' })
+  T.setRest(async path => sessionFixture(path, { recorded_provider: 'anthropic' }))
+  ledger.sessions['stored-9'] = histBucket({ provider: 'wrong' })
   T.$ledger.set(ledger)
   const container = await renderMeter()
   await flush()
@@ -1563,6 +1318,7 @@ test('the open-ledger button routes to the ledger from the live meter', async ()
 
 test('the empty state offers the ledger action', async () => {
   resetHost()
+  T.setRest(async path => sessionFixture(path, { totals: { calls: 0 } }))
   host.state.focusedSessionId.set('brand-new')
   const container = await renderMeter()
   await flush()
@@ -1609,8 +1365,7 @@ test('the default pane carries no certainty pills; provenance stays in the info 
   for (const figure of container.querySelectorAll('.wm-kpi-figure, .wm-metric-value, .wm-legend-value, .wm-ring-text')) {
     assert.doesNotMatch(figure.textContent, /[+≈]/, `rule 62: bare figure (${figure.textContent})`)
   }
-  assert.match(await openTip(container, 'cost-source'), /coverageUnknownNote|partialCacheEvidence/,
-    'the fallback detail stays reachable in the existing info control')
+  assert.match(await openTip(container, 'cost-source'), /sessionEvidenceNote/)
 })
 
 test('a resumed conversation restores Session scope through the stored session id', async () => {
@@ -1829,8 +1584,8 @@ test('a backend error does not trigger a second-leg session request', async () =
   try {
     assert.equal(requests.filter(path => path.startsWith('/session/summary?')).length, 1,
       `transport errors fail fast: ${requests}`)
-    assert.match(await openTip(container, 'cost-source'), /backend read failed: boom-unreachable/,
-      'the error reason stays in the existing info control')
+    assert.ok(container.querySelector('.wm-meter-empty'))
+    assert.doesNotMatch(container.textContent, /boom-unreachable|1.50/)
   } finally {
     T.restoreRest(originalRest)
     i18nBackend.t = previousTranslate
@@ -1846,24 +1601,25 @@ test('a provider-native effective rate leads the Rates panel with the original c
     return typeof value === 'function' ? value(...args) : value ?? key
   }
   T.setRest(async path => {
+    if (path.startsWith('/session/summary?')) return sessionFixture(path, { recorded_provider: 'nous', recorded_model: 'deepseek/deepseek-v4.1-flash-test' })
     if (path.startsWith('/rates?')) return {
       ok: true,
       catalogue: { as_of: '2026-11-25T00:00:00Z', stale: false },
-      rate: { provider: 'nous', model: 'deepseek/deepseek-v4.1-flash-1017', route_provider: 'nous',
+      rate: { provider: 'nous', model: 'deepseek/deepseek-v4.1-flash-test', route_provider: 'nous',
         input: null, output: null, cache_read: null, cache_write: null,
         cache_write_rates: [], has_tiers: false, flat: true, tiers: [],
         tier_semantics: null, provenance: 'unpriced', source: '', provisional: [] },
-      effective_rate: { input: 0.03, output: 0.12, cache_read: 0.0006, basis: 'effective',
+      effective_rate: { input: 0.03, output: 0.12, cache_read: 0.0006, cache_write: 0.2, basis: 'effective',
         list_input: 0.15, list_output: 0.6, list_cache_read: 0.003,
         as_of: '2026-11-25T21:33:20Z' }
     }
     return { rate: null }
   })
-  host.state.model.set('deepseek/deepseek-v4.1-flash-1017')
-  queryClient.setQueryData(T.catalogQuery('s1', 'deepseek/deepseek-v4.1-flash-1017', false).queryKey,
-    { model: 'deepseek/deepseek-v4.1-flash-1017', provider: 'nous' })
+  host.state.model.set('deepseek/deepseek-v4.1-flash-test')
+  queryClient.setQueryData(T.catalogQuery('s1', 'deepseek/deepseek-v4.1-flash-test', false).queryKey,
+    { model: 'deepseek/deepseek-v4.1-flash-test', provider: 'nous' })
   host.state.focusedSessionId.set('s1')
-  host.state.focusedUsage.set(liveUsage({ model: 'deepseek/deepseek-v4.1-flash-1017' }))
+  host.state.focusedUsage.set(liveUsage({ model: 'deepseek/deepseek-v4.1-flash-test' }))
   const container = await renderMeter()
   await flush(3)
   try {
@@ -1884,6 +1640,7 @@ test('a provider-native effective rate leads the Rates panel with the original c
     assert.equal(cells['Input'], '$0.03', `billed input rate leads: ${JSON.stringify(cells)}`)
     assert.equal(cells['Output'], '$0.12', `billed output rate leads: ${JSON.stringify(cells)}`)
     assert.equal(cells['Cache read'], '$0.0006', `billed cache rate leads: ${JSON.stringify(cells)}`)
+    assert.equal(cells['Cache write'], '$0.2')
     assert.equal(cells['Original (list)'], '$0.15 / $0.6 / $0.003',
       `the undiscounted comparison renders once: ${JSON.stringify(cells)}`)
   } finally {
@@ -1901,6 +1658,7 @@ test('without a native rate the catalogue card keeps its label and basis', async
     return typeof value === 'function' ? value(...args) : value ?? key
   }
   T.setRest(async path => {
+    if (path.startsWith('/session/summary?')) return sessionFixture(path)
     if (path.startsWith('/rates?')) return {
       ok: true,
       catalogue: { as_of: '2026-11-25T00:00:00Z', stale: false },
@@ -1938,10 +1696,8 @@ test('without a native rate the catalogue card keeps its label and basis', async
   }
 })
 
-test('billed-only backend rates never unprice the list fallback', async () => {
-  // An effective-only /rates response keeps the billed panel but must not
-  // bypass the list-rate chain: local estimates and session budgets keep
-  // their price from the bundled/live card.
+test('billed-only rates do not invent an original list price', async () => {
+  // The rates disclosure must never supply its own session valuation.
   resetHost()
   const originalRest = T.getRest()
   const previousTranslate = i18nBackend.t
@@ -1950,6 +1706,7 @@ test('billed-only backend rates never unprice the list fallback', async () => {
     return typeof value === 'function' ? value(...args) : value ?? key
   }
   T.setRest(async path => {
+    if (path.startsWith('/session/summary?')) return sessionFixture(path, { recorded_provider: 'nous', recorded_model: 'deepseek/deepseek-v4.1-flash-only' })
     if (path.startsWith('/rates?')) return {
       ok: true,
       catalogue: { as_of: '2026-11-25T00:00:00Z', stale: false },
@@ -1961,11 +1718,11 @@ test('billed-only backend rates never unprice the list fallback', async () => {
     return { rate: null }
   })
   // No catalog payload pricing: the bundled card supplies the list basis.
-  host.state.model.set('deepseek/deepseek-v4.1-flash-1017')
-  queryClient.setQueryData(T.catalogQuery('s1', 'deepseek/deepseek-v4.1-flash-1017', false).queryKey,
-    { model: 'deepseek/deepseek-v4.1-flash-1017', provider: 'nous' })
+  host.state.model.set('deepseek/deepseek-v4.1-flash-only')
+  queryClient.setQueryData(T.catalogQuery('s1', 'deepseek/deepseek-v4.1-flash-only', false).queryKey,
+    { model: 'deepseek/deepseek-v4.1-flash-only', provider: 'nous' })
   host.state.focusedSessionId.set('s1')
-  host.state.focusedUsage.set(liveUsage({ model: 'deepseek/deepseek-v4.1-flash-1017' }))
+  host.state.focusedUsage.set(liveUsage({ model: 'deepseek/deepseek-v4.1-flash-only' }))
   const container = await renderMeter()
   await flush(3)
   try {
@@ -1980,11 +1737,11 @@ test('billed-only backend rates never unprice the list fallback', async () => {
     assert.ok(body)
     const cells = [...body.querySelectorAll('.wm-rate-cell .wm-metric-label')]
       .map(el => el.textContent)
-    assert.ok(cells.includes('Original (list)'), 'no original line when the native row lacks one')
-    // The cost figure is priced from the fallback list card, never '—'.
+    assert.ok(!cells.includes('Original (list)'), 'no original line when the native row lacks one')
+    // The session amount comes from the summary independently of the rate panel.
     const figure = container.querySelector('.wm-kpi-figure')
     assert.ok(figure && figure.textContent !== '—' && figure.textContent !== '',
-      `local estimate keeps its list price: ${figure?.textContent}`)
+      `session keeps its estimate: ${figure?.textContent}`)
   } finally {
     T.restoreRest(originalRest)
     i18nBackend.t = previousTranslate

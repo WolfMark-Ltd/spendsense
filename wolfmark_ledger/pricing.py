@@ -80,6 +80,7 @@ PROVIDER_ALIASES: dict[str, str] = {
     "alibaba": "alibaba",
     "openrouter": "openrouter",
     "nous": "nous",
+    "meta-ai": "meta",
     "commandcode": "commandcode",
     "opencode": "opencode",
 }
@@ -143,6 +144,10 @@ class Priced:
     cache_write_defaulted: bool
     cache_savings: Optional[float]
     reason: str
+    # Defaulted flags for the branch usd_upper actually accumulated: the tier
+    # amount when it wins over the base amount, otherwise the base flags.
+    upper_cache_read_defaulted: bool = False
+    upper_cache_write_defaulted: bool = False
 
 
 @dataclass(frozen=True)
@@ -195,7 +200,8 @@ class Catalogue:
                 rate, verified_at, windows = overlay
                 rate = _windowed_rate(rate, windows, at)
                 provisional = ("cache_read",) if (windows and at is not None
-                                                   and _window_active(windows, at)) else ()
+                                                   and _window_active(windows, at)
+                                                   and rate.cache_read) else ()
                 return Lookup(provider=canonical, route_provider=route, model=candidate,
                               rate=rate, alias_used=canonical != route.lower(),
                               confidence=self.confidence,
@@ -210,12 +216,21 @@ class Catalogue:
             if third:
                 return third
         if allow_approximate:
+            zero_fallback = None
             for provider_id in sorted(self.providers):
                 if provider_id in (canonical, "openrouter"):
                     continue
                 other = hit(provider_id, "approximate")
-                if other:
-                    return other
+                if other is None:
+                    continue
+                if other.rate.input == 0 and other.rate.output == 0:
+                    # A free-tier row must not win over an actual price for
+                    # the same model merely by sorting first.
+                    zero_fallback = zero_fallback or other
+                    continue
+                return other
+            if zero_fallback is not None:
+                return zero_fallback
         return None
 
 
@@ -446,7 +461,8 @@ class RateMemo:
 
         rate = _windowed_rate(lookup.rate, windows, at)
         provisional = ("cache_read",) if (windows and at is not None
-                                          and _window_active(windows, at)) else ()
+                                          and _window_active(windows, at)
+                                          and rate.cache_read) else ()
         return _dc.replace(lookup, rate=rate, provisional=provisional)
 
     def resolve(self, route_provider: str, model: str, *,
@@ -635,13 +651,40 @@ def _rate_from_cost(cost: Any) -> Optional[Rate]:
     )
 
 
+def _window_bound(value: Any, *, until: bool) -> float:
+    """ISO date or datetime to a Unix timestamp for a window bound.
+
+    A date-only ``until`` runs through that whole day (exclusive bound at the
+    next midnight); a date-only ``from`` starts at its midnight UTC.
+    """
+    text = str(value).strip()
+    moment = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    bound_ts = moment.timestamp()
+    if until and "T" not in text and " " not in text:
+        bound_ts += 86400
+    return bound_ts
+
+
+def _window_in_bounds(window: tuple, ts: float) -> bool:
+    if len(window) <= 7:
+        return True
+    lo, hi = window[7]
+    return (lo is None or ts >= lo) and (hi is None or ts < hi)
+
+
 def _window_active(windows: tuple, at: Optional[float]) -> bool:
     if at is None:
         return False
-    moment = datetime.fromtimestamp(float(at), timezone.utc)
+    ts = float(at)
+    moment = datetime.fromtimestamp(ts, timezone.utc)
     minute = moment.hour * 60 + moment.minute
-    for days, start, end, *_ in windows:
+    for window in windows:
+        days, start, end = window[0], window[1], window[2]
         if days and moment.weekday() not in days:
+            continue
+        if not _window_in_bounds(window, ts):
             continue
         inside = start <= minute < end if start <= end else (minute >= start or minute < end)
         if inside:
@@ -664,8 +707,11 @@ def _windowed_rate(rate: Rate, windows: tuple, at: Optional[float]) -> Rate:
         return rate
     minute = moment.hour * 60 + moment.minute
     weekday = moment.weekday()  # Monday = 0, matching published Mon-Fri windows
-    for days, start, end, inp, out, cr, cw in windows:
+    for window in windows:
+        days, start, end, inp, out, cr, cw, *_rest = window
         if days and weekday not in days:
+            continue
+        if not _window_in_bounds(window, float(at)):
             continue
         inside = start <= minute < end if start <= end else (minute >= start or minute < end)
         if not inside:
@@ -731,7 +777,14 @@ def load_official(path: Optional[Path] = None) -> dict[tuple[str, str], tuple[Ra
             if any(window.get(key) is not None and value is None
                    for key, value in zip(rate_keys, values)):
                 break
-            windows.append((days, start, end, *values))
+            try:
+                bounds = (_window_bound(window["from"], until=False)
+                          if window.get("from") is not None else None,
+                          _window_bound(window["until"], until=True)
+                          if window.get("until") is not None else None)
+            except (TypeError, ValueError, OverflowError):
+                break
+            windows.append((days, start, end, *values, bounds))
         else:
             out[(provider, model)] = (rate, str(row.get("verified_at") or ""), tuple(windows))
     return out
@@ -969,6 +1022,29 @@ def _amount(rate: Rate, input_tokens: int, output_tokens: int,
     return usd, savings
 
 
+def known_amount(rate: Rate, fresh: int, output: int, read: int, write: int
+                 ) -> tuple[Optional[float], Optional[str]]:
+    """Value only published components. Never apply the list calculator's input proxy."""
+    missing_base = (fresh > 0 and rate.input is None) or (output > 0 and rate.output is None)
+    if rate.input is None:
+        fresh = 0
+    if rate.output is None:
+        output = 0
+    missing_read = read > 0 and rate.cache_read is None
+    missing_write = write > 0 and rate.cache_write is None
+    reason = ("no_base_rate" if missing_base else
+              "cache_rates_missing" if missing_read and missing_write else
+              "write_rate_missing" if missing_write else
+              "read_rate_missing" if missing_read else None)
+    if missing_read:
+        read = 0
+    if missing_write:
+        write = 0
+    if reason and not (fresh or output or read or write):
+        return None, reason
+    return _amount(rate, fresh, output, read, write)[0], reason
+
+
 def price(
     rate: Rate,
     *,
@@ -1010,6 +1086,12 @@ def price(
 
     cache_read_defaulted = cache_read_tokens > 0 and rate.cache_read is None
     cache_write_defaulted = cache_write_tokens > 0 and rate.cache_write is None
+    if tier_possible and upper_usd > base_usd:
+        upper_cache_read_defaulted = cache_read_tokens > 0 and tiered.cache_read is None
+        upper_cache_write_defaulted = cache_write_tokens > 0 and tiered.cache_write is None
+    else:
+        upper_cache_read_defaulted = cache_read_defaulted
+        upper_cache_write_defaulted = cache_write_defaulted
 
     return Priced(
         usd=round(base_usd, 6),
@@ -1019,4 +1101,6 @@ def price(
         cache_write_defaulted=cache_write_defaulted,
         cache_savings=round(savings, 6),
         reason="ok",
+        upper_cache_read_defaulted=upper_cache_read_defaulted,
+        upper_cache_write_defaulted=upper_cache_write_defaulted,
     )

@@ -68,10 +68,10 @@ body[data-single]{padding:0;background:var(--ui-fill-primary)}body[data-single] 
         `${locale} keeps the existing accessible help control`)
       assert.equal(result.readBenefitDisclosure.tabIndex, 0, `${locale} keeps cache-read help in the keyboard tab order`)
       if (locale === 'en') {
-        assert.match(result.readBenefitDisclosure.text, /API-equivalent cache-read benefit for this runtime session/)
+        assert.match(result.readBenefitDisclosure.text, /API-equivalent cache-read benefit for this session/)
         assert.match(result.readBenefitDisclosure.text, /21 of 30 calls · 500\.0k read tokens/)
       } else {
-        assert.match(result.readBenefitDisclosure.text, /当前运行会话的 API 等值缓存读取收益/)
+        assert.match(result.readBenefitDisclosure.text, /当前会话的 API 等值缓存读取收益/)
         assert.match(result.readBenefitDisclosure.text, /30 次调用中 21 次 · 500\.0k 个读取令牌/)
       }
       for (const layout of result.layouts) {
