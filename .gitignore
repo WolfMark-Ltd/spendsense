@@ -20,8 +20,3 @@ review/
 # Shared symlink into the production checkout's installed deps — never commit.
 test/harness/node_modules
 test/connection-visual-build/
-
-# Internal agent and product-contract documents: local only, never commit.
-/AGENTS.md
-/AGENTS.local.md
-/SPENDSENSE-CORE-CONTRACT.md
