@@ -144,6 +144,51 @@ class EraseTests(StoreLifecycleCase):
                 ["after-erase"],
             )
 
+    @unittest.skipIf(os.name == "nt", "symlink creation needs privilege on Windows")
+    def test_symlinked_store_erasure_fails_closed(self) -> None:
+        target = self.dir / "actual.db"
+        target.touch()
+        self.db.symlink_to(target)
+        self.assertTrue(store.record(_record("e1", time.time()), path=self.db))
+        with self.assertRaises(OSError):
+            store.erase_ledger(path=self.db)
+        self.assertTrue(self.db.is_symlink())
+        conn = sqlite3.connect(target)
+        try:
+            self.assertEqual(conn.execute("SELECT count(*) FROM calls").fetchone()[0], 1)
+        finally:
+            conn.close()
+
+    @unittest.skipIf(os.name == "nt", "symlink creation needs privilege on Windows")
+    def test_symlinked_legacy_store_blocks_erasure(self) -> None:
+        current_dir = self.dir / "plugin-data" / store.PLUGIN_NAME
+        legacy_dir = self.dir / "plugin-data" / store.LEGACY_PLUGIN_NAME
+        current_dir.mkdir(parents=True)
+        legacy_dir.mkdir(parents=True)
+        current = current_dir / "usage.db"
+        self.assertTrue(store.record(_record("current-row", time.time()), path=current))
+        generation = store._read_generation(current)
+        legacy_target = self.dir / "legacy-target.db"
+        legacy_target.touch()
+        legacy = legacy_dir / "usage.db"
+        legacy.symlink_to(legacy_target)
+        self.assertTrue(store.record(_record("legacy-row", time.time()), path=legacy))
+        with self.assertRaises(OSError):
+            store.erase_ledger(path=current)
+        self.assertTrue(current.is_file())
+        self.assertFalse(current.is_symlink())
+        self.assertEqual(store._read_generation(current), generation)
+        self.assertTrue(legacy.is_symlink())
+        for path, event_id in ((current, "current-row"), (legacy_target, "legacy-row")):
+            conn = sqlite3.connect(path)
+            try:
+                self.assertEqual(
+                    [row[0] for row in conn.execute("SELECT event_id FROM calls")],
+                    [event_id],
+                )
+            finally:
+                conn.close()
+
 class RetentionTests(StoreLifecycleCase):
     def test_prune_existing_removes_expired_rows_without_recreating_baseline(self) -> None:
         now = 2_000_000_000.0

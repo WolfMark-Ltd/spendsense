@@ -634,6 +634,9 @@ def erase_ledger(path: Optional[Path | str] = None) -> dict[str, Any]:
         if candidate != target:
             legacy_target = candidate
     targets = [target] + ([legacy_target] if legacy_target is not None else [])
+    for db_path in targets:
+        if db_path.is_symlink():
+            raise OSError("cannot safely erase a symbolic-link usage store")
 
     def _count_rows(db_path: Path) -> int:
         try:
