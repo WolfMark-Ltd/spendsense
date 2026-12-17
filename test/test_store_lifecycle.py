@@ -144,6 +144,44 @@ class EraseTests(StoreLifecycleCase):
                 ["after-erase"],
             )
 
+    def test_marker_failure_does_not_delete_the_ledger(self) -> None:
+        store.record(_record("e1", time.time()), path=self.db)
+        with patch.object(store, "_write_generation", side_effect=OSError("fixture")):
+            with self.assertRaises(OSError):
+                store.erase_ledger(path=self.db)
+        self.assertEqual(self._calls(), 1)
+
+    def test_deletion_failure_after_marker_update_advances_generation(self) -> None:
+        store.record(_record("e1", time.time()), path=self.db)
+        generation = store._read_generation(self.db)
+        real_unlink = Path.unlink
+
+        def blocked(self_path, *args, **kwargs):
+            if self_path == self.db:
+                raise OSError("fixture")
+            return real_unlink(self_path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", blocked):
+            with self.assertRaises(store.EraseBusy):
+                store.erase_ledger(path=self.db)
+        self.assertEqual(store._read_generation(self.db), generation + 1)
+        self.assertEqual(self._calls(), 1)
+
+    @unittest.skipIf(os.name == "nt", "symlink creation needs privilege on Windows")
+    def test_symlinked_store_erasure_fails_closed(self) -> None:
+        target = self.dir / "actual.db"
+        target.touch()
+        self.db.symlink_to(target)
+        self.assertTrue(store.record(_record("e1", time.time()), path=self.db))
+        with self.assertRaises(OSError):
+            store.erase_ledger(path=self.db)
+        self.assertTrue(self.db.is_symlink())
+        conn = sqlite3.connect(target)
+        try:
+            self.assertEqual(conn.execute("SELECT count(*) FROM calls").fetchone()[0], 1)
+        finally:
+            conn.close()
+
 class RetentionTests(StoreLifecycleCase):
     def test_prune_existing_removes_expired_rows_without_recreating_baseline(self) -> None:
         now = 2_000_000_000.0

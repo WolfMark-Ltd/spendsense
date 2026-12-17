@@ -606,10 +606,10 @@ class EraseBusy(Exception):
 def erase_ledger(path: Optional[Path | str] = None) -> dict[str, Any]:
     """Delete the captured usage ledger and its baseline (F122).
 
-    Removes usage.db plus WAL/SHM/journal sidecars, so neither rows nor WAL
-    residue survive, then bumps the store generation marker. Any other
-    process holding the old file open reopens on its next write instead of
-    recording into an unlinked inode. The next write recreates a fresh
+    Advances the store generation marker first, then removes usage.db plus
+    WAL/SHM/journal sidecars, so neither rows nor WAL residue survive. Any
+    other process holding the old file open reopens on its next write instead
+    of recording into an unlinked inode. The next write recreates a fresh
     store and recaptures the baseline from that moment on; reconciliation
     restarts there. Idempotent: a missing store erases to an empty success,
     and a busy store raises EraseBusy (loudly retried, never silently
@@ -634,6 +634,9 @@ def erase_ledger(path: Optional[Path | str] = None) -> dict[str, Any]:
         if candidate != target:
             legacy_target = candidate
     targets = [target] + ([legacy_target] if legacy_target is not None else [])
+    for db_path in targets:
+        if db_path.is_symlink():
+            raise OSError("cannot safely erase a symbolic-link usage store")
 
     def _count_rows(db_path: Path) -> int:
         try:
@@ -686,21 +689,21 @@ def erase_ledger(path: Optional[Path | str] = None) -> dict[str, Any]:
                 removed.append(victim.name if db_path == target
                                else f"{LEGACY_PLUGIN_NAME}/{victim.name}")
 
-        # Current store first, its generation bumped immediately after its
-        # files are gone (and even when nothing was removed: a process could
-        # still hold an unlinked handle from an earlier erase whose marker
-        # write failed). Other processes sharing the cached writer reopen on
-        # the generation mismatch instead of writing into the unlinked
-        # inode — including when erasing the legacy copy below then fails.
-        # An OSError from the marker write propagates (→ erase_uncertain):
-        # claiming success while other processes cannot see the erasure
-        # would be a lie.
-        _remove_all(target)
+        # Current store first, its generation marker advanced before its
+        # files are removed (and even when nothing was removed: a process
+        # could still hold an unlinked handle from an earlier erase whose
+        # marker write failed). If the marker write fails, nothing has been
+        # deleted and the OSError propagates (→ erase_uncertain): claiming
+        # success while other processes cannot see the erasure would be a
+        # lie. Other processes sharing the cached writer reopen on the
+        # generation mismatch instead of writing into the unlinked inode —
+        # including when erasing the legacy copy below then fails.
         _write_generation(target, _read_generation(target) + 1)
+        _remove_all(target)
         if legacy_target is not None:
-            _remove_all(legacy_target)
             if legacy_target.parent.is_dir():
                 _write_generation(legacy_target, _read_generation(legacy_target) + 1)
+            _remove_all(legacy_target)
         _INSERTS_SINCE_PRUNE = 0
     finally:
         _WRITE_LOCK.release()
