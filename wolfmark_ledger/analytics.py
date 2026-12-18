@@ -899,7 +899,8 @@ def _custom_fixable(rows: list[dict[str, Any]], profiles: dict[str, Any]
             continue
         provider = str(row.get("provider") or "")
         model = str(row.get("model") or "")
-        if billing.custom_rates_for(profiles, provider, model) is not None:
+        if billing.custom_rates_for(profiles, provider, model,
+                                    account=row.get("account")) is not None:
             continue
         row_tokens = int(row.get("_tokens") or 0)
         row_calls = int(row.get("_calls") or 0)

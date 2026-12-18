@@ -271,6 +271,36 @@ class PoolWeatherTests(WeatherCase):
         self.assertEqual(pool["forecast_status"], "unavailable")
         self.assertTrue(any("lower bound" in note for note in pool["notes"]))
 
+    def test_scoped_pool_carries_unattributed_usage_into_completeness(self):
+        # PR #237 review (CodeRabbit minor): an account-scoped allowance
+        # whose route calls carry no account must not read as zero used /
+        # full remaining. The calls stay unvalued here (never priced at
+        # another account's rates), but the pool is a lower bound: no
+        # exact remaining figure, no reassuring verdict, no forecast.
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([{"id": "scoped", "provider": "test", "kind": "api",
+                              "account": "test:default", "allowance_usd": 10.0,
+                              "billing_cycle": {"day": 1}}])
+        self.create_events([{"model": "m", "input_tokens": 1_000_000}],
+                           baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        pool = self.account_entry(self.report())["rules"][0]
+        self.assertEqual(pool["used_usd"], 0.0)
+        self.assertEqual(pool["unattributed_calls"], 1)
+        self.assertTrue(pool["lower_bound"])
+        self.assertFalse(pool["valued_complete"])
+        self.assertIsNone(pool["remaining_usd"])
+        self.assertEqual(pool["verdict"], "unknown")
+        self.assertEqual(pool["forecast_status"], "unavailable")
+        self.assertTrue(any("no account" in note for note in pool["notes"]))
+        # An unscoped twin pools the same call exactly as before.
+        self.write_profiles([{"id": "cap", "provider": "test", "kind": "api",
+                              "allowance_usd": 10.0, "billing_cycle": {"day": 1}}])
+        pool = self.account_entry(self.report())["rules"][0]
+        self.assertEqual(pool["used_usd"], 2.0)
+        self.assertEqual(pool["unattributed_calls"], 0)
+        self.assertTrue(pool["valued_complete"])
+
     def test_lower_bound_ahead_survives_missing_values(self):
         self.write_store([account("test:default", "test", plan_id="test.plus")])
         self.write_profiles([{"id": "cap", "provider": "test", "kind": "api",

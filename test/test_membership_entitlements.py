@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import sqlite3
 import tempfile
@@ -295,14 +296,14 @@ class SharedRouteEconomicsTests(unittest.TestCase):
         return membership_store.save_account(row, self.path)["account"]
 
     def arrange(self, account_id: str, arrangement: str, owner_id: str | None = None,
-                *, at: str = AT) -> dict:
+                *, at: str = AT, catalogue: dict | None = None) -> dict:
         payload = membership_api.accounts_payload(
-            path=self.path, catalogue=self.book, data_dir=self.directory, at=at)
+            path=self.path, catalogue=catalogue or self.book, data_dir=self.directory, at=at)
         current = next(row for row in payload["accounts"] if row["id"] == account_id)
         return membership_store.set_account_arrangement(
             account_id, arrangement, if_rev=current["rev"],
             if_route_rev=current["route_entitlement_rev"], owner_account_id=owner_id,
-            path=self.path, catalogue=self.book, at=at)
+            path=self.path, catalogue=catalogue or self.book, at=at)
 
     def create_events(self, rows: list[dict]) -> Path:
         event_db = self.directory / "usage.db"
@@ -475,6 +476,90 @@ class SharedRouteEconomicsTests(unittest.TestCase):
         self.assertFalse(october["partial"])
         self.assertEqual(october["difference_note"], "")
 
+    def test_historical_trend_keeps_entitlement_after_owner_changes_to_api_only(self):
+        # PR #237 review (Codex P2 / Greptile P1 / CodeRabbit major): the
+        # api_only twin of the prepaid case above. The owner switches in
+        # November; October coverage resolved from the route history must
+        # survive, because the historical arrangement decides the api-only
+        # question — only a check against the current saved record argues
+        # from the current flag. A future billing choice must not revoke
+        # past coverage.
+        owner = self.save(account("commandcode:paid", "commandcode", ["commandcode"],
+                                  plan_id="commandcode.pro", identity="paid"))
+        source = self.save(account("anthropic:shared-api", "anthropic", ["route-anthropic"],
+                                   plan_id="anthropic.claude-pro", identity="anthropic"))
+        self.arrange(source["id"], "included", owner["id"], at="2026-09-01T00:00:00Z")
+        event_db = self.create_events([
+            {"ts": membership._epoch("2026-01-01T00:00:00Z"), "input_tokens": 1},
+            {"ts": membership._epoch("2026-10-15T12:00:00Z"), "input_tokens": 1_000_000},
+        ])
+        self.arrange(owner["id"], "api_only", at="2026-11-01T00:00:00Z")
+
+        result = self.economics_report(
+            event_db, now="2026-12-15T12:00:00Z", trend_months=4)
+        october = next(row for row in result["trend"]["months"] if row["month"] == "2026-10")
+
+        self.assertEqual(october["fees_by_currency"], [{"currency": "USD", "amount": 20.0}])
+        self.assertEqual(october["usage_usd"], 2.0)
+        self.assertEqual(october["difference_usd"], -18.0)
+        self.assertFalse(october["partial"])
+        self.assertEqual(october["difference_note"], "")
+
+        # Direct check of the resolved-arrangement rule, both directions:
+        # historical subscription survives the current api_only flag …
+        owner_now = next(a for a in membership_store.load_with_seats(self.path)["accounts"]
+                         if a["id"] == owner["id"])
+        self.assertTrue(membership_store._paid_entitlement(
+            owner_now, self.book, "2026-10-01T00:00:00Z",
+            effective_arrangement="subscription"))
+        # … while a check against the current saved record is still refused,
+        # and an owner actually api-only at the requested instant is refused.
+        self.assertFalse(membership_store._paid_entitlement(
+            owner_now, self.book, "2026-10-01T00:00:00Z"))
+        self.assertFalse(membership_store._paid_entitlement(
+            owner_now, self.book, "2026-11-15T00:00:00Z",
+            effective_arrangement="api_only"))
+
+    def test_save_path_uses_the_same_seat_evidence_as_the_read_path(self):
+        # PR #237 review (CodeRabbit minor, inferred): a recurring seat
+        # plan whose catalogue price is unavailable keeps an existing
+        # included relationship valid on read (recorded seats), so the
+        # save path must accept the same owner instead of refusing
+        # "confirmed paid subscription" for lack of seat revisions on
+        # the raw saved account. Lives here because arrange()/card()
+        # live on this class.
+        book = copy.deepcopy(self.book)
+        plan = membership.plan_index(book)["openai-codex.chatgpt-business-premium"]
+        plan["seat_pricing"] = None
+        plan["price"] = {"amount": None, "currency": "USD", "period": "month"}
+        owner = self.save(account(
+            "openai-codex:seats", "openai-codex", ["openai-codex-seats"],
+            plan_id="openai-codex.chatgpt-business-premium", identity="seats"))
+        source = self.save(account(
+            "anthropic:seat-source", "anthropic", ["anthropic-seat-source"],
+            plan_id="anthropic.claude-pro", identity="seat-source"))
+        current = membership_api.accounts_payload(
+            path=self.path, catalogue=book, data_dir=self.directory, at=AT)
+        owner_card = next(r for r in current["accounts"] if r["id"] == owner["id"])
+        membership_store.append_seat_revision(
+            owner["id"],
+            {"id": "seat-1", "plan_id": "openai-codex.chatgpt-business-premium",
+             "quantity": 3, "period": "month",
+             "effective_from": "2026-01-01T00:00:00Z"},
+            if_rev=owner_card["rev"], if_seat_rev=owner_card["seat_rev"],
+            path=self.path)
+
+        result = self.arrange(source["id"], "included", owner["id"], catalogue=book)
+
+        card = next(row for row in membership_api.accounts_payload(
+            path=self.path, catalogue=book, data_dir=self.directory, at=AT)["accounts"]
+            if row["id"] == source["id"])
+        self.assertEqual(card["entitlement_owner_id"], owner["id"])
+        self.assertEqual(result["account"]["id"], source["id"])
+        # Persisted records never carry seat_revisions (sidecar only).
+        stored = membership_store.load_store(self.path, strict=True)["accounts"]
+        self.assertTrue(all("seat_revisions" not in row for row in stored))
+
     def test_idle_included_route_does_not_make_current_or_monthly_comparison_partial(self):
         owner = self.save(account("commandcode:paid", "commandcode", ["commandcode"],
                                   plan_id="commandcode.pro", identity="paid"))
@@ -596,14 +681,14 @@ class PaidMembershipExpenditureTests(unittest.TestCase):
         return membership_store.save_account(row, self.path)["account"]
 
     def arrange(self, account_id: str, arrangement: str, owner_id: str | None = None,
-                *, at: str = AT) -> dict:
+                *, at: str = AT, catalogue: dict | None = None) -> dict:
         payload = membership_api.accounts_payload(
-            path=self.path, catalogue=self.book, data_dir=self.directory, at=at)
+            path=self.path, catalogue=catalogue or self.book, data_dir=self.directory, at=at)
         current = next(row for row in payload["accounts"] if row["id"] == account_id)
         return membership_store.set_account_arrangement(
             account_id, arrangement, if_rev=current["rev"],
             if_route_rev=current["route_entitlement_rev"], owner_account_id=owner_id,
-            path=self.path, catalogue=self.book, at=at)
+            path=self.path, catalogue=catalogue or self.book, at=at)
 
     def create_events(self, rows: list[dict]) -> Path:
         event_db = self.directory / "usage.db"
@@ -784,3 +869,162 @@ class RouteKindPayloadTests(unittest.TestCase):
         row = account("mystery:default", "mystery", ["mystery"], arrangement="unconfirmed")
 
         self.assertIsNone(membership_api._account_kind(row, self.book, AT))
+
+
+class EntitlementSeparationTests(unittest.TestCase):
+    """P2-E F01: membership status, fees, access rights and inference
+    entitlement are separate facts.
+
+    A subscription arrangement alone never proves paid inference coverage:
+    the owner test requires a positive effective fee. These fixtures pin
+    the boundary so a free or unpriced account cannot exempt a route.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.directory = Path(self.tmp.name)
+        self.path = self.directory / "memberships.json"
+        self.book = membership_api.load_plans()
+
+    def save(self, row: dict) -> dict:
+        return membership_store.save_account(row, self.path)["account"]
+
+    def test_unpriced_subscription_never_exempts_its_route(self):
+        # An account declaring "subscription" with no plan and no fee
+        # override carries membership status but proves no paid inference
+        # entitlement: the route must stay metered, never included.
+        saved = self.save(account("unpriced:member", "unpriced-family",
+                                  ["unpriced-route"],
+                                  arrangement="subscription"))
+        self.assertFalse(membership_store.paid_membership(
+            saved, self.book, AT))
+        kinds = membership_api.route_kinds_payload(
+            path=self.path, catalogue=self.book, at=AT)
+        self.assertNotEqual(kinds.get("unpriced-route"),
+                            "subscription_included")
+        arrangements = membership_api.route_arrangements_payload(
+            path=self.path, catalogue=self.book, at=AT)
+        self.assertNotIn("unpriced-route", arrangements)
+
+    def test_free_tier_never_exempts_even_with_a_retained_fee(self):
+        # A free-tier plan with a kept positive override is still $0 in
+        # Memberships: paid_membership rejects free_tier before reading
+        # the fee, and inference stays chargeable.
+        saved = self.save(account(
+            "free:member", "openai-codex", ["free-route"],
+            plan_id="openai-codex.chatgpt-free",
+            fee_overrides=[{"id": "kept", "amount": 20,
+                            "currency": "USD", "period": "month",
+                            "effective_from": "2026-01-01T00:00:00Z"}]))
+        self.assertFalse(membership_store.paid_membership(
+            saved, self.book, AT))
+        arrangements = membership_api.route_arrangements_payload(
+            path=self.path, catalogue=self.book, at=AT)
+        self.assertNotIn("free-route", arrangements)
+
+    def test_paid_membership_requires_a_positive_effective_fee(self):
+        # The same figure Memberships shows decides coverage: override,
+        # seat total, then plan price. A confirmed zero is chargeable;
+        # an unknown fee is not evidence either way.
+        zero = account("zero:member", "zero-family", ["zero-route"],
+                       plan_id="openai-codex.chatgpt-free")
+        self.assertFalse(membership_store.paid_membership(
+            zero, self.book, AT))
+        unknown = account("unknown:member", "unknown-family",
+                          ["unknown-route"], arrangement="unconfirmed")
+        self.assertFalse(membership_store.paid_membership(
+            unknown, self.book, AT))
+        paid = account("paid:member", "paid-family", ["paid-route"],
+                       plan_id="commandcode.pro")
+        self.assertTrue(membership_store.paid_membership(
+            paid, self.book, AT))
+
+    def test_paid_tests_agree_on_the_zero_fee_and_free_plan_cases(self):
+        # F01 unification: own-route coverage and included-owner entitlement
+        # are the same positive-fee test. A $0 override on a paid plan and
+        # a confirmed-zero free plan are metered by BOTH tests, never
+        # included for others while chargeable for themselves. A genuine
+        # positive fee agrees True on both.
+        AT_NOW = AT
+        zero_fee = account(
+            "zero:member", "openai-codex", ["zero-route"],
+            plan_id="openai-codex.chatgpt-plus",
+            fee_overrides=[{"id": "z", "amount": 0, "currency": "USD",
+                            "period": "month",
+                            "effective_from": "2026-01-01T00:00:00Z"}])
+        self.assertFalse(membership_store.paid_membership(
+            zero_fee, self.book, AT_NOW))
+        self.assertFalse(membership_store._paid_entitlement(
+            zero_fee, self.book, AT_NOW))
+        free_plan = account("free:member", "nous", ["free-route"],
+                            plan_id="nous.free")
+        self.assertFalse(membership_store.paid_membership(
+            free_plan, self.book, AT_NOW))
+        self.assertFalse(membership_store._paid_entitlement(
+            free_plan, self.book, AT_NOW))
+        paid = account("paid:member", "commandcode", ["paid-route"],
+                       plan_id="commandcode.pro")
+        self.assertTrue(membership_store.paid_membership(
+            paid, self.book, AT_NOW))
+        self.assertTrue(membership_store._paid_entitlement(
+            paid, self.book, AT_NOW))
+
+    def test_seat_fallback_requires_matching_effective_positive_quantity(self):
+        # PR #237 review (Greptile P1 / CodeRabbit major): the unpriced-seat
+        # fallback must not accept revisions for another plan, a future
+        # effective date, or a cleared quantity. paid_membership already
+        # applies resolve_fee's plan/time filtering; the owner test must
+        # agree except for the one qualifying case: recorded seats for the
+        # selected plan, effective at the requested instant, quantity > 0,
+        # whose catalogue total is unpriced.
+        base = account("seat:member", "openai-codex", ["seat-route"],
+                       plan_id="openai-codex.chatgpt-business-premium")
+        # The fallback only answers when the catalogue total is unpriced;
+        # with a published price resolve_fee decides first (the plan's
+        # $125 price, not the seat-pricing table, is the published amount).
+        # Strip both so every case below exercises the fallback alone.
+        book = copy.deepcopy(self.book)
+        plan = membership.plan_index(book)["openai-codex.chatgpt-business-premium"]
+        plan["seat_pricing"] = None
+        plan["price"] = {"amount": None, "currency": "USD", "period": "month"}
+        cases = (
+            # (label, seat_revisions, expected _paid_entitlement)
+            ("other plan", [{"id": "s1", "plan_id": "openai-codex.chatgpt-plus",
+                             "quantity": 3, "period": "month",
+                             "effective_from": "2026-01-01T00:00:00Z"}], False),
+            ("future effective", [{"id": "s1", "plan_id": "openai-codex.chatgpt-business-premium",
+                                   "quantity": 3, "period": "month",
+                                   "effective_from": "2027-01-01T00:00:00Z"}], False),
+            ("cleared quantity", [{"id": "s1", "plan_id": "openai-codex.chatgpt-business-premium",
+                                   "quantity": None, "period": "month",
+                                   "effective_from": "2026-01-01T00:00:00Z"}], False),
+        )
+        for label, revisions, expected in cases:
+            with self.subTest(label=label):
+                member = {**base, "seat_revisions": revisions}
+                self.assertIs(
+                    membership_store._paid_entitlement(member, book, AT),
+                    expected)
+        # Qualifying case: recorded seats for the selected plan, effective
+        # at AT, quantity > 0, catalogue total unpriced.
+        qualifying = {**base, "seat_revisions": [
+            {"id": "s1", "plan_id": "openai-codex.chatgpt-business-premium",
+             "quantity": 3, "period": "month",
+             "effective_from": "2026-01-01T00:00:00Z"}]}
+        self.assertTrue(membership_store._paid_entitlement(
+            qualifying, book, AT))
+        # The same recorded seats grant nothing for a different selected
+        # (unpriced custom) plan: amount stays None and no revision matches.
+        custom = account("custom:member", "custom-family", ["custom-route"],
+                         plan_id="custom:custom:member",
+                         arrangement="subscription")
+        custom["custom_plan"] = {"id": "custom:custom:member", "name": "Custom",
+                                 "price": {"amount": None, "currency": "USD",
+                                           "period": "month"}}
+        custom["seat_revisions"] = [
+            {"id": "s1", "plan_id": "openai-codex.chatgpt-business-premium",
+             "quantity": 3, "period": "month",
+             "effective_from": "2026-01-01T00:00:00Z"}]
+        self.assertFalse(membership_store._paid_entitlement(
+            custom, self.book, AT))

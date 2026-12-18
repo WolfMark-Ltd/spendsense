@@ -222,21 +222,63 @@ def _active(profile: dict[str, Any], when: Optional[float]) -> bool:
     return True
 
 
+def _account_scope(profile: Mapping[str, Any]) -> Optional[str]:
+    """The profile's account scope, or None when it is unscoped.
+
+    A missing, empty or blank ``account`` is unscoped (provider-wide, as
+    before). Any other value — including a non-string one — is a scope
+    whose identity is its string form: malformed values fail closed by
+    matching only a row that names exactly that string, never by reading
+    as unscoped.
+    """
+    raw = profile.get("account")
+    if raw is None:
+        return None
+    scoped = str(raw).strip()
+    return scoped or None
+
+
+def _account_matches(profile: Mapping[str, Any], account: Any) -> bool:
+    """Whether a profile's account scope governs this row's account.
+
+    An unscoped profile applies to every account exactly as before. A
+    scoped profile applies only when the row names that same account:
+    foreign or unidentified usage never takes another account's rates or
+    kind (P2-E F15). Rows recorded before account capture carry no
+    ``account`` and are therefore unidentified.
+    """
+    scoped = _account_scope(profile)
+    if scoped is None:
+        return True
+    return str(account or "").strip() == scoped
+
+
 def select(profiles: dict[str, Any], provider: str, model: str,
-           when: Optional[float] = None) -> tuple[Optional[dict[str, Any]], str]:
+           when: Optional[float] = None, *,
+           account: Optional[str] = None) -> tuple[Optional[dict[str, Any]], str]:
     """Precedence: route+model, then provider, then defaults, then Hermes status.
+
+    A profile scoped to an account (``account`` set) is a candidate only
+    for rows naming that account; an empty ``account`` argument means the
+    row is unidentified and scoped profiles never apply to it. The legacy
+    ``row_account`` mapping entry is honoured when no explicit account is
+    passed, so existing callers keep their behaviour.
 
     Returns ``(profile, source)`` where source is one of route / provider /
     defaults / hermes / unknown.
     """
     route = str(provider or "")
+    row_account = account
+    if row_account is None:
+        row_account = profiles.get("row_account")
     candidates = [p for p in profiles.get("profiles") or [] if str(p.get("provider")) == route]
     candidates = [p for p in candidates if _active(p, when)]
+    candidates = [p for p in candidates if _account_matches(p, row_account)]
     def specificity(profile):
         exact_model = 1 if profile.get("model") and str(profile["model"]) == str(model) else 0
-        account = 1 if profile.get("account") and str(profile["account"]) == str((profiles.get("row_account") or "")) else 0
+        account_match = 1 if _account_scope(profile) is not None else 0
         eff = _epoch(profile.get("effective_from")) or 0.0
-        return (exact_model, account, eff, str(profile.get("id") or ""))
+        return (exact_model, account_match, eff, str(profile.get("id") or ""))
 
     # A model-specific arrangement always beats a provider-wide one; ties are
     # broken by the most recent effective date and then by id, so two plans on
@@ -253,21 +295,24 @@ def select(profiles: dict[str, Any], provider: str, model: str,
     # any global defaults instead.
 
     defaults = profiles.get("defaults") or {}
-    if defaults.get("kind") in KINDS:
+    if defaults.get("kind") in KINDS and _account_matches(defaults, row_account):
         return {**defaults, "id": defaults.get("id") or "defaults"}, "defaults"
     return None, "unknown"
 
 
 def custom_rates_for(profiles: dict[str, Any], provider: str, model: str,
-                     when: Optional[float] = None) -> Optional[tuple[float, float, float, float]]:
+                     when: Optional[float] = None, *,
+                     account: Optional[str] = None) -> Optional[tuple[float, float, float, float]]:
     """Configured custom rates matching a route, or None (WP48).
 
     The coverage twin of the value-side override in classify(): same
-    profile selection (including active dates), rates only. Cycle
-    membership is deliberately ignored: coverage answers whether a rule
-    exists for the route, not whether one historical row fell in-cycle.
+    profile selection (including active dates and account scope), rates
+    only. Cycle membership is deliberately ignored: coverage answers
+    whether a rule exists for the route, not whether one historical row
+    fell in-cycle.
     """
-    profile, _source = select(profiles, provider or "", model or "", when)
+    profile, _source = select(profiles, provider or "", model or "", when,
+                              account=account)
     if not profile or profile.get("kind") != "custom":
         return None
     return _override_rates(profile)
@@ -469,7 +514,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         value = row.get("list_usd")
         provider_cost = row.get("_provider_cost_usd")
         when = _epoch(row.get("last_seen"))
-        profile, source = select(profiles, row.get("provider", ""), row.get("model", ""), when)
+        profile, source = select(profiles, row.get("provider", ""), row.get("model", ""), when,
+                                 account=row.get("account"))
         if profile and profile.get("billing_cycle") is not None:
             bounds = cycle_bounds(profile, None)  # the current cycle, not the row's own month
             if bounds is None:
@@ -866,6 +912,12 @@ def validation_errors(profile: dict) -> list[str]:
             errors.append(f"{key} must be an ISO date string")
     if profile.get("kind") == "unknown" and profile.get("monthly_fee_usd"):
         errors.append("an unknown arrangement cannot assert a fee")
+    account_scope = profile.get("account")
+    if account_scope is not None:
+        if not isinstance(account_scope, str):
+            errors.append("account must be a string")
+        elif len(account_scope) > 200:
+            errors.append("account must be 200 characters or fewer")
     return errors
 
 
