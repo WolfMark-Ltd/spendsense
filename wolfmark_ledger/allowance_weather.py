@@ -149,13 +149,20 @@ def _profile_in_cycle(profile: Mapping[str, Any], start_ts: float, end_ts: float
 
 
 def _pool_consumption(rows: list[dict[str, Any]], profile: Mapping[str, Any],
-                      scope: str = "profiles") -> dict[str, Any]:
+                      scope: str = "profiles", unattributed: int = 0) -> dict[str, Any]:
     """Value pre-windowed rows under one rule via :func:`billing.classify`.
 
     The caller owns windowing (the report's cycle) and attribution (effective
     dates honoured per row); ``classify`` only values. Copies carry no
     ``last_seen`` so its wall-clock cycle check cannot second-guess the
     report window, and the singleton rule document keeps selection exact.
+
+    ``unattributed`` carries calls on the rule's route that account-scoped
+    selection excluded from this pool because the ledger recorded no account
+    for them (P2-E F15). They are never priced here — another account's
+    rates must not value them — but they keep the pool honest: consumption
+    stays a lower bound until attribution exists, however reassuring the
+    priced remainder looks.
     """
     if scope == "defaults":
         solo: dict[str, Any] = {"profiles": [], "defaults": dict(profile)}
@@ -167,7 +174,8 @@ def _pool_consumption(rows: list[dict[str, Any]], profile: Mapping[str, Any],
         "used_usd": result.get("metered_usd", 0.0) or 0.0,
         "unvalued_tokens": result.get("unclassified_tokens", 0),
         "unvalued_calls": result.get("unclassified_calls", 0),
-        "calls": sum(1 for row in rows),
+        "unattributed_calls": unattributed,
+        "calls": sum(1 for row in rows) + unattributed,
     }
 
 
@@ -182,8 +190,9 @@ def _forecast(pool: dict[str, Any], *, baseline_at: Optional[float],
         return {"pace_usd_per_day": None, "projected_exhaustion": None,
                 "forecast_status": "not_applicable", "notes": notes}
     if not pool.get("valued_complete"):
-        notes.append("Some usage in this cycle has no value under this rule, "
-                     "so the consumed figure is a lower bound and no forecast is made.")
+        notes.append("Some usage in this cycle has no value under this rule "
+                     "(unvalued or unattributed), so the consumed figure is a "
+                     "lower bound and no forecast is made.")
         return {"pace_usd_per_day": None, "projected_exhaustion": None,
                 "forecast_status": "unavailable", "notes": notes}
     if baseline_at is None or baseline_at > start_ts:
@@ -234,10 +243,15 @@ def _forecast(pool: dict[str, Any], *, baseline_at: Optional[float],
 def _pool_row(*, profile: Mapping[str, Any], scope: str, pool: str, label: str,
               rows: list[dict[str, Any]], limit_usd: Optional[float],
               cycle: dict[str, Any], span: dict[str, Any],
-              baseline_at: Optional[float], recon: Mapping[str, Any]) -> dict[str, Any]:
-    consumption = _pool_consumption(rows, profile, scope)
+              baseline_at: Optional[float], recon: Mapping[str, Any],
+              unattributed: int = 0) -> dict[str, Any]:
+    consumption = _pool_consumption(rows, profile, scope, unattributed)
     used = round(consumption["used_usd"], 6)
-    complete = not consumption["unvalued_tokens"] and not consumption["unvalued_calls"]
+    # Unattributed route calls are consumption this pool cannot value under
+    # its own scope: like unvalued rows they make the figure a lower bound,
+    # so no reassuring verdict or exact remaining figure survives them.
+    complete = (not consumption["unvalued_tokens"] and not consumption["unvalued_calls"]
+                and not consumption["unattributed_calls"])
     # Pricing every recorded call does not account for missing calls: a pool
     # is only reliable when recording also covered the whole cycle cleanly.
     coverage_ok = (baseline_at is not None and baseline_at <= span["start_ts"]
@@ -270,6 +284,7 @@ def _pool_row(*, profile: Mapping[str, Any], scope: str, pool: str, label: str,
         "remaining_usd": remaining,
         "consumed_fraction": consumed_fraction,
         "calls": consumption["calls"],
+        "unattributed_calls": consumption["unattributed_calls"],
         "valued_complete": complete,
         "lower_bound": not reliable,
         "coverage": {
@@ -299,6 +314,10 @@ def _pool_row(*, profile: Mapping[str, Any], scope: str, pool: str, label: str,
                                    lower_bound=not reliable)
         entry["verdict_basis"] = ("observed_vs_calendar_lower_bound" if not reliable
                                   else "observed_vs_calendar")
+        if consumption["unattributed_calls"]:
+            notes.append(f"{consumption['unattributed_calls']} call(s) on this rule's "
+                         "route carry no account, so account-scoped selection leaves "
+                         "them unvalued here; the consumed figure is a lower bound.")
         if not complete:
             notes.append(f"{consumption['unvalued_tokens']} tokens "
                          f"({consumption['unvalued_calls']} calls) in this cycle have no "
@@ -568,6 +587,8 @@ def build_weather_report(
         allowances = profile.get("allowances") \
             if isinstance(profile.get("allowances"), dict) else {}
         matched: list[dict[str, Any]] = []
+        unattributed: list[dict[str, Any]] = []
+        scoped = billing._account_scope(profile) is not None
         for row in cached["rows"]:
             selected, source = billing.select(profiles_doc, row.get("provider", ""),
                                               row.get("model", ""),
@@ -575,33 +596,49 @@ def build_weather_report(
             selected_scope = "defaults" if source == "defaults" else "profiles"
             if selected is not None and selected_scope == scope and str(selected.get("id")) == pid:
                 matched.append(row)
+            elif scoped and str(row.get("provider") or "") == str(profile.get("provider") or ""):
+                # A call on this scoped rule's route that selection left to
+                # another rule (or none) because the row names no matching
+                # account: the ledger records no account today, so every
+                # such call is unattributed consumption for this pool. It
+                # is counted, never priced at another account's rates.
+                # Legacy rows can differ only by model scoping upstream of
+                # the same route test; a matching provider is the honest
+                # route-level signal available without an account column.
+                unattributed.append(row)
         out: list[dict[str, Any]] = []
         base_label = str(profile.get("label") or pid)
         for model, limit in sorted(allowances.items()):
             limit_value = float(limit) if isinstance(limit, (int, float)) else None
             model_rows = [row for row in matched if str(row.get("model")) == str(model)]
+            model_unattributed = [row for row in unattributed if str(row.get("model")) == str(model)]
             out.append(_pool_row(profile=profile, scope=scope,
                                  pool=f"model:{model}", label=f"{base_label} · {model}",
                                  rows=model_rows, limit_usd=limit_value,
                                  cycle=cached["span"], span=span,
-                                 baseline_at=baseline_at, recon=recon))
+                                 baseline_at=baseline_at, recon=recon,
+                                 unattributed=len(model_unattributed)))
         shared_limit = profile.get("allowance_usd")
         if shared_limit is not None:
             shared_limit = float(shared_limit) \
                 if isinstance(shared_limit, (int, float)) else None
             shared_rows = [row for row in matched
                            if str(row.get("model")) not in allowances]
+            shared_unattributed = [row for row in unattributed
+                                   if str(row.get("model")) not in allowances]
             out.append(_pool_row(profile=profile, scope=scope, pool="shared",
                                  label=f"{base_label} · shared",
                                  rows=shared_rows, limit_usd=shared_limit,
                                  cycle=cached["span"], span=span,
-                                 baseline_at=baseline_at, recon=recon))
+                                 baseline_at=baseline_at, recon=recon,
+                                 unattributed=len(shared_unattributed)))
         elif profile.get("kind") == "prepaid" and not allowances:
             out.append(_pool_row(profile=profile, scope=scope, pool="prepaid_spend",
                                  label=f"{base_label} · spend",
                                  rows=matched, limit_usd=None,
                                  cycle=cached["span"], span=span,
-                                 baseline_at=baseline_at, recon=recon))
+                                 baseline_at=baseline_at, recon=recon,
+                                 unattributed=len(unattributed)))
         return out, notes
 
     linked: dict[str, list[dict[str, Any]]] = {str(c.get("id")): [] for c in cards}

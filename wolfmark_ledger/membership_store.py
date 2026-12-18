@@ -155,6 +155,28 @@ def _route_revision_at(entry: Mapping[str, Any], at: Any = None) -> dict[str, An
     return dict(max(revisions, key=lambda pair: (mem._epoch(pair[1]["effective_from"]), pair[0]))[1])
 
 
+def _matching_seat_evidence(account: Mapping[str, Any], plan_id: str, at: Any = None) -> bool:
+    """Whether a valid seat revision proves a positive fee at ``at``.
+
+    Shared by the save and read entitlement checks: a revision counts only
+    when effective at the requested instant, naming the selected plan and
+    carrying a positive quantity. ``resolve_fee`` already applies the same
+    plan/time filtering; this mirrors it for the unpriced-seat fallback so
+    unrelated or future revisions never grant coverage.
+    """
+    moment = mem._now(at)
+    for revision in account.get("seat_revisions") or []:
+        if not isinstance(revision, dict) or revision.get("plan_id") != plan_id:
+            continue
+        quantity = revision.get("quantity")
+        if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity <= 0:
+            continue
+        effective = mem._epoch(revision.get("effective_from"))
+        if effective is not None and effective <= moment:
+            return True
+    return False
+
+
 def _paid_entitlement(account: Mapping[str, Any], catalogue: Mapping[str, Any] | None,
                       at: Any = None, *, effective_arrangement: str | None = None) -> bool:
     """Check that a subscription arrangement carries a paid plan or positive fee.
@@ -166,12 +188,19 @@ def _paid_entitlement(account: Mapping[str, Any], catalogue: Mapping[str, Any] |
     fee (owner override, then seat total, then plan price). Membership
     status, the fee, access rights and inference entitlement stay separate
     facts; only the last one gates exemption, and only on positive evidence.
+
+    ``effective_arrangement`` is the arrangement resolved at ``at`` by the
+    caller (the route history). When it is supplied it decides the
+    api-only question too, so a later switch to API-only never revokes
+    coverage that was valid at the requested instant — the same rule the
+    prepaid historical path already follows. Only a check against the
+    current saved record argues from the current ``api_only`` flag.
     """
     arrangement = (effective_arrangement if effective_arrangement is not None
                    else mem.billing_arrangement(account))
     if arrangement != "subscription":
         return False
-    if account.get("api_only") is True:
+    if effective_arrangement is None and account.get("api_only") is True:
         return False
     plan_id = str(account.get("plan_id") or "").strip()
     custom = mem.custom_plan_view(account)
@@ -189,10 +218,12 @@ def _paid_entitlement(account: Mapping[str, Any], catalogue: Mapping[str, Any] |
     amount = (fee.get("effective") or {}).get("amount")
     if isinstance(amount, (int, float)) and not isinstance(amount, bool) and amount > 0:
         return True
-    # A historical seat revision already recorded against this plan is
-    # positive fee evidence even when the catalogue price is unavailable:
-    # resolve_fee reports unpriced there, but the owner did record seats.
-    return bool(view.get("seat_revisions")) and plan is not None and amount is None
+    # A historical seat revision already recorded against this plan, and
+    # effective at ``at`` with a positive quantity, is positive fee
+    # evidence even when the catalogue price is unavailable: resolve_fee
+    # reports unpriced there, but the owner did record seats.
+    return (amount is None and plan is not None
+            and _matching_seat_evidence(view, plan_id, at))
 
 
 def paid_membership(account: Mapping[str, Any], catalogue: Mapping[str, Any] | None,
@@ -411,6 +442,17 @@ def set_account_arrangement(account_id: str, arrangement: str, *, if_rev: str,
             account_for_seat = next((a for a in accounts if a.get("id") == account_id_in_store), None)
             if account_for_seat and not _seat_matches(seat_entry, account_for_seat):
                 raise StoreUnreadable("seat history does not match the membership identity")
+        # Save and read must judge an included owner on the same seat
+        # evidence: attach the identity-checked revisions here exactly as
+        # load_with_seats does on the read path, so a recorded-but-unpriced
+        # seat plan cannot be refused on save while the reader accepts it.
+        # The attached view is for the entitlement checks only — persisted
+        # records never carry seat_revisions (they live in the sidecar),
+        # so strip them again before writing.
+        accounts = [{**a, "seat_revisions": list((seats["accounts"].get(str(a.get("id"))) or {}).get("revisions") or [])}
+                    if str(a.get("id")) in seats["accounts"] else a for a in accounts]
+        seat_view_ids = {str(a.get("id")) for a in accounts
+                         if str(a.get("id")) in seats["accounts"]}
         claims = _route_claims(accounts)
         if any(claims.get(slug, []) != [str(account_id)] for slug in slugs):
             raise ValueError("route ownership is ambiguous; resolve duplicate route claims first")
@@ -460,8 +502,11 @@ def set_account_arrangement(account_id: str, arrangement: str, *, if_rev: str,
         member_before = target.read_bytes() if target.exists() else None
         route_path = entitlement_store_path(target)
         routes_before = route_path.read_bytes() if route_path.exists() else None
+        # Persist clean records: seat revisions stay in the sidecar.
+        persisted = [{k: v for k, v in a.items() if k != "seat_revisions"}
+                     if str(a.get("id")) in seat_view_ids else a for a in accounts]
         try:
-            _write(accounts, target)
+            _write(persisted, target)
             _write_entitlement_store(route_store, target)
         except Exception:
             rollback_errors = []
