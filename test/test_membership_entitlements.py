@@ -784,3 +784,103 @@ class RouteKindPayloadTests(unittest.TestCase):
         row = account("mystery:default", "mystery", ["mystery"], arrangement="unconfirmed")
 
         self.assertIsNone(membership_api._account_kind(row, self.book, AT))
+
+
+class EntitlementSeparationTests(unittest.TestCase):
+    """P2-E F01: membership status, fees, access rights and inference
+    entitlement are separate facts.
+
+    A subscription arrangement alone never proves paid inference coverage:
+    the owner test requires a positive effective fee. These fixtures pin
+    the boundary so a free or unpriced account cannot exempt a route.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.directory = Path(self.tmp.name)
+        self.path = self.directory / "memberships.json"
+        self.book = membership_api.load_plans()
+
+    def save(self, row: dict) -> dict:
+        return membership_store.save_account(row, self.path)["account"]
+
+    def test_unpriced_subscription_never_exempts_its_route(self):
+        # An account declaring "subscription" with no plan and no fee
+        # override carries membership status but proves no paid inference
+        # entitlement: the route must stay metered, never included.
+        saved = self.save(account("unpriced:member", "unpriced-family",
+                                  ["unpriced-route"],
+                                  arrangement="subscription"))
+        self.assertFalse(membership_store.paid_membership(
+            saved, self.book, AT))
+        kinds = membership_api.route_kinds_payload(
+            path=self.path, catalogue=self.book, at=AT)
+        self.assertNotEqual(kinds.get("unpriced-route"),
+                            "subscription_included")
+        arrangements = membership_api.route_arrangements_payload(
+            path=self.path, catalogue=self.book, at=AT)
+        self.assertNotIn("unpriced-route", arrangements)
+
+    def test_free_tier_never_exempts_even_with_a_retained_fee(self):
+        # A free-tier plan with a kept positive override is still $0 in
+        # Memberships: paid_membership rejects free_tier before reading
+        # the fee, and inference stays chargeable.
+        saved = self.save(account(
+            "free:member", "openai-codex", ["free-route"],
+            plan_id="openai-codex.chatgpt-free",
+            fee_overrides=[{"id": "kept", "amount": 20,
+                            "currency": "USD", "period": "month",
+                            "effective_from": "2026-01-01T00:00:00Z"}]))
+        self.assertFalse(membership_store.paid_membership(
+            saved, self.book, AT))
+        arrangements = membership_api.route_arrangements_payload(
+            path=self.path, catalogue=self.book, at=AT)
+        self.assertNotIn("free-route", arrangements)
+
+    def test_paid_membership_requires_a_positive_effective_fee(self):
+        # The same figure Memberships shows decides coverage: override,
+        # seat total, then plan price. A confirmed zero is chargeable;
+        # an unknown fee is not evidence either way.
+        zero = account("zero:member", "zero-family", ["zero-route"],
+                       plan_id="openai-codex.chatgpt-free")
+        self.assertFalse(membership_store.paid_membership(
+            zero, self.book, AT))
+        unknown = account("unknown:member", "unknown-family",
+                          ["unknown-route"], arrangement="unconfirmed")
+        self.assertFalse(membership_store.paid_membership(
+            unknown, self.book, AT))
+        paid = account("paid:member", "paid-family", ["paid-route"],
+                       plan_id="commandcode.pro")
+        self.assertTrue(membership_store.paid_membership(
+            paid, self.book, AT))
+
+    def test_paid_tests_agree_on_the_zero_fee_and_free_plan_cases(self):
+        # F01 unification: own-route coverage and included-owner entitlement
+        # are the same positive-fee test. A $0 override on a paid plan and
+        # a confirmed-zero free plan are metered by BOTH tests, never
+        # included for others while chargeable for themselves. A genuine
+        # positive fee agrees True on both.
+        AT_NOW = AT
+        zero_fee = account(
+            "zero:member", "openai-codex", ["zero-route"],
+            plan_id="openai-codex.chatgpt-plus",
+            fee_overrides=[{"id": "z", "amount": 0, "currency": "USD",
+                            "period": "month",
+                            "effective_from": "2026-01-01T00:00:00Z"}])
+        self.assertFalse(membership_store.paid_membership(
+            zero_fee, self.book, AT_NOW))
+        self.assertFalse(membership_store._paid_entitlement(
+            zero_fee, self.book, AT_NOW))
+        free_plan = account("free:member", "nous", ["free-route"],
+                            plan_id="nous.free")
+        self.assertFalse(membership_store.paid_membership(
+            free_plan, self.book, AT_NOW))
+        self.assertFalse(membership_store._paid_entitlement(
+            free_plan, self.book, AT_NOW))
+        paid = account("paid:member", "commandcode", ["paid-route"],
+                       plan_id="commandcode.pro")
+        self.assertTrue(membership_store.paid_membership(
+            paid, self.book, AT_NOW))
+        self.assertTrue(membership_store._paid_entitlement(
+            paid, self.book, AT_NOW))

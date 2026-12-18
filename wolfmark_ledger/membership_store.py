@@ -157,26 +157,42 @@ def _route_revision_at(entry: Mapping[str, Any], at: Any = None) -> dict[str, An
 
 def _paid_entitlement(account: Mapping[str, Any], catalogue: Mapping[str, Any] | None,
                       at: Any = None, *, effective_arrangement: str | None = None) -> bool:
-    """Check that a subscription arrangement carries a paid plan or positive fee."""
+    """Check that a subscription arrangement carries a paid plan or positive fee.
+
+    One rule for both coverage questions (P2-E F01): an account is a paid
+    entitlement exactly when ``paid_membership`` says its own inference is
+    covered — a subscription arrangement (resolved, never the saved word
+    alone), not api-only, not a free-tier plan, and a positive effective
+    fee (owner override, then seat total, then plan price). Membership
+    status, the fee, access rights and inference entitlement stay separate
+    facts; only the last one gates exemption, and only on positive evidence.
+    """
     arrangement = (effective_arrangement if effective_arrangement is not None
                    else mem.billing_arrangement(account))
     if arrangement != "subscription":
+        return False
+    if account.get("api_only") is True:
         return False
     plan_id = str(account.get("plan_id") or "").strip()
     custom = mem.custom_plan_view(account)
     plan = custom if custom and custom.get("id") == plan_id else mem.plan_index(catalogue).get(plan_id)
     if plan and plan.get("billing_arrangement") == "free_tier":
         return False
-    override = mem.active_override(account, mem._now(at))
-    if override and isinstance(override.get("amount"), (int, float)) and not isinstance(override.get("amount"), bool):
-        if override["amount"] > 0:
-            return True
-    if not plan:
-        return False
-    if plan.get("source") == "user_defined":
-        amount = (plan.get("price") or {}).get("amount")
-        return isinstance(amount, (int, float)) and not isinstance(amount, bool) and amount > 0
-    return plan.get("billing_arrangement") in {"recurring_subscription", "recurring_credit_allowance"}
+    # Ask what the fee was at ``at`` without letting the account's CURRENT
+    # saved arrangement rewrite history: resolve_fee reports no fee for a
+    # prepaid/api_only saved record, but a historical owner check must see
+    # the fee that applied then. Present the resolved historical view.
+    view = dict(account)
+    view["api_only"] = False
+    view["billing_arrangement"] = "subscription"
+    fee = mem.resolve_fee(view, catalogue, at)
+    amount = (fee.get("effective") or {}).get("amount")
+    if isinstance(amount, (int, float)) and not isinstance(amount, bool) and amount > 0:
+        return True
+    # A historical seat revision already recorded against this plan is
+    # positive fee evidence even when the catalogue price is unavailable:
+    # resolve_fee reports unpriced there, but the owner did record seats.
+    return bool(view.get("seat_revisions")) and plan is not None and amount is None
 
 
 def paid_membership(account: Mapping[str, Any], catalogue: Mapping[str, Any] | None,
