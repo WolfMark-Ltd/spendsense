@@ -301,6 +301,39 @@ class PoolWeatherTests(WeatherCase):
         self.assertEqual(pool["unattributed_calls"], 0)
         self.assertTrue(pool["valued_complete"])
 
+    def test_scoped_default_pool_carries_unidentified_usage(self):
+        # Codex PR #237 r4985603052: an account-scoped *default* defines an
+        # allowance, so unidentified calls are excluded by select() and the
+        # default has no provider to match. They must still make the pool a
+        # lower bound, exactly as provider-scoped rules do above.
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([], defaults={"kind": "api", "account": "test:default",
+                                          "allowance_usd": 10.0,
+                                          "billing_cycle": {"day": 1}})
+        self.create_events([{"model": "m", "input_tokens": 1_000_000}],
+                           baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        report = self.report()
+        pools = {p["pool"]: p for p in (self.account_entry(report)["rules"]
+                                       + report["unlinked_rules"])}
+        pool = pools["shared"]
+        self.assertEqual(pool["used_usd"], 0.0)
+        self.assertEqual(pool["unattributed_calls"], 1)
+        self.assertTrue(pool["lower_bound"])
+        self.assertFalse(pool["valued_complete"])
+        self.assertIsNone(pool["remaining_usd"])
+        self.assertEqual(pool["verdict"], "unknown")
+        self.assertEqual(pool["forecast_status"], "unavailable")
+        # An unscoped default twin pools the same call exactly as before.
+        self.write_profiles([], defaults={"kind": "api", "allowance_usd": 10.0,
+                                          "billing_cycle": {"day": 1}})
+        report = self.report()
+        pool = {p["pool"]: p for p in (self.account_entry(report)["rules"]
+                                      + report["unlinked_rules"])}["shared"]
+        self.assertEqual(pool["used_usd"], 2.0)
+        self.assertEqual(pool["unattributed_calls"], 0)
+        self.assertTrue(pool["valued_complete"])
+
     def test_lower_bound_ahead_survives_missing_values(self):
         self.write_store([account("test:default", "test", plan_id="test.plus")])
         self.write_profiles([{"id": "cap", "provider": "test", "kind": "api",

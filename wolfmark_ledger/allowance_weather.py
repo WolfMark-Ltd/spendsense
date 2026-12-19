@@ -589,6 +589,11 @@ def build_weather_report(
         matched: list[dict[str, Any]] = []
         unattributed: list[dict[str, Any]] = []
         scoped = billing._account_scope(profile) is not None
+        # A defaults rule carries no route of its own (``_candidate_rules``
+        # synthesises one for display), so there is no provider to match:
+        # every row selection left unclaimed could be this scoped default's
+        # consumption, exactly as a provider-scoped rule's route calls are.
+        providerless = scope == "defaults"
         for row in cached["rows"]:
             selected, source = billing.select(profiles_doc, row.get("provider", ""),
                                               row.get("model", ""),
@@ -596,7 +601,7 @@ def build_weather_report(
             selected_scope = "defaults" if source == "defaults" else "profiles"
             if selected is not None and selected_scope == scope and str(selected.get("id")) == pid:
                 matched.append(row)
-            elif scoped and str(row.get("provider") or "") == str(profile.get("provider") or ""):
+            elif scoped and (providerless or str(row.get("provider") or "") == str(profile.get("provider") or "")):
                 # A call on this scoped rule's route that selection left to
                 # another rule (or none) because the row names no matching
                 # account: the ledger records no account today, so every
