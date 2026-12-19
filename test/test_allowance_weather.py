@@ -301,6 +301,46 @@ class PoolWeatherTests(WeatherCase):
         self.assertEqual(pool["unattributed_calls"], 0)
         self.assertTrue(pool["valued_complete"])
 
+    def test_ineligible_model_call_does_not_make_pool_a_lower_bound(self):
+        # PR #237 review (CodeRabbit minor / Codex P2): a rule scoped to
+        # model "m" can never be selected for a model "n" call, whatever
+        # account the row names, so counting it as unattributed would
+        # suppress the remaining figure and verdict of an unused pool.
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([{"id": "scoped", "provider": "test", "kind": "api",
+                              "model": "m", "account": "test:default",
+                              "allowance_usd": 10.0,
+                              "billing_cycle": {"day": 1}}])
+        self.create_events([{"model": "n", "input_tokens": 1_000_000}],
+                           baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        pool = self.account_entry(self.report())["rules"][0]
+        self.assertEqual(pool["used_usd"], 0.0)
+        self.assertEqual(pool["unattributed_calls"], 0)
+        self.assertEqual(pool["remaining_usd"], 10.0)
+        self.assertTrue(pool["valued_complete"])
+        self.assertFalse(pool["lower_bound"])
+        self.assertEqual(pool["verdict"], "behind")
+
+    def test_out_of_force_call_does_not_make_pool_a_lower_bound(self):
+        # PR #237 review (Codex P2): the same eligibility rule covers the
+        # effective dates — a call before the rule took effect can never
+        # consume this allowance either.
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([{"id": "scoped", "provider": "test", "kind": "api",
+                              "account": "test:default", "allowance_usd": 10.0,
+                              "effective_from": "2026-10-25T00:00:00Z",
+                              "billing_cycle": {"day": 1}}])
+        self.create_events([{"model": "m", "input_tokens": 1_000_000,
+                             "ts": NOW - 20 * 86400}],
+                           baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        pool = self.account_entry(self.report())["rules"][0]
+        self.assertEqual(pool["used_usd"], 0.0)
+        self.assertEqual(pool["unattributed_calls"], 0)
+        self.assertEqual(pool["remaining_usd"], 10.0)
+        self.assertTrue(pool["valued_complete"])
+
     def test_scoped_default_pool_carries_unidentified_usage(self):
         # Codex PR #237 r4985603052: an account-scoped *default* defines an
         # allowance, so unidentified calls are excluded by select() and the

@@ -284,6 +284,45 @@ class EntitlementStoreTests(unittest.TestCase):
         self.assertEqual(response.json()["route_entitlement_rev"], self.card(source["id"])["route_entitlement_rev"])
 
 
+    def test_current_api_only_save_revokes_saved_history_coverage(self):
+        # PR #237 review (CodeRabbit major, finding 3): a general
+        # membership save can set api_only without a route-history
+        # revision, leaving a retained "subscription" history. A check
+        # against the CURRENT record (no explicit instant) must refuse
+        # that owner. History itself is untouched: the same owner
+        # switched *through* set_account_arrangement keeps October
+        # coverage, matching the dedicated api_only trend test.
+        owner = self.save(account("commandcode:paid", "commandcode", ["commandcode"],
+                                  plan_id="commandcode.pro", identity="paid"))
+        source = self.save(account("anthropic:shared-api", "anthropic", ["route-anthropic"],
+                                   plan_id="anthropic.claude-pro", identity="anthropic"))
+        self.arrange(source["id"], "included", owner["id"], at="2026-09-01T00:00:00Z")
+        owner_row = next(a for a in membership_store.load_with_seats(self.path)["accounts"]
+                         if a["id"] == owner["id"])
+        # The general-save route: the stored document plus api_only, as
+        # save_payload builds it from a client document (no derived
+        # seat fields — save_account rejects those).
+        owner_row = {k: v for k, v in owner_row.items()
+                     if k not in ("rev", "seat_rev", "seat_revisions")}
+        owner_row["api_only"] = True
+        result = membership_store.save_account(owner_row, self.path,
+                                                if_rev=owner["rev"])
+        saved = result["account"]
+        resolved_now = membership_store.resolve_route_entitlements(
+            membership_store.load_with_seats(self.path)["accounts"],
+            membership_store.load_entitlement_store(self.path), self.book)
+        self.assertEqual(resolved_now["by_account"][source["id"]]["route_arrangement"],
+                         "invalid")
+        self.assertNotIn("route-anthropic", resolved_now["included_by_route"])
+        # _paid_entitlement's own contract, both directions: a current
+        # check refuses the diverged flag even with retained history…
+        self.assertFalse(membership_store._paid_entitlement(
+            saved, self.book, effective_arrangement="subscription"))
+        # … while an explicit historical instant keeps history's answer.
+        self.assertTrue(membership_store._paid_entitlement(
+            saved, self.book, "2026-10-01T00:00:00Z",
+            effective_arrangement="subscription"))
+
 class SharedRouteEconomicsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1028,3 +1067,34 @@ class EntitlementSeparationTests(unittest.TestCase):
              "effective_from": "2026-01-01T00:00:00Z"}]
         self.assertFalse(membership_store._paid_entitlement(
             custom, self.book, AT))
+
+    def test_latest_effective_seat_revision_decides_the_fallback(self):
+        # PR #237 review (CodeRabbit major): the fallback must judge the
+        # LATEST effective same-plan revision (resolve_fee's precedence:
+        # newest effective_from, then list order), including a clearing
+        # revision. An older positive revision must not keep granting
+        # coverage after seats are cleared, while queries before the
+        # clearing date still see the positive revision.
+        base = account("seat:member", "openai-codex", ["seat-route"],
+                       plan_id="openai-codex.chatgpt-business-premium")
+        book = copy.deepcopy(self.book)
+        plan = membership.plan_index(book)["openai-codex.chatgpt-business-premium"]
+        plan["seat_pricing"] = None
+        plan["price"] = {"amount": None, "currency": "USD", "period": "month"}
+        positive = {"id": "s1", "plan_id": "openai-codex.chatgpt-business-premium",
+                    "quantity": 3, "period": "month",
+                    "effective_from": "2026-01-01T00:00:00Z"}
+        cleared = {"id": "s2", "plan_id": "openai-codex.chatgpt-business-premium",
+                   "quantity": None, "period": "month",
+                   "effective_from": "2026-11-01T00:00:00Z"}
+        member = {**base, "seat_revisions": [positive, cleared]}
+        self.assertFalse(membership_store._paid_entitlement(
+            member, book, "2026-12-01T00:00:00Z"))
+        self.assertTrue(membership_store._paid_entitlement(
+            member, book, "2026-06-01T00:00:00Z"))
+        # Same timestamp: list order decides, exactly as resolve_fee.
+        zero = {**cleared, "id": "s3", "quantity": 0}
+        tied = {**base, "seat_revisions": [positive, zero]}
+        self.assertFalse(membership_store._paid_entitlement(
+            tied, book, "2026-12-01T00:00:00Z"))
+

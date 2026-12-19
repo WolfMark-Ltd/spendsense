@@ -610,7 +610,22 @@ def build_weather_report(
                 # Legacy rows can differ only by model scoping upstream of
                 # the same route test; a matching provider is the honest
                 # route-level signal available without an account column.
-                unattributed.append(row)
+                #
+                # Eligibility first (PR #237 follow-up review): only count
+                # the call when selection *with this rule's account* would
+                # choose this exact rule. A call the rule can never govern
+                # — another model on a model-scoped rule, outside its
+                # effective dates, or shadowed by a higher-precedence
+                # unscoped rule — cannot consume this allowance, so it
+                # must not suppress the pool's remaining figure.
+                scoped_doc = {**profiles_doc, "row_account": billing._account_scope(profile)}
+                eligible, eligible_source = billing.select(
+                    scoped_doc, row.get("provider", ""), row.get("model", ""),
+                    when=mem._epoch(row.get("last_seen")))
+                eligible_scope = "defaults" if eligible_source == "defaults" else "profiles"
+                if (eligible is not None and eligible_scope == scope
+                        and str(eligible.get("id")) == pid):
+                    unattributed.append(row)
         out: list[dict[str, Any]] = []
         base_label = str(profile.get("label") or pid)
         for model, limit in sorted(allowances.items()):

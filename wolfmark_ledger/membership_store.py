@@ -155,26 +155,46 @@ def _route_revision_at(entry: Mapping[str, Any], at: Any = None) -> dict[str, An
     return dict(max(revisions, key=lambda pair: (mem._epoch(pair[1]["effective_from"]), pair[0]))[1])
 
 
+def _is_current_instant(at: Any = None) -> bool:
+    """Whether a check at ``at`` asks about the current saved record.
+
+    ``None`` (or an unparseable instant, which ``_now`` also reads as
+    now) is a current-record question. An explicit instant counts as
+    current only when it is not before now — the same reading
+    ``resolve_route_entitlements`` uses for ``current`` — so a
+    diverged saved ``api_only`` flag with no effective time refuses
+    coverage now while explicit historical instants keep history's
+    answer.
+    """
+    parsed = mem._epoch(at)
+    return parsed is None or parsed >= mem._now()
+
+
 def _matching_seat_evidence(account: Mapping[str, Any], plan_id: str, at: Any = None) -> bool:
     """Whether a valid seat revision proves a positive fee at ``at``.
 
-    Shared by the save and read entitlement checks: a revision counts only
-    when effective at the requested instant, naming the selected plan and
-    carrying a positive quantity. ``resolve_fee`` already applies the same
-    plan/time filtering; this mirrors it for the unpriced-seat fallback so
-    unrelated or future revisions never grant coverage.
+    Shared by the save and read entitlement checks. The same-plan
+    revisions effective at ``at`` are judged by ``resolve_fee``'s
+    precedence — the latest ``effective_from``, list order breaking
+    ties — and only that latest revision counts: a later clearing
+    revision (quantity ``None``/0) supersedes an older positive one,
+    so cleared seats never keep granting coverage, while a query
+    before the clearing date still sees the positive revision.
     """
     moment = mem._now(at)
-    for revision in account.get("seat_revisions") or []:
+    candidates = []
+    for index, revision in enumerate(account.get("seat_revisions") or []):
         if not isinstance(revision, dict) or revision.get("plan_id") != plan_id:
-            continue
-        quantity = revision.get("quantity")
-        if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity <= 0:
             continue
         effective = mem._epoch(revision.get("effective_from"))
         if effective is not None and effective <= moment:
-            return True
-    return False
+            candidates.append((index, revision))
+    if not candidates:
+        return False
+    latest = max(candidates,
+                 key=lambda pair: (mem._epoch(pair[1].get("effective_from")), pair[0]))[1]
+    quantity = latest.get("quantity")
+    return isinstance(quantity, int) and not isinstance(quantity, bool) and quantity > 0
 
 
 def _paid_entitlement(account: Mapping[str, Any], catalogue: Mapping[str, Any] | None,
@@ -195,12 +215,22 @@ def _paid_entitlement(account: Mapping[str, Any], catalogue: Mapping[str, Any] |
     coverage that was valid at the requested instant — the same rule the
     prepaid historical path already follows. Only a check against the
     current saved record argues from the current ``api_only`` flag.
+
+    The saved flag carries no effective time, so a general membership
+    save can set it without a route-history revision (the legacy
+    round-trip keeps working for the account itself). Such a diverged
+    flag must still refuse coverage for the *current* record: when no
+    explicit instant was requested (or the instant is now), a saved
+    ``api_only`` owner is refused even if retained history still
+    resolves to subscription. An explicit past instant is a historical
+    question and keeps the history's answer.
     """
     arrangement = (effective_arrangement if effective_arrangement is not None
                    else mem.billing_arrangement(account))
     if arrangement != "subscription":
         return False
-    if effective_arrangement is None and account.get("api_only") is True:
+    if account.get("api_only") is True and (
+            effective_arrangement is None or _is_current_instant(at)):
         return False
     plan_id = str(account.get("plan_id") or "").strip()
     custom = mem.custom_plan_view(account)
