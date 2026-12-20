@@ -1269,8 +1269,19 @@ class EntitlementSeparationTests(unittest.TestCase):
         self.assertTrue(membership_store._paid_entitlement(
             member, book, "2026-06-01T00:00:00Z"))
         # Same timestamp: list order decides, exactly as resolve_fee.
+        # Give the positive revision the same effective_from as the
+        # clearing one so the tie is genuine: with different timestamps
+        # the clearing record would win on date alone and the list-order
+        # tie-break would go untested.
+        tied_positive = {**positive,
+                         "effective_from": cleared["effective_from"]}
         zero = {**cleared, "id": "s3", "quantity": 0}
-        tied = {**base, "seat_revisions": [positive, zero]}
+        tied = {**base, "seat_revisions": [tied_positive, zero]}
         self.assertFalse(membership_store._paid_entitlement(
             tied, book, "2026-12-01T00:00:00Z"))
+        # Reversed list order at the same timestamp flips the winner: the
+        # positive revision is now later and decides.
+        tied_reversed = {**base, "seat_revisions": [zero, tied_positive]}
+        self.assertTrue(membership_store._paid_entitlement(
+            tied_reversed, book, "2026-12-01T00:00:00Z"))
 
