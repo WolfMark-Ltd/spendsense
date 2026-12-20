@@ -731,8 +731,13 @@ def build_economics_report(
     stored = mstore.load_with_seats(membership_path)
     if stored.get("error"):
         raise mstore.StoreUnreadable(str(stored["error"]))
+    # A call with no explicit ``now`` captured its own "now" once above:
+    # mark the resolution current explicitly so the saved record decides
+    # (see membership_store._paid_entitlement). Historical resolves
+    # below keep history's answer.
     route_resolution = mstore.resolve_route_entitlements(
-        stored.get("accounts", []), stored.get("entitlement_store") or {}, plans, moment)
+        stored.get("accounts", []), stored.get("entitlement_store") or {}, plans, moment,
+        current_record=now is None)
     accounts = route_resolution.get("accounts", [])
     included_by_route = route_resolution.get("included_by_route") or {}
     route_store = stored.get("entitlement_store") or {"version": mstore.ENTITLEMENT_STORE_VERSION, "routes": {}}

@@ -155,19 +155,25 @@ def _route_revision_at(entry: Mapping[str, Any], at: Any = None) -> dict[str, An
     return dict(max(revisions, key=lambda pair: (mem._epoch(pair[1]["effective_from"]), pair[0]))[1])
 
 
-def _is_current_instant(at: Any = None) -> bool:
-    """Whether a check at ``at`` asks about the current saved record.
+def _is_current_instant(at: Any = None, *, current_record: bool | None = None) -> bool:
+    """Whether a check asks about the current saved record.
 
-    ``None`` (or an unparseable instant, which ``_now`` also reads as
-    now) is a current-record question. An explicit instant counts as
-    current only when it is not before now — the same reading
-    ``resolve_route_entitlements`` uses for ``current`` — so a
-    diverged saved ``api_only`` flag with no effective time refuses
-    coverage now while explicit historical instants keep history's
-    answer.
+    Current-record intent is a property of the *request*, passed
+    separately from the evaluation timestamp: current reports capture
+    ``time.time()`` once and forward it as ``at``, so comparing an
+    explicit instant against a fresh clock would misread that captured
+    "now" as historical the moment the clock advances, skipping the
+    saved ``api_only`` refusal while a no-instant lookup still applies
+    it. Callers that mean "now" pass ``current_record=True`` explicitly
+    (``resolve_route_entitlements`` derives it when the caller gave no
+    instant at all); historical/trend callers pass ``False`` or leave
+    the default, which keeps the ``at is None`` reading. ``None`` (or
+    an unparseable instant, which ``_now`` also reads as now) is a
+    current-record question.
     """
-    parsed = mem._epoch(at)
-    return parsed is None or parsed >= mem._now()
+    if current_record is not None:
+        return bool(current_record)
+    return mem._epoch(at) is None
 
 
 def _matching_seat_evidence(account: Mapping[str, Any], plan_id: str, at: Any = None) -> bool:
@@ -198,7 +204,8 @@ def _matching_seat_evidence(account: Mapping[str, Any], plan_id: str, at: Any = 
 
 
 def _paid_entitlement(account: Mapping[str, Any], catalogue: Mapping[str, Any] | None,
-                      at: Any = None, *, effective_arrangement: str | None = None) -> bool:
+                      at: Any = None, *, effective_arrangement: str | None = None,
+                      current_record: bool | None = None) -> bool:
     """Check that a subscription arrangement carries a paid plan or positive fee.
 
     One rule for both coverage questions (P2-E F01): an account is a paid
@@ -213,24 +220,30 @@ def _paid_entitlement(account: Mapping[str, Any], catalogue: Mapping[str, Any] |
     caller (the route history). When it is supplied it decides the
     api-only question too, so a later switch to API-only never revokes
     coverage that was valid at the requested instant — the same rule the
-    prepaid historical path already follows. Only a check against the
-    current saved record argues from the current ``api_only`` flag.
+    prepaid historical path already follows. Only a check the caller
+    marks current (``current_record``), or with no explicit instant,
+    argues from the current ``api_only`` flag.
 
     The saved flag carries no effective time, so a general membership
     save can set it without a route-history revision (the legacy
     round-trip keeps working for the account itself). Such a diverged
     flag must still refuse coverage for the *current* record: when no
-    explicit instant was requested (or the instant is now), a saved
-    ``api_only`` owner is refused even if retained history still
-    resolves to subscription. An explicit past instant is a historical
-    question and keeps the history's answer.
+    explicit instant was requested (or the caller marks the check
+    current), a saved ``api_only`` owner is refused even if retained
+    history still resolves to subscription. An explicit past instant
+    with no current marking is a historical question and keeps the
+    history's answer. Current-record intent is never inferred from
+    the clock: a report that captured ``time.time()`` and forwards it
+    as ``at`` marks the check current explicitly, so the answer cannot
+    flip as wall-clock time advances between capture and lookup.
     """
     arrangement = (effective_arrangement if effective_arrangement is not None
                    else mem.billing_arrangement(account))
     if arrangement != "subscription":
         return False
     if account.get("api_only") is True and (
-            effective_arrangement is None or _is_current_instant(at)):
+            effective_arrangement is None
+            or _is_current_instant(at, current_record=current_record)):
         return False
     plan_id = str(account.get("plan_id") or "").strip()
     custom = mem.custom_plan_view(account)
@@ -325,7 +338,8 @@ def _route_claims(accounts: Iterable[Mapping[str, Any]]) -> dict[str, list[str]]
 
 def _owner_valid(source: Mapping[str, Any], revision: Mapping[str, Any], accounts: Mapping[str, Mapping[str, Any]],
                  route_store: Mapping[str, Any], catalogue: Mapping[str, Any] | None,
-                 claims: Mapping[str, list[str]], at: Any = None) -> tuple[bool, Mapping[str, Any] | None, str]:
+                 claims: Mapping[str, list[str]], at: Any = None,
+                 *, current_record: bool | None = None) -> tuple[bool, Mapping[str, Any] | None, str]:
     """Validate an included-route owner against identity, effective state and paid-plan evidence."""
     owner_id = str(revision.get("owner_account_id") or "")
     if not owner_id or owner_id == str(source.get("id") or ""):
@@ -343,19 +357,33 @@ def _owner_valid(source: Mapping[str, Any], revision: Mapping[str, Any], account
     effective_arrangement = (next(iter(owner_arrangements)) if owner_arrangements
                              else mem.billing_arrangement(owner))
     if not _paid_entitlement(owner, catalogue, at,
-                             effective_arrangement=effective_arrangement):
+                             effective_arrangement=effective_arrangement,
+                             current_record=current_record):
         return False, owner, "owner_not_paid_subscription"
     return True, owner, ""
 
 
 def resolve_route_entitlements(accounts: list[Mapping[str, Any]], route_store: Mapping[str, Any],
-                               catalogue: Mapping[str, Any] | None = None, at: Any = None) -> dict[str, Any]:
-    """Resolve route billing states and validate included owners at one effective time."""
+                               catalogue: Mapping[str, Any] | None = None, at: Any = None,
+                               *, current_record: bool | None = None) -> dict[str, Any]:
+    """Resolve route billing states and validate included owners at one effective time.
+
+    ``current_record`` marks whether this resolution argues from the
+    current saved record (see ``_paid_entitlement``). It defaults to
+    ``at is None``: a resolution with no evaluation instant is a
+    current-record question, while an explicit instant is historical
+    unless the caller — a current report that captured its own "now"
+    once and needs one consistent answer across digest, economics and
+    weather — marks it current explicitly. Intent is never inferred
+    by comparing the instant against a fresh clock.
+    """
     indexed = {str(account.get("id") or ""): account for account in accounts}
     claims = _route_claims(accounts)
     resolved_accounts: dict[str, dict[str, Any]] = {}
     included_by_route: dict[str, dict[str, Any]] = {}
     moment = mem._now(at)
+    if current_record is None:
+        current_record = at is None
     for account_id, account in indexed.items():
         raw = _raw_route_state(account, route_store, at)
         route_states: list[dict[str, Any]] = []
@@ -383,7 +411,8 @@ def resolve_route_entitlements(accounts: list[Mapping[str, Any]], route_store: M
                     route_states.append({**item, "arrangement": "invalid", "status": "stale"})
                     continue
             if arrangement == "included":
-                valid, owner, reason = _owner_valid(account, item, indexed, route_store, catalogue, claims, at)
+                valid, owner, reason = _owner_valid(account, item, indexed, route_store, catalogue, claims, at,
+                                                    current_record=current_record)
                 if not valid:
                     route_states.append({**item, "arrangement": "invalid", "status": "stale",
                                          "relationship_error": reason,

@@ -1112,11 +1112,18 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
     # a paid membership carries no expenditure, so its report must receive the
     # same arrangement map the analytics endpoints use. Coverage resolves at
     # the report's own instant, so a historical digest reflects the memberships
-    # and overrides in force then, not today's.
+    # and overrides in force then, not today's. A current digest (no explicit
+    # ``now``) captured its own "now" once above and marks the resolution
+    # current explicitly, so the saved record — including a diverged
+    # ``api_only`` flag — decides consistently across digest, economics
+    # and weather instead of depending on how much wall-clock time has
+    # passed since capture.
     from .membership_api import route_arrangements_payload, route_kinds_payload
+    current = now is None
     arrangements = route_arrangements_payload(path=membership_path, catalogue=plans,
-                                              at=moment)
-    kinds = route_kinds_payload(path=membership_path, catalogue=plans, at=moment)
+                                              at=moment, current_record=current)
+    kinds = route_kinds_payload(path=membership_path, catalogue=plans, at=moment,
+                                current_record=current)
 
     report = analytics.build_analytics_report(
         event_db_path, state_db_path=state_db_path, days=days, now=moment,

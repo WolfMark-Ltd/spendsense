@@ -516,7 +516,7 @@ def build_weather_report(
         plans, _plans_source = members.active_catalogue(data_dir=data_dir)
     cards = members.accounts_payload(
         native=native, path=membership_path, catalogue=plans, home=home, at=moment,
-        native_snapshots=native_snapshots)["accounts"]
+        native_snapshots=native_snapshots, current_record=now is None)["accounts"]
     profiles_doc = billing.load_profiles(profiles_path)
     rules, legacy_ignored = _candidate_rules(profiles_doc)
     book = catalogue if catalogue is not None else load_catalogue()
