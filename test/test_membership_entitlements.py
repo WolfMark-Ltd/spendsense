@@ -4,6 +4,7 @@ import copy
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -322,6 +323,68 @@ class EntitlementStoreTests(unittest.TestCase):
         self.assertTrue(membership_store._paid_entitlement(
             saved, self.book, "2026-10-01T00:00:00Z",
             effective_arrangement="subscription"))
+
+    def test_captured_now_current_report_revokes_diverged_api_only_owner(self):
+        # PR #237 review (CodeRabbit major, membership_store.py:170):
+        # current reports capture time.time() once and forward it as
+        # ``at``. The saved-flag refusal must follow the caller's
+        # current-record intent, not a fresh-clock comparison: a
+        # captured-now check marked current revokes the diverged owner
+        # exactly like a no-instant lookup, at any later wall-clock
+        # time, while an unmarked past instant keeps history's answer.
+        owner = self.save(account("commandcode:paid", "commandcode", ["commandcode"],
+                                  plan_id="commandcode.pro", identity="paid"))
+        source = self.save(account("anthropic:shared-api", "anthropic", ["route-anthropic"],
+                                   plan_id="anthropic.claude-pro", identity="anthropic"))
+        # The owner needs retained subscription history for the diverged
+        # flag to be judged against (set through the arrangement path,
+        # then diverged by a general save below).
+        current_owner = self.card(owner["id"], at="2026-08-01T00:00:00Z")
+        membership_store.set_account_arrangement(
+            owner["id"], "subscription", if_rev=current_owner["rev"],
+            if_route_rev=current_owner["route_entitlement_rev"],
+            path=self.path, catalogue=self.book, at="2026-08-01T00:00:00Z")
+        self.arrange(source["id"], "included", owner["id"], at="2026-09-01T00:00:00Z")
+        owner_row = next(a for a in membership_store.load_with_seats(self.path)["accounts"]
+                         if a["id"] == owner["id"])
+        owner_row = {k: v for k, v in owner_row.items()
+                     if k not in ("rev", "seat_rev", "seat_revisions")}
+        owner_row["api_only"] = True
+        result = membership_store.save_account(owner_row, self.path,
+                                                if_rev=owner["rev"])
+        saved = result["account"]
+        accounts = membership_store.load_with_seats(self.path)["accounts"]
+        routes = membership_store.load_entitlement_store(self.path)
+        captured = time.time()
+        # The unit contract: intent, not the clock, decides.
+        self.assertFalse(membership_store._paid_entitlement(
+            saved, self.book, captured, effective_arrangement="subscription",
+            current_record=True))
+        self.assertTrue(membership_store._paid_entitlement(
+            saved, self.book, captured, effective_arrangement="subscription"))
+        self.assertTrue(membership_store._paid_entitlement(
+            saved, self.book, "2026-10-01T00:00:00Z",
+            effective_arrangement="subscription"))
+        # The resolver contract the current reports rely on: no
+        # instant (current) and captured-now marked current agree —
+        # the diverged owner loses the dependent route either way,
+        # however much wall-clock time passes after capture.
+        for kwargs in ({}, {"at": captured, "current_record": True}):
+            resolved = membership_store.resolve_route_entitlements(
+                accounts, routes, self.book, **kwargs)
+            self.assertEqual(
+                resolved["by_account"][source["id"]]["route_arrangement"],
+                "invalid")
+            self.assertNotIn("route-anthropic",
+                             resolved.get("included_by_route") or {})
+        # … while the same captured instant without the current
+        # marking, and an explicit historical instant, keep October's
+        # coverage from the retained history.
+        for kwargs in ({"at": captured}, {"at": "2026-10-01T00:00:00Z"}):
+            resolved = membership_store.resolve_route_entitlements(
+                accounts, routes, self.book, **kwargs)
+            self.assertIn("route-anthropic",
+                          resolved.get("included_by_route") or {})
 
 class SharedRouteEconomicsTests(unittest.TestCase):
     def setUp(self):
