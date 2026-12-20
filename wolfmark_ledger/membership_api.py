@@ -172,13 +172,20 @@ def accounts_payload(*, native: bool = False, path: Optional[Path | str] = None,
                      native_snapshots: Optional[Mapping[str, Any]] = None,
                      native_probes: Optional[Mapping[str, Any]] = None,
                      probe_missing: bool = False,
-                     probe_deadline: Optional[float] = None) -> dict[str, Any]:
+                     probe_deadline: Optional[float] = None,
+                     current_record: Optional[bool] = None) -> dict[str, Any]:
     """Stored accounts with quota. ``native`` uses Hermes' own readings.
 
     ``probe_deadline`` is an absolute monotonic timestamp bounding the
     saved-family probes this call runs itself; callers pass the shared
     request deadline so store lock waits and slow inventory both come out
     of the probe budget. None keeps the default budget.
+
+    ``current_record`` marks whether the resolution argues from the
+    current saved record; it defaults to ``at is None`` inside the
+    resolver. Current reports that captured their own "now" (weather)
+    pass ``at`` with ``current_record=True``; historical callers leave
+    it unset and keep history's answer.
     """
     book, _source = active_catalogue(catalogue or None, data_dir=data_dir)
     data = store.load_with_seats(path)
@@ -186,7 +193,8 @@ def accounts_payload(*, native: bool = False, path: Optional[Path | str] = None,
         # A corrupt store is not "no memberships": say so, and let the caller
         # surface a read error instead of an empty, confident list.
         raise store.StoreUnreadable(str(data["error"]))
-    resolved = store.resolve_route_entitlements(data.get("accounts", []), data.get("entitlement_store") or {}, book, at)
+    resolved = store.resolve_route_entitlements(data.get("accounts", []), data.get("entitlement_store") or {}, book, at,
+                                                current_record=current_record)
     snapshots: dict[str, Any] = {}
     if native_snapshots is not None:
         snapshots = {str(family): snapshot
@@ -232,13 +240,19 @@ def accounts_payload(*, native: bool = False, path: Optional[Path | str] = None,
 def fee_summary_payload(*, path: Optional[Path | str] = None,
                         catalogue: Optional[Mapping[str, Any]] = None,
                         data_dir: Optional[Path | str] = None,
-                        at: Any = None) -> dict[str, Any]:
-    """Summarise effective membership fees by currency and billing period."""
+                        at: Any = None, current_record: Optional[bool] = None) -> dict[str, Any]:
+    """Summarise effective membership fees by currency and billing period.
+
+    ``current_record`` forwards the current-record marking to the
+    resolver (defaults to ``at is None`` there); see
+    ``accounts_payload``.
+    """
     book, _source = active_catalogue(catalogue or None, data_dir=data_dir)
     data = store.load_with_seats(path)
     if data.get("error"):
         raise store.StoreUnreadable(str(data["error"]))
-    resolved = store.resolve_route_entitlements(data.get("accounts", []), data.get("entitlement_store") or {}, book, at)
+    resolved = store.resolve_route_entitlements(data.get("accounts", []), data.get("entitlement_store") or {}, book, at,
+                                                current_record=current_record)
     entries = []
     totals: dict[str, float] = {}
     for account in resolved.get("accounts", []):
@@ -583,7 +597,7 @@ def _account_kind(account: Mapping[str, Any], book: Any, at: Any) -> Optional[st
 
 def route_kinds_payload(*, path: Optional[Path | str] = None,
                         catalogue: Optional[Mapping[str, Any]] = None,
-                        at: Any = None) -> dict[str, str]:
+                        at: Any = None, current_record: bool | None = None) -> dict[str, str]:
     """Billing kind per route, resolved from the membership arrangements.
 
     The cost-rule profiles are optional: an installation that bills through
@@ -605,6 +619,12 @@ def route_kinds_payload(*, path: Optional[Path | str] = None,
     claim stays unlabelled rather than asserting a billing kind. Failures
     return an empty map: classification never invents a kind from an
     unreadable store.
+
+    ``current_record`` marks whether this classification argues from
+    the current saved record; it defaults to ``at is None`` inside the
+    resolver. Current reports that captured their own "now" pass
+    ``at`` with ``current_record=True`` so the saved ``api_only`` flag
+    is applied consistently; an explicit past instant stays historical.
     """
     try:
         book, _catalogue_source = active_catalogue(catalogue or None)
@@ -612,7 +632,8 @@ def route_kinds_payload(*, path: Optional[Path | str] = None,
         if data.get("error"):
             return {}
         resolved = store.resolve_route_entitlements(
-            data.get("accounts", []), data.get("entitlement_store") or {}, book, at)
+            data.get("accounts", []), data.get("entitlement_store") or {}, book, at,
+            current_record=current_record)
         covered = {str(route).strip().lower()
                    for route, relation in (resolved.get("included_by_route") or {}).items()
                    if relation.get("status") == "valid"}
@@ -670,7 +691,7 @@ def route_matches(slug: Any, provider: Any, model: Any) -> bool:
 
 def route_arrangements_payload(*, path: Optional[Path | str] = None,
                                catalogue: Optional[Mapping[str, Any]] = None,
-                               at: Any = None) -> dict[str, str]:
+                               at: Any = None, current_record: bool | None = None) -> dict[str, str]:
     """Membership-resolved routes whose inference is covered by a paid membership.
 
     Two sources exempt a route from expenditure, and both mean the same thing
@@ -683,6 +704,13 @@ def route_arrangements_payload(*, path: Optional[Path | str] = None,
     Every other arrangement stays an estimate or a recorded charge, and a route
     claimed by more than one account is never exempted on an ambiguous claim.
     Failures return an empty map: an unreadable store never classifies usage.
+
+    ``current_record`` marks whether this resolution argues from the
+    current saved record; it defaults to ``at is None`` inside the
+    resolver. Current reports that captured their own "now" pass
+    ``at`` with ``current_record=True`` so a diverged saved
+    ``api_only`` flag revokes dependent coverage here exactly as a
+    no-instant lookup does; an explicit past instant stays historical.
     """
     book, _catalogue_source = None, None
     try:
@@ -691,7 +719,8 @@ def route_arrangements_payload(*, path: Optional[Path | str] = None,
         if data.get("error"):
             return {}
         resolved = store.resolve_route_entitlements(
-            data.get("accounts", []), data.get("entitlement_store") or {}, book, at)
+            data.get("accounts", []), data.get("entitlement_store") or {}, book, at,
+            current_record=current_record)
         exempt = {str(route).strip().lower(): "included"
                   for route, relation in (resolved.get("included_by_route") or {}).items()
                   if relation.get("status") == "valid"}

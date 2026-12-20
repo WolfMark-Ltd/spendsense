@@ -271,6 +271,185 @@ class PoolWeatherTests(WeatherCase):
         self.assertEqual(pool["forecast_status"], "unavailable")
         self.assertTrue(any("lower bound" in note for note in pool["notes"]))
 
+    def test_scoped_pool_carries_unattributed_usage_into_completeness(self):
+        # PR #237 review (CodeRabbit minor): an account-scoped allowance
+        # whose route calls carry no account must not read as zero used /
+        # full remaining. The calls stay unvalued here (never priced at
+        # another account's rates), but the pool is a lower bound: no
+        # exact remaining figure, no reassuring verdict, no forecast.
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([{"id": "scoped", "provider": "test", "kind": "api",
+                              "account": "test:default", "allowance_usd": 10.0,
+                              "billing_cycle": {"day": 1}}])
+        self.create_events([{"model": "m", "input_tokens": 1_000_000}],
+                           baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        pool = self.account_entry(self.report())["rules"][0]
+        self.assertEqual(pool["used_usd"], 0.0)
+        self.assertEqual(pool["unattributed_calls"], 1)
+        self.assertTrue(pool["lower_bound"])
+        self.assertFalse(pool["valued_complete"])
+        self.assertIsNone(pool["remaining_usd"])
+        self.assertEqual(pool["verdict"], "unknown")
+        self.assertEqual(pool["forecast_status"], "unavailable")
+        self.assertTrue(any("no account" in note for note in pool["notes"]))
+        # An unscoped twin pools the same call exactly as before.
+        self.write_profiles([{"id": "cap", "provider": "test", "kind": "api",
+                              "allowance_usd": 10.0, "billing_cycle": {"day": 1}}])
+        pool = self.account_entry(self.report())["rules"][0]
+        self.assertEqual(pool["used_usd"], 2.0)
+        self.assertEqual(pool["unattributed_calls"], 0)
+        self.assertTrue(pool["valued_complete"])
+
+    def test_measured_zero_failure_is_not_unattributed_consumption(self):
+        # PR #237 review (CodeRabbit minor, allowance_weather.py:626-628):
+        # a failed call with explicitly reported zero usage passes
+        # eligibility-with-this-account and used to count as
+        # unattributed, making the pool a lower bound and hiding the
+        # remaining figure. billing.classify treats it as a measured
+        # zero (no consumption the allowance could have paid for), so
+        # it must not count. Missing-usage calls and failures with
+        # possible usage stay unattributed. Each leg gets a fresh
+        # scratch dir (create_events appends; the baseline singleton
+        # cannot be re-inserted).
+        def pool_for(row):
+            with tempfile.TemporaryDirectory() as scratch:
+                events = Path(scratch) / "usage.db"
+                with closing(sqlite3.connect(events)) as conn, conn:
+                    store._ensure_schema(conn)
+                    values = {"event_id": "leg", "ts": NOW - 10 * 86400,
+                              "model": "m", "provider": "test",
+                              "platform": "desktop", "outcome": "ok",
+                              "input_tokens": 0, "output_tokens": 0,
+                              "usage_reported": 1, "recorded_at": NOW - 10 * 86400,
+                              **row}
+                    values["total_tokens"] = (
+                        values["input_tokens"] + values["output_tokens"]
+                        + values.get("cache_read_tokens", 0)
+                        + values.get("cache_write_tokens", 0))
+                    columns = list(values)
+                    conn.execute(
+                        f"INSERT INTO calls ({','.join(columns)}) VALUES "
+                        f"({','.join('?' for _ in columns)})",
+                        list(values.values()))
+                    conn.execute(
+                        "INSERT INTO baseline (id, captured_at, total_tokens,"
+                        " main_tokens, aux_tokens) VALUES (1, ?, 0, 0, 0)",
+                        (NOW - 40 * 86400,))
+                state = Path(scratch) / "state.db"
+                with closing(sqlite3.connect(state)) as conn, conn:
+                    conn.executescript(
+                        "CREATE TABLE session_model_usage (input_tokens INTEGER,"
+                        " output_tokens INTEGER, cache_read_tokens INTEGER,"
+                        " cache_write_tokens INTEGER);"
+                        "INSERT INTO session_model_usage VALUES (0, 0, 0, 0);")
+                memberships = Path(scratch) / "memberships.json"
+                memberships.write_text(json.dumps({"version": 1, "accounts": [
+                    account("test:default", "test", plan_id="test.plus")]}))
+                profiles = Path(scratch) / "billing-profiles.json"
+                profiles.write_text(json.dumps({"version": 1, "profiles": [
+                    {"id": "scoped", "provider": "test", "kind": "api",
+                     "account": "test:default", "allowance_usd": 10.0,
+                     "billing_cycle": {"day": 1}}], "defaults": {}}))
+                result = W.build_weather_report(
+                    now=NOW, event_db_path=events, state_db_path=state,
+                    membership_path=memberships, plans=PLANS,
+                    profiles_path=profiles, catalogue=self.book)
+                return result["accounts"][0]["rules"][0]
+
+        pool = pool_for({"outcome": "error", "input_tokens": 0,
+                        "output_tokens": 0, "usage_reported": 1})
+        self.assertEqual(pool["used_usd"], 0.0)
+        self.assertEqual(pool["unattributed_calls"], 0)
+        self.assertEqual(pool["remaining_usd"], 10.0)
+        self.assertTrue(pool["valued_complete"])
+        self.assertFalse(pool["lower_bound"])
+        # A failed call with possible usage stays unattributed.
+        pool = pool_for({"outcome": "error", "input_tokens": 500_000,
+                         "usage_reported": 1})
+        self.assertEqual(pool["unattributed_calls"], 1)
+        self.assertTrue(pool["lower_bound"])
+        self.assertIsNone(pool["remaining_usd"])
+        # A missing-usage call stays unattributed too.
+        pool = pool_for({"outcome": "missing_usage", "input_tokens": 0,
+                         "output_tokens": 0, "usage_reported": None})
+        self.assertEqual(pool["unattributed_calls"], 1)
+        self.assertTrue(pool["lower_bound"])
+        self.assertIsNone(pool["remaining_usd"])
+
+    def test_ineligible_model_call_does_not_make_pool_a_lower_bound(self):
+        # PR #237 review (CodeRabbit minor / Codex P2): a rule scoped to
+        # model "m" can never be selected for a model "n" call, whatever
+        # account the row names, so counting it as unattributed would
+        # suppress the remaining figure and verdict of an unused pool.
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([{"id": "scoped", "provider": "test", "kind": "api",
+                              "model": "m", "account": "test:default",
+                              "allowance_usd": 10.0,
+                              "billing_cycle": {"day": 1}}])
+        self.create_events([{"model": "n", "input_tokens": 1_000_000}],
+                           baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        pool = self.account_entry(self.report())["rules"][0]
+        self.assertEqual(pool["used_usd"], 0.0)
+        self.assertEqual(pool["unattributed_calls"], 0)
+        self.assertEqual(pool["remaining_usd"], 10.0)
+        self.assertTrue(pool["valued_complete"])
+        self.assertFalse(pool["lower_bound"])
+        self.assertEqual(pool["verdict"], "behind")
+
+    def test_out_of_force_call_does_not_make_pool_a_lower_bound(self):
+        # PR #237 review (Codex P2): the same eligibility rule covers the
+        # effective dates — a call before the rule took effect can never
+        # consume this allowance either.
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([{"id": "scoped", "provider": "test", "kind": "api",
+                              "account": "test:default", "allowance_usd": 10.0,
+                              "effective_from": "2026-10-25T00:00:00Z",
+                              "billing_cycle": {"day": 1}}])
+        self.create_events([{"model": "m", "input_tokens": 1_000_000,
+                             "ts": NOW - 20 * 86400}],
+                           baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        pool = self.account_entry(self.report())["rules"][0]
+        self.assertEqual(pool["used_usd"], 0.0)
+        self.assertEqual(pool["unattributed_calls"], 0)
+        self.assertEqual(pool["remaining_usd"], 10.0)
+        self.assertTrue(pool["valued_complete"])
+
+    def test_scoped_default_pool_carries_unidentified_usage(self):
+        # Codex PR #237 r4985603052: an account-scoped *default* defines an
+        # allowance, so unidentified calls are excluded by select() and the
+        # default has no provider to match. They must still make the pool a
+        # lower bound, exactly as provider-scoped rules do above.
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([], defaults={"kind": "api", "account": "test:default",
+                                          "allowance_usd": 10.0,
+                                          "billing_cycle": {"day": 1}})
+        self.create_events([{"model": "m", "input_tokens": 1_000_000}],
+                           baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        report = self.report()
+        pools = {p["pool"]: p for p in (self.account_entry(report)["rules"]
+                                       + report["unlinked_rules"])}
+        pool = pools["shared"]
+        self.assertEqual(pool["used_usd"], 0.0)
+        self.assertEqual(pool["unattributed_calls"], 1)
+        self.assertTrue(pool["lower_bound"])
+        self.assertFalse(pool["valued_complete"])
+        self.assertIsNone(pool["remaining_usd"])
+        self.assertEqual(pool["verdict"], "unknown")
+        self.assertEqual(pool["forecast_status"], "unavailable")
+        # An unscoped default twin pools the same call exactly as before.
+        self.write_profiles([], defaults={"kind": "api", "allowance_usd": 10.0,
+                                          "billing_cycle": {"day": 1}})
+        report = self.report()
+        pool = {p["pool"]: p for p in (self.account_entry(report)["rules"]
+                                      + report["unlinked_rules"])}["shared"]
+        self.assertEqual(pool["used_usd"], 2.0)
+        self.assertEqual(pool["unattributed_calls"], 0)
+        self.assertTrue(pool["valued_complete"])
+
     def test_lower_bound_ahead_survives_missing_values(self):
         self.write_store([account("test:default", "test", plan_id="test.plus")])
         self.write_profiles([{"id": "cap", "provider": "test", "kind": "api",
@@ -714,6 +893,53 @@ class AttributionTests(WeatherCase):
         self.assertEqual(len(result["unlinked_rules"]), 1)
         self.assertTrue(any("No account claims" in note
                             for note in result["unlinked_rules"][0]["notes"]))
+
+    def test_scoped_rule_links_to_its_account_not_the_route_claimant(self):
+        # PR #237 review (CodeRabbit minor, allowance_weather.py:676-685):
+        # the linking loop attached every rule to the single account
+        # that claimed its route. A rule scoped to account B on a route
+        # only account A claims was therefore linked to A, and its pool
+        # entered A's rollup. A scoped rule now links to the card whose
+        # id equals its account scope; an unmatched scope stays
+        # unlinked. Unscoped rules keep route-based attribution.
+        self.write_store([
+            account("test:a", "test"),
+            account("test:b", "other", route_slugs=["other"]),
+        ])
+        self.write_profiles([{"id": "scoped-b", "provider": "test",
+                              "kind": "api", "account": "test:b",
+                              "allowance_usd": 10.0,
+                              "billing_cycle": {"day": 1}}])
+        self.create_events([{"input_tokens": 1_000_000}],
+                           baseline_at=NOW - 40 * 86400)
+        self.create_state(1_000_000)
+        result = self.report()
+        by_id = {row["account_id"]: row for row in result["accounts"]}
+        # The scoped rule links to B (its scope), never to A (the route
+        # claimant): A's rollup carries no pool from it.
+        self.assertEqual([p["profile_id"] for p in by_id["test:b"]["rules"]],
+                         ["scoped-b"])
+        self.assertEqual(by_id["test:a"]["rules"], [])
+        self.assertEqual(result["unlinked_rules"], [])
+        # A rule scoped to an account absent from the report stays
+        # unlinked instead of landing on the route claimant.
+        self.write_profiles([{"id": "scoped-ghost", "provider": "test",
+                              "kind": "api", "account": "test:absent",
+                              "allowance_usd": 10.0,
+                              "billing_cycle": {"day": 1}}])
+        result = self.report()
+        by_id = {row["account_id"]: row for row in result["accounts"]}
+        self.assertEqual(by_id["test:a"]["rules"], [])
+        self.assertEqual(len(result["unlinked_rules"]), 1)
+        self.assertTrue(any("scoped to an account that is not" in note
+                            for note in result["unlinked_rules"][0]["notes"]))
+        # An unscoped twin keeps route-based attribution to A.
+        self.write_profiles([{"id": "cap", "provider": "test", "kind": "api",
+                              "allowance_usd": 10.0, "billing_cycle": {"day": 1}}])
+        result = self.report()
+        by_id = {row["account_id"]: row for row in result["accounts"]}
+        self.assertEqual([p["profile_id"] for p in by_id["test:a"]["rules"]],
+                         ["cap"])
 
     def test_legacy_arrangements_are_counted_not_shown(self):
         self.write_store([account("test:default", "test", plan_id="test.plus")])

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import copy
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -283,6 +285,220 @@ class EntitlementStoreTests(unittest.TestCase):
         self.assertEqual(response.json()["route_entitlement_rev"], self.card(source["id"])["route_entitlement_rev"])
 
 
+    def test_current_api_only_save_revokes_saved_history_coverage(self):
+        # PR #237 review (CodeRabbit major, finding 3): a general
+        # membership save can set api_only without a route-history
+        # revision, leaving a retained "subscription" history. A check
+        # against the CURRENT record (no explicit instant) must refuse
+        # that owner. History itself is untouched: the same owner
+        # switched *through* set_account_arrangement keeps October
+        # coverage, matching the dedicated api_only trend test.
+        owner = self.save(account("commandcode:paid", "commandcode", ["commandcode"],
+                                  plan_id="commandcode.pro", identity="paid"))
+        source = self.save(account("anthropic:shared-api", "anthropic", ["route-anthropic"],
+                                   plan_id="anthropic.claude-pro", identity="anthropic"))
+        self.arrange(source["id"], "included", owner["id"], at="2026-09-01T00:00:00Z")
+        owner_row = next(a for a in membership_store.load_with_seats(self.path)["accounts"]
+                         if a["id"] == owner["id"])
+        # The general-save route: the stored document plus api_only, as
+        # save_payload builds it from a client document (no derived
+        # seat fields — save_account rejects those).
+        owner_row = {k: v for k, v in owner_row.items()
+                     if k not in ("rev", "seat_rev", "seat_revisions")}
+        owner_row["api_only"] = True
+        result = membership_store.save_account(owner_row, self.path,
+                                                if_rev=owner["rev"])
+        saved = result["account"]
+        resolved_now = membership_store.resolve_route_entitlements(
+            membership_store.load_with_seats(self.path)["accounts"],
+            membership_store.load_entitlement_store(self.path), self.book)
+        self.assertEqual(resolved_now["by_account"][source["id"]]["route_arrangement"],
+                         "invalid")
+        self.assertNotIn("route-anthropic", resolved_now["included_by_route"])
+        # _paid_entitlement's own contract, both directions: a current
+        # check refuses the diverged flag even with retained history…
+        self.assertFalse(membership_store._paid_entitlement(
+            saved, self.book, effective_arrangement="subscription"))
+        # … while an explicit historical instant keeps history's answer.
+        self.assertTrue(membership_store._paid_entitlement(
+            saved, self.book, "2026-10-01T00:00:00Z",
+            effective_arrangement="subscription"))
+
+    def test_captured_now_current_report_revokes_diverged_api_only_owner(self):
+        # PR #237 review (CodeRabbit major, membership_store.py:170):
+        # current reports capture time.time() once and forward it as
+        # ``at``. The saved-flag refusal must follow the caller's
+        # current-record intent, not a fresh-clock comparison: a
+        # captured-now check marked current revokes the diverged owner
+        # exactly like a no-instant lookup, at any later wall-clock
+        # time, while an unmarked past instant keeps history's answer.
+        owner = self.save(account("commandcode:paid", "commandcode", ["commandcode"],
+                                  plan_id="commandcode.pro", identity="paid"))
+        source = self.save(account("anthropic:shared-api", "anthropic", ["route-anthropic"],
+                                   plan_id="anthropic.claude-pro", identity="anthropic"))
+        # The owner needs retained subscription history for the diverged
+        # flag to be judged against (set through the arrangement path,
+        # then diverged by a general save below).
+        current_owner = self.card(owner["id"], at="2026-08-01T00:00:00Z")
+        membership_store.set_account_arrangement(
+            owner["id"], "subscription", if_rev=current_owner["rev"],
+            if_route_rev=current_owner["route_entitlement_rev"],
+            path=self.path, catalogue=self.book, at="2026-08-01T00:00:00Z")
+        self.arrange(source["id"], "included", owner["id"], at="2026-09-01T00:00:00Z")
+        owner_row = next(a for a in membership_store.load_with_seats(self.path)["accounts"]
+                         if a["id"] == owner["id"])
+        owner_row = {k: v for k, v in owner_row.items()
+                     if k not in ("rev", "seat_rev", "seat_revisions")}
+        owner_row["api_only"] = True
+        result = membership_store.save_account(owner_row, self.path,
+                                                if_rev=owner["rev"])
+        saved = result["account"]
+        accounts = membership_store.load_with_seats(self.path)["accounts"]
+        routes = membership_store.load_entitlement_store(self.path)
+        captured = time.time()
+        # The unit contract: intent, not the clock, decides.
+        self.assertFalse(membership_store._paid_entitlement(
+            saved, self.book, captured, effective_arrangement="subscription",
+            current_record=True))
+        self.assertTrue(membership_store._paid_entitlement(
+            saved, self.book, captured, effective_arrangement="subscription"))
+        self.assertTrue(membership_store._paid_entitlement(
+            saved, self.book, "2026-10-01T00:00:00Z",
+            effective_arrangement="subscription"))
+        # The resolver contract the current reports rely on: no
+        # instant (current) and captured-now marked current agree —
+        # the diverged owner loses the dependent route either way,
+        # however much wall-clock time passes after capture.
+        for kwargs in ({}, {"at": captured, "current_record": True}):
+            resolved = membership_store.resolve_route_entitlements(
+                accounts, routes, self.book, **kwargs)
+            self.assertEqual(
+                resolved["by_account"][source["id"]]["route_arrangement"],
+                "invalid")
+            self.assertNotIn("route-anthropic",
+                             resolved.get("included_by_route") or {})
+        # … while the same captured instant without the current
+        # marking, and an explicit historical instant, keep October's
+        # coverage from the retained history.
+        for kwargs in ({"at": captured}, {"at": "2026-10-01T00:00:00Z"}):
+            resolved = membership_store.resolve_route_entitlements(
+                accounts, routes, self.book, **kwargs)
+            self.assertIn("route-anthropic",
+                          resolved.get("included_by_route") or {})
+
+    def test_current_report_builders_carry_captured_now_intent(self):
+        # PR #237 review (CodeRabbit major, economics.py:740 /
+        # allowance_weather.py:519): the digest passes one captured
+        # timestamp to economics and weather as well as to its own
+        # Analytics lookups. The builders used to derive current-record
+        # intent from ``now is None`` alone, so a captured moment read
+        # as historical there while the digest's Analytics sections
+        # (marked current explicitly) revoked the same diverged owner.
+        # Both builders now accept the intent explicitly; the digest
+        # and the economics HTTP handler pass it. Historical requests
+        # (unmarked) keep history's answer exactly as before.
+        from wolfmark_ledger import allowance_weather, digest
+
+        owner = self.save(account("commandcode:paid", "commandcode", ["commandcode"],
+                                  plan_id="commandcode.pro", identity="paid"))
+        source = self.save(account("anthropic:shared-api", "anthropic", ["route-anthropic"],
+                                   plan_id="anthropic.claude-pro", identity="anthropic"))
+        current_owner = self.card(owner["id"], at="2026-08-01T00:00:00Z")
+        membership_store.set_account_arrangement(
+            owner["id"], "subscription", if_rev=current_owner["rev"],
+            if_route_rev=current_owner["route_entitlement_rev"],
+            path=self.path, catalogue=self.book, at="2026-08-01T00:00:00Z")
+        self.arrange(source["id"], "included", owner["id"], at="2026-09-01T00:00:00Z")
+        owner_row = next(a for a in membership_store.load_with_seats(self.path)["accounts"]
+                         if a["id"] == owner["id"])
+        owner_row = {k: v for k, v in owner_row.items()
+                     if k not in ("rev", "seat_rev", "seat_revisions")}
+        owner_row["api_only"] = True
+        membership_store.save_account(owner_row, self.path, if_rev=owner["rev"])
+
+        event_db = self.directory / "usage.db"
+        with closing(sqlite3.connect(event_db)) as connection, connection:
+            connection.executescript(store._SCHEMA)
+            values = {"event_id": "shared-a",
+                      "ts": membership._epoch("2026-11-09T00:00:00Z"),
+                      "model": "m", "provider": "route-anthropic",
+                      "platform": "desktop", "outcome": "ok", "recorded_at": 2,
+                      "input_tokens": 1_000_000}
+            columns = list(values)
+            connection.execute(
+                f"INSERT INTO calls ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})",
+                list(values.values()))
+        rates = Catalogue({"route-anthropic": {"m": Rate(2, 4, .5, 3)}},
+                          "fixture", "test", "", "1")
+        moment = membership._epoch(AT)
+
+        def economics_arrangements(**kwargs):
+            result = economics.build_economics_report(
+                days=30, trend_months=0, now=moment,
+                event_db_path=event_db, state_db_path=self.directory / "state.db",
+                membership_path=self.path, fx_file=self.directory / "fx.json",
+                catalogue=rates, plans=self.book,
+                profiles_path=self.directory / "billing-profiles.json", **kwargs)
+            rows = {row["account_id"]: row for row in
+                    result["accounts"] + result["non_subscription_accounts"]}
+            return rows[source["id"]]["arrangement"], rows[owner["id"]].get("included_routes")
+
+        # Current intent: the diverged owner loses dependent coverage in
+        # economics (the route is not moved to it) and in weather.
+        self.assertEqual(economics_arrangements(current_record=True),
+                         ("invalid", None))
+        weather = allowance_weather.build_weather_report(
+            now=moment, current_record=True, event_db_path=event_db,
+            state_db_path=self.directory / "state.db",
+            membership_path=self.path, plans=self.book,
+            profiles_path=self.directory / "billing-profiles.json",
+            catalogue=rates)
+        self.assertEqual(
+            {row["account_id"]: row["arrangement"] for row in weather["accounts"]}[source["id"]],
+            "invalid")
+        # Historical (unmarked captured moment): the route history keeps
+        # October's coverage, exactly as before the intent plumbing.
+        self.assertEqual(economics_arrangements(), ("included", None))
+        weather = allowance_weather.build_weather_report(
+            now=moment, event_db_path=event_db,
+            state_db_path=self.directory / "state.db",
+            membership_path=self.path, plans=self.book,
+            profiles_path=self.directory / "billing-profiles.json",
+            catalogue=rates)
+        self.assertEqual(
+            {row["account_id"]: row["arrangement"] for row in weather["accounts"]}[source["id"]],
+            "included")
+        # The digest forwards its current intent to both nested builders.
+        seen = {}
+
+        def fake_economics(**kwargs):
+            seen["economics"] = kwargs
+            return {"accounts": [], "non_subscription_accounts": [], "coverage": {}}
+
+        def fake_weather(**kwargs):
+            seen["weather"] = kwargs
+            return {"accounts": [], "unlinked_rules": [], "coverage": {}}
+
+        def fake_analytics(*args, **kwargs):
+            return {"window": {}, "totals": {}, "recording": {}, "by_route": []}
+
+        with patch.object(digest.economics, "build_economics_report", fake_economics), \
+                patch.object(allowance_weather, "build_weather_report", fake_weather), \
+                patch.object(digest.analytics, "build_analytics_report", fake_analytics):
+            digest.build_digest(days=7, now=moment, event_db_path=event_db,
+                                membership_path=self.path, plans=self.book,
+                                profiles_path=self.directory / "billing-profiles.json",
+                                catalogue=rates)
+            self.assertIs(seen["economics"]["current_record"], False)
+            self.assertIs(seen["weather"]["current_record"], False)
+            seen.clear()
+            digest.build_digest(days=7, event_db_path=event_db,
+                                membership_path=self.path, plans=self.book,
+                                profiles_path=self.directory / "billing-profiles.json",
+                                catalogue=rates)
+            self.assertIs(seen["economics"]["current_record"], True)
+            self.assertIs(seen["weather"]["current_record"], True)
+
 class SharedRouteEconomicsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -295,14 +511,14 @@ class SharedRouteEconomicsTests(unittest.TestCase):
         return membership_store.save_account(row, self.path)["account"]
 
     def arrange(self, account_id: str, arrangement: str, owner_id: str | None = None,
-                *, at: str = AT) -> dict:
+                *, at: str = AT, catalogue: dict | None = None) -> dict:
         payload = membership_api.accounts_payload(
-            path=self.path, catalogue=self.book, data_dir=self.directory, at=at)
+            path=self.path, catalogue=catalogue or self.book, data_dir=self.directory, at=at)
         current = next(row for row in payload["accounts"] if row["id"] == account_id)
         return membership_store.set_account_arrangement(
             account_id, arrangement, if_rev=current["rev"],
             if_route_rev=current["route_entitlement_rev"], owner_account_id=owner_id,
-            path=self.path, catalogue=self.book, at=at)
+            path=self.path, catalogue=catalogue or self.book, at=at)
 
     def create_events(self, rows: list[dict]) -> Path:
         event_db = self.directory / "usage.db"
@@ -475,6 +691,90 @@ class SharedRouteEconomicsTests(unittest.TestCase):
         self.assertFalse(october["partial"])
         self.assertEqual(october["difference_note"], "")
 
+    def test_historical_trend_keeps_entitlement_after_owner_changes_to_api_only(self):
+        # PR #237 review (Codex P2 / Greptile P1 / CodeRabbit major): the
+        # api_only twin of the prepaid case above. The owner switches in
+        # November; October coverage resolved from the route history must
+        # survive, because the historical arrangement decides the api-only
+        # question — only a check against the current saved record argues
+        # from the current flag. A future billing choice must not revoke
+        # past coverage.
+        owner = self.save(account("commandcode:paid", "commandcode", ["commandcode"],
+                                  plan_id="commandcode.pro", identity="paid"))
+        source = self.save(account("anthropic:shared-api", "anthropic", ["route-anthropic"],
+                                   plan_id="anthropic.claude-pro", identity="anthropic"))
+        self.arrange(source["id"], "included", owner["id"], at="2026-09-01T00:00:00Z")
+        event_db = self.create_events([
+            {"ts": membership._epoch("2026-01-01T00:00:00Z"), "input_tokens": 1},
+            {"ts": membership._epoch("2026-10-15T12:00:00Z"), "input_tokens": 1_000_000},
+        ])
+        self.arrange(owner["id"], "api_only", at="2026-11-01T00:00:00Z")
+
+        result = self.economics_report(
+            event_db, now="2026-12-15T12:00:00Z", trend_months=4)
+        october = next(row for row in result["trend"]["months"] if row["month"] == "2026-10")
+
+        self.assertEqual(october["fees_by_currency"], [{"currency": "USD", "amount": 20.0}])
+        self.assertEqual(october["usage_usd"], 2.0)
+        self.assertEqual(october["difference_usd"], -18.0)
+        self.assertFalse(october["partial"])
+        self.assertEqual(october["difference_note"], "")
+
+        # Direct check of the resolved-arrangement rule, both directions:
+        # historical subscription survives the current api_only flag …
+        owner_now = next(a for a in membership_store.load_with_seats(self.path)["accounts"]
+                         if a["id"] == owner["id"])
+        self.assertTrue(membership_store._paid_entitlement(
+            owner_now, self.book, "2026-10-01T00:00:00Z",
+            effective_arrangement="subscription"))
+        # … while a check against the current saved record is still refused,
+        # and an owner actually api-only at the requested instant is refused.
+        self.assertFalse(membership_store._paid_entitlement(
+            owner_now, self.book, "2026-10-01T00:00:00Z"))
+        self.assertFalse(membership_store._paid_entitlement(
+            owner_now, self.book, "2026-11-15T00:00:00Z",
+            effective_arrangement="api_only"))
+
+    def test_save_path_uses_the_same_seat_evidence_as_the_read_path(self):
+        # PR #237 review (CodeRabbit minor, inferred): a recurring seat
+        # plan whose catalogue price is unavailable keeps an existing
+        # included relationship valid on read (recorded seats), so the
+        # save path must accept the same owner instead of refusing
+        # "confirmed paid subscription" for lack of seat revisions on
+        # the raw saved account. Lives here because arrange()/card()
+        # live on this class.
+        book = copy.deepcopy(self.book)
+        plan = membership.plan_index(book)["openai-codex.chatgpt-business-premium"]
+        plan["seat_pricing"] = None
+        plan["price"] = {"amount": None, "currency": "USD", "period": "month"}
+        owner = self.save(account(
+            "openai-codex:seats", "openai-codex", ["openai-codex-seats"],
+            plan_id="openai-codex.chatgpt-business-premium", identity="seats"))
+        source = self.save(account(
+            "anthropic:seat-source", "anthropic", ["anthropic-seat-source"],
+            plan_id="anthropic.claude-pro", identity="seat-source"))
+        current = membership_api.accounts_payload(
+            path=self.path, catalogue=book, data_dir=self.directory, at=AT)
+        owner_card = next(r for r in current["accounts"] if r["id"] == owner["id"])
+        membership_store.append_seat_revision(
+            owner["id"],
+            {"id": "seat-1", "plan_id": "openai-codex.chatgpt-business-premium",
+             "quantity": 3, "period": "month",
+             "effective_from": "2026-01-01T00:00:00Z"},
+            if_rev=owner_card["rev"], if_seat_rev=owner_card["seat_rev"],
+            path=self.path)
+
+        result = self.arrange(source["id"], "included", owner["id"], catalogue=book)
+
+        card = next(row for row in membership_api.accounts_payload(
+            path=self.path, catalogue=book, data_dir=self.directory, at=AT)["accounts"]
+            if row["id"] == source["id"])
+        self.assertEqual(card["entitlement_owner_id"], owner["id"])
+        self.assertEqual(result["account"]["id"], source["id"])
+        # Persisted records never carry seat_revisions (sidecar only).
+        stored = membership_store.load_store(self.path, strict=True)["accounts"]
+        self.assertTrue(all("seat_revisions" not in row for row in stored))
+
     def test_idle_included_route_does_not_make_current_or_monthly_comparison_partial(self):
         owner = self.save(account("commandcode:paid", "commandcode", ["commandcode"],
                                   plan_id="commandcode.pro", identity="paid"))
@@ -596,14 +896,14 @@ class PaidMembershipExpenditureTests(unittest.TestCase):
         return membership_store.save_account(row, self.path)["account"]
 
     def arrange(self, account_id: str, arrangement: str, owner_id: str | None = None,
-                *, at: str = AT) -> dict:
+                *, at: str = AT, catalogue: dict | None = None) -> dict:
         payload = membership_api.accounts_payload(
-            path=self.path, catalogue=self.book, data_dir=self.directory, at=at)
+            path=self.path, catalogue=catalogue or self.book, data_dir=self.directory, at=at)
         current = next(row for row in payload["accounts"] if row["id"] == account_id)
         return membership_store.set_account_arrangement(
             account_id, arrangement, if_rev=current["rev"],
             if_route_rev=current["route_entitlement_rev"], owner_account_id=owner_id,
-            path=self.path, catalogue=self.book, at=at)
+            path=self.path, catalogue=catalogue or self.book, at=at)
 
     def create_events(self, rows: list[dict]) -> Path:
         event_db = self.directory / "usage.db"
@@ -784,3 +1084,204 @@ class RouteKindPayloadTests(unittest.TestCase):
         row = account("mystery:default", "mystery", ["mystery"], arrangement="unconfirmed")
 
         self.assertIsNone(membership_api._account_kind(row, self.book, AT))
+
+
+class EntitlementSeparationTests(unittest.TestCase):
+    """P2-E F01: membership status, fees, access rights and inference
+    entitlement are separate facts.
+
+    A subscription arrangement alone never proves paid inference coverage:
+    the owner test requires a positive effective fee. These fixtures pin
+    the boundary so a free or unpriced account cannot exempt a route.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.directory = Path(self.tmp.name)
+        self.path = self.directory / "memberships.json"
+        self.book = membership_api.load_plans()
+
+    def save(self, row: dict) -> dict:
+        return membership_store.save_account(row, self.path)["account"]
+
+    def test_unpriced_subscription_never_exempts_its_route(self):
+        # An account declaring "subscription" with no plan and no fee
+        # override carries membership status but proves no paid inference
+        # entitlement: the route must stay metered, never included.
+        saved = self.save(account("unpriced:member", "unpriced-family",
+                                  ["unpriced-route"],
+                                  arrangement="subscription"))
+        self.assertFalse(membership_store.paid_membership(
+            saved, self.book, AT))
+        kinds = membership_api.route_kinds_payload(
+            path=self.path, catalogue=self.book, at=AT)
+        self.assertNotEqual(kinds.get("unpriced-route"),
+                            "subscription_included")
+        arrangements = membership_api.route_arrangements_payload(
+            path=self.path, catalogue=self.book, at=AT)
+        self.assertNotIn("unpriced-route", arrangements)
+
+    def test_free_tier_never_exempts_even_with_a_retained_fee(self):
+        # A free-tier plan with a kept positive override is still $0 in
+        # Memberships: paid_membership rejects free_tier before reading
+        # the fee, and inference stays chargeable.
+        saved = self.save(account(
+            "free:member", "openai-codex", ["free-route"],
+            plan_id="openai-codex.chatgpt-free",
+            fee_overrides=[{"id": "kept", "amount": 20,
+                            "currency": "USD", "period": "month",
+                            "effective_from": "2026-01-01T00:00:00Z"}]))
+        self.assertFalse(membership_store.paid_membership(
+            saved, self.book, AT))
+        arrangements = membership_api.route_arrangements_payload(
+            path=self.path, catalogue=self.book, at=AT)
+        self.assertNotIn("free-route", arrangements)
+
+    def test_paid_membership_requires_a_positive_effective_fee(self):
+        # The same figure Memberships shows decides coverage: override,
+        # seat total, then plan price. A confirmed zero is chargeable;
+        # an unknown fee is not evidence either way.
+        zero = account("zero:member", "zero-family", ["zero-route"],
+                       plan_id="openai-codex.chatgpt-free")
+        self.assertFalse(membership_store.paid_membership(
+            zero, self.book, AT))
+        unknown = account("unknown:member", "unknown-family",
+                          ["unknown-route"], arrangement="unconfirmed")
+        self.assertFalse(membership_store.paid_membership(
+            unknown, self.book, AT))
+        paid = account("paid:member", "paid-family", ["paid-route"],
+                       plan_id="commandcode.pro")
+        self.assertTrue(membership_store.paid_membership(
+            paid, self.book, AT))
+
+    def test_paid_tests_agree_on_the_zero_fee_and_free_plan_cases(self):
+        # F01 unification: own-route coverage and included-owner entitlement
+        # are the same positive-fee test. A $0 override on a paid plan and
+        # a confirmed-zero free plan are metered by BOTH tests, never
+        # included for others while chargeable for themselves. A genuine
+        # positive fee agrees True on both.
+        AT_NOW = AT
+        zero_fee = account(
+            "zero:member", "openai-codex", ["zero-route"],
+            plan_id="openai-codex.chatgpt-plus",
+            fee_overrides=[{"id": "z", "amount": 0, "currency": "USD",
+                            "period": "month",
+                            "effective_from": "2026-01-01T00:00:00Z"}])
+        self.assertFalse(membership_store.paid_membership(
+            zero_fee, self.book, AT_NOW))
+        self.assertFalse(membership_store._paid_entitlement(
+            zero_fee, self.book, AT_NOW))
+        free_plan = account("free:member", "nous", ["free-route"],
+                            plan_id="nous.free")
+        self.assertFalse(membership_store.paid_membership(
+            free_plan, self.book, AT_NOW))
+        self.assertFalse(membership_store._paid_entitlement(
+            free_plan, self.book, AT_NOW))
+        paid = account("paid:member", "commandcode", ["paid-route"],
+                       plan_id="commandcode.pro")
+        self.assertTrue(membership_store.paid_membership(
+            paid, self.book, AT_NOW))
+        self.assertTrue(membership_store._paid_entitlement(
+            paid, self.book, AT_NOW))
+
+    def test_seat_fallback_requires_matching_effective_positive_quantity(self):
+        # PR #237 review (Greptile P1 / CodeRabbit major): the unpriced-seat
+        # fallback must not accept revisions for another plan, a future
+        # effective date, or a cleared quantity. paid_membership already
+        # applies resolve_fee's plan/time filtering; the owner test must
+        # agree except for the one qualifying case: recorded seats for the
+        # selected plan, effective at the requested instant, quantity > 0,
+        # whose catalogue total is unpriced.
+        base = account("seat:member", "openai-codex", ["seat-route"],
+                       plan_id="openai-codex.chatgpt-business-premium")
+        # The fallback only answers when the catalogue total is unpriced;
+        # with a published price resolve_fee decides first (the plan's
+        # $125 price, not the seat-pricing table, is the published amount).
+        # Strip both so every case below exercises the fallback alone.
+        book = copy.deepcopy(self.book)
+        plan = membership.plan_index(book)["openai-codex.chatgpt-business-premium"]
+        plan["seat_pricing"] = None
+        plan["price"] = {"amount": None, "currency": "USD", "period": "month"}
+        cases = (
+            # (label, seat_revisions, expected _paid_entitlement)
+            ("other plan", [{"id": "s1", "plan_id": "openai-codex.chatgpt-plus",
+                             "quantity": 3, "period": "month",
+                             "effective_from": "2026-01-01T00:00:00Z"}], False),
+            ("future effective", [{"id": "s1", "plan_id": "openai-codex.chatgpt-business-premium",
+                                   "quantity": 3, "period": "month",
+                                   "effective_from": "2027-01-01T00:00:00Z"}], False),
+            ("cleared quantity", [{"id": "s1", "plan_id": "openai-codex.chatgpt-business-premium",
+                                   "quantity": None, "period": "month",
+                                   "effective_from": "2026-01-01T00:00:00Z"}], False),
+        )
+        for label, revisions, expected in cases:
+            with self.subTest(label=label):
+                member = {**base, "seat_revisions": revisions}
+                self.assertIs(
+                    membership_store._paid_entitlement(member, book, AT),
+                    expected)
+        # Qualifying case: recorded seats for the selected plan, effective
+        # at AT, quantity > 0, catalogue total unpriced.
+        qualifying = {**base, "seat_revisions": [
+            {"id": "s1", "plan_id": "openai-codex.chatgpt-business-premium",
+             "quantity": 3, "period": "month",
+             "effective_from": "2026-01-01T00:00:00Z"}]}
+        self.assertTrue(membership_store._paid_entitlement(
+            qualifying, book, AT))
+        # The same recorded seats grant nothing for a different selected
+        # (unpriced custom) plan: amount stays None and no revision matches.
+        custom = account("custom:member", "custom-family", ["custom-route"],
+                         plan_id="custom:custom:member",
+                         arrangement="subscription")
+        custom["custom_plan"] = {"id": "custom:custom:member", "name": "Custom",
+                                 "price": {"amount": None, "currency": "USD",
+                                           "period": "month"}}
+        custom["seat_revisions"] = [
+            {"id": "s1", "plan_id": "openai-codex.chatgpt-business-premium",
+             "quantity": 3, "period": "month",
+             "effective_from": "2026-01-01T00:00:00Z"}]
+        self.assertFalse(membership_store._paid_entitlement(
+            custom, self.book, AT))
+
+    def test_latest_effective_seat_revision_decides_the_fallback(self):
+        # PR #237 review (CodeRabbit major): the fallback must judge the
+        # LATEST effective same-plan revision (resolve_fee's precedence:
+        # newest effective_from, then list order), including a clearing
+        # revision. An older positive revision must not keep granting
+        # coverage after seats are cleared, while queries before the
+        # clearing date still see the positive revision.
+        base = account("seat:member", "openai-codex", ["seat-route"],
+                       plan_id="openai-codex.chatgpt-business-premium")
+        book = copy.deepcopy(self.book)
+        plan = membership.plan_index(book)["openai-codex.chatgpt-business-premium"]
+        plan["seat_pricing"] = None
+        plan["price"] = {"amount": None, "currency": "USD", "period": "month"}
+        positive = {"id": "s1", "plan_id": "openai-codex.chatgpt-business-premium",
+                    "quantity": 3, "period": "month",
+                    "effective_from": "2026-01-01T00:00:00Z"}
+        cleared = {"id": "s2", "plan_id": "openai-codex.chatgpt-business-premium",
+                   "quantity": None, "period": "month",
+                   "effective_from": "2026-11-01T00:00:00Z"}
+        member = {**base, "seat_revisions": [positive, cleared]}
+        self.assertFalse(membership_store._paid_entitlement(
+            member, book, "2026-12-01T00:00:00Z"))
+        self.assertTrue(membership_store._paid_entitlement(
+            member, book, "2026-06-01T00:00:00Z"))
+        # Same timestamp: list order decides, exactly as resolve_fee.
+        # Give the positive revision the same effective_from as the
+        # clearing one so the tie is genuine: with different timestamps
+        # the clearing record would win on date alone and the list-order
+        # tie-break would go untested.
+        tied_positive = {**positive,
+                         "effective_from": cleared["effective_from"]}
+        zero = {**cleared, "id": "s3", "quantity": 0}
+        tied = {**base, "seat_revisions": [tied_positive, zero]}
+        self.assertFalse(membership_store._paid_entitlement(
+            tied, book, "2026-12-01T00:00:00Z"))
+        # Reversed list order at the same timestamp flips the winner: the
+        # positive revision is now later and decides.
+        tied_reversed = {**base, "seat_revisions": [zero, tied_positive]}
+        self.assertTrue(membership_store._paid_entitlement(
+            tied_reversed, book, "2026-12-01T00:00:00Z"))
+

@@ -718,3 +718,140 @@ class RouteKindClassificationTests(unittest.TestCase):
         self.assertIn("unknown", out["by_kind"])
         self.assertIsNone(out["evidence"]["incremental_cash"]["usd"])
         self.assertEqual(out["evidence"]["incremental_cash"]["basis"], "unknown")
+
+
+class AccountScopedProfileTests(unittest.TestCase):
+    """P2-E F15: a billing profile scoped to one account must never price
+    usage belonging to another (or an unidentified) account.
+
+    The legacy ``account`` field named the owning account identity. Calling
+    code recorded no account on usage rows, so the tie-break compared
+    against an empty string and a foreign-account profile always won.
+    """
+
+    def profiles(self, data):
+        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        json.dump(data, handle)
+        handle.close()
+        self.addCleanup(lambda: os.unlink(handle.name))
+        return billing.load_profiles(Path(handle.name))
+
+    def test_account_scoped_profile_never_prices_a_foreign_row(self):
+        # The only rule for this provider belongs to account-a. A row whose
+        # recorded account is account-b must not take its rates or kind:
+        # account-specific pricing applied to another account's usage is
+        # exactly what F15 forbids.
+        loaded = self.profiles({"profiles": [{
+            "id": "a-custom", "provider": "nous", "kind": "custom",
+            "account": "account-a",
+            "rate_override": {"input": 9, "output": 9},
+        }]})
+        rows = [row(provider="nous", model="m", value=99.0, tokens=1_000_000,
+                    _input=1_000_000, account="account-b")]
+        report = billing.classify(rows, loaded)
+        self.assertNotIn("custom", report["by_kind"])
+        self.assertAlmostEqual(report["api_equivalent_usd"], 99.0, places=6)
+        # No profile applied: the only recorded label is the anonymous one.
+        self.assertEqual(report["applied"], {"unknown:hermes": 1})
+        # The owner's own usage still takes the account-scoped rule.
+        own = [row(provider="nous", model="m", value=99.0, tokens=1_000_000,
+                   _input=1_000_000, account="account-a")]
+        own_report = billing.classify(own, loaded)
+        self.assertAlmostEqual(own_report["api_equivalent_usd"], 9.0, places=6)
+        self.assertIn("custom", own_report["by_kind"])
+
+    def test_account_scoped_profile_never_prices_unidentified_usage(self):
+        # Legacy rows carry no recorded account. A rule scoped to a named
+        # account must stay unapplied rather than silently pricing
+        # unattributed usage at that account's rates.
+        loaded = self.profiles({"profiles": [{
+            "id": "a-custom", "provider": "nous", "kind": "custom",
+            "account": "account-a",
+            "rate_override": {"input": 9, "output": 9},
+        }]})
+        rows = [row(provider="nous", model="m", value=99.0, tokens=1_000_000,
+                    _input=1_000_000)]
+        report = billing.classify(rows, loaded)
+        self.assertNotIn("custom", report["by_kind"])
+        self.assertAlmostEqual(report["api_equivalent_usd"], 99.0, places=6)
+
+    def test_unscoped_profile_still_prices_every_account(self):
+        # Existing installs keep their provider-wide rules: a profile with
+        # no account scope applies regardless of the row's account.
+        loaded = self.profiles({"profiles": [{
+            "id": "wide", "provider": "nous", "kind": "custom",
+            "account": "",
+            "rate_override": {"input": 7, "output": 7},
+        }]})
+        for marker in ({}, {"account": "account-a"}, {"account": "account-b"}):
+            rows = [row(provider="nous", model="m", value=99.0, tokens=1_000_000,
+                        _input=1_000_000, **marker)]
+            report = billing.classify(rows, loaded)
+            self.assertAlmostEqual(report["api_equivalent_usd"], 7.0, places=6)
+
+    def test_account_scoped_rule_yields_to_provider_rules_not_prices(self):
+        # A foreign-account row falls through to a provider-wide rule for
+        # the same provider: the account rule is skipped, never priced.
+        loaded = self.profiles({"profiles": [
+            {"id": "a-custom", "provider": "nous", "kind": "custom",
+             "account": "account-a",
+             "rate_override": {"input": 9, "output": 9}},
+            {"id": "wide", "provider": "nous", "kind": "api"},
+        ]})
+        rows = [row(provider="nous", model="m", value=5.0, tokens=1_000_000,
+                    account="account-b")]
+        report = billing.classify(rows, loaded)
+        self.assertAlmostEqual(report["api_equivalent_usd"], 5.0, places=6)
+        self.assertIn("api", report["by_kind"])
+        self.assertNotIn("custom", report["by_kind"])
+
+    def test_select_excludes_account_mismatched_candidates(self):
+        loaded = self.profiles({"profiles": [{
+            "id": "a-custom", "provider": "nous", "kind": "custom",
+            "account": "account-a",
+            "rate_override": {"input": 9, "output": 9},
+        }]})
+        self.assertEqual(
+            billing.select(loaded, "nous", "m", account="account-b"),
+            (None, "unknown"))
+        self.assertEqual(
+            billing.select(loaded, "nous", "m", account="account-a")[1],
+            "provider")
+        self.assertEqual(
+            billing.select(loaded, "nous", "m"),
+            (None, "unknown"))
+
+    def test_account_scoped_defaults_never_price_a_foreign_row(self):
+        loaded = self.profiles({"defaults": {
+            "kind": "api", "account": "account-a"}, "profiles": []})
+        foreign = billing.classify(
+            [row(provider="foreign", model="m", value=5.0, account="account-b")],
+            loaded)
+        self.assertIn("unknown", foreign["by_kind"])
+        self.assertNotIn("api", foreign["by_kind"])
+        own = billing.classify(
+            [row(provider="foreign", model="m", value=5.0, account="account-a")],
+            loaded)
+        self.assertIn("api", own["by_kind"])
+
+    def test_malformed_account_scope_fails_closed_not_unscoped(self):
+        # A stored profile whose account is not a string is scoped, never
+        # provider-wide: selection must not read it as "no scope".
+        for malformed in (123, ["account-a"], {"name": "account-a"}):
+            loaded = {"profiles": [{
+                "id": "bad", "provider": "nous", "kind": "custom",
+                "account": malformed,
+                "rate_override": {"input": 9, "output": 9},
+            }], "defaults": {}}
+            profile, source = billing.select(loaded, "nous", "m")
+            self.assertEqual((profile, source), (None, "unknown"))
+            errors = billing.validation_errors({
+                "id": "bad", "provider": "nous", "kind": "custom",
+                "account": malformed})
+            self.assertIn("account must be a string", errors)
+
+    def test_overlong_account_scope_is_rejected_on_save(self):
+        errors = billing.validation_errors({
+            "id": "x", "provider": "nous", "kind": "api",
+            "account": "a" * 201})
+        self.assertIn("account must be 200 characters or fewer", errors)

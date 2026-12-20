@@ -155,28 +155,118 @@ def _route_revision_at(entry: Mapping[str, Any], at: Any = None) -> dict[str, An
     return dict(max(revisions, key=lambda pair: (mem._epoch(pair[1]["effective_from"]), pair[0]))[1])
 
 
+def _is_current_instant(at: Any = None, *, current_record: bool | None = None) -> bool:
+    """Whether a check asks about the current saved record.
+
+    Current-record intent is a property of the *request*, passed
+    separately from the evaluation timestamp: current reports capture
+    ``time.time()`` once and forward it as ``at``, so comparing an
+    explicit instant against a fresh clock would misread that captured
+    "now" as historical the moment the clock advances, skipping the
+    saved ``api_only`` refusal while a no-instant lookup still applies
+    it. Callers that mean "now" pass ``current_record=True`` explicitly
+    (``resolve_route_entitlements`` derives it when the caller gave no
+    instant at all); historical/trend callers pass ``False`` or leave
+    the default, which keeps the ``at is None`` reading. ``None`` (or
+    an unparseable instant, which ``_now`` also reads as now) is a
+    current-record question.
+    """
+    if current_record is not None:
+        return bool(current_record)
+    return mem._epoch(at) is None
+
+
+def _matching_seat_evidence(account: Mapping[str, Any], plan_id: str, at: Any = None) -> bool:
+    """Whether a valid seat revision proves a positive fee at ``at``.
+
+    Shared by the save and read entitlement checks. The same-plan
+    revisions effective at ``at`` are judged by ``resolve_fee``'s
+    precedence — the latest ``effective_from``, list order breaking
+    ties — and only that latest revision counts: a later clearing
+    revision (quantity ``None``/0) supersedes an older positive one,
+    so cleared seats never keep granting coverage, while a query
+    before the clearing date still sees the positive revision.
+    """
+    moment = mem._now(at)
+    candidates = []
+    for index, revision in enumerate(account.get("seat_revisions") or []):
+        if not isinstance(revision, dict) or revision.get("plan_id") != plan_id:
+            continue
+        effective = mem._epoch(revision.get("effective_from"))
+        if effective is not None and effective <= moment:
+            candidates.append((index, revision))
+    if not candidates:
+        return False
+    latest = max(candidates,
+                 key=lambda pair: (mem._epoch(pair[1].get("effective_from")), pair[0]))[1]
+    quantity = latest.get("quantity")
+    return isinstance(quantity, int) and not isinstance(quantity, bool) and quantity > 0
+
+
 def _paid_entitlement(account: Mapping[str, Any], catalogue: Mapping[str, Any] | None,
-                      at: Any = None, *, effective_arrangement: str | None = None) -> bool:
-    """Check that a subscription arrangement carries a paid plan or positive fee."""
+                      at: Any = None, *, effective_arrangement: str | None = None,
+                      current_record: bool | None = None) -> bool:
+    """Check that a subscription arrangement carries a paid plan or positive fee.
+
+    One rule for both coverage questions (P2-E F01): an account is a paid
+    entitlement exactly when ``paid_membership`` says its own inference is
+    covered — a subscription arrangement (resolved, never the saved word
+    alone), not api-only, not a free-tier plan, and a positive effective
+    fee (owner override, then seat total, then plan price). Membership
+    status, the fee, access rights and inference entitlement stay separate
+    facts; only the last one gates exemption, and only on positive evidence.
+
+    ``effective_arrangement`` is the arrangement resolved at ``at`` by the
+    caller (the route history). When it is supplied it decides the
+    api-only question too, so a later switch to API-only never revokes
+    coverage that was valid at the requested instant — the same rule the
+    prepaid historical path already follows. Only a check the caller
+    marks current (``current_record``), or with no explicit instant,
+    argues from the current ``api_only`` flag.
+
+    The saved flag carries no effective time, so a general membership
+    save can set it without a route-history revision (the legacy
+    round-trip keeps working for the account itself). Such a diverged
+    flag must still refuse coverage for the *current* record: when no
+    explicit instant was requested (or the caller marks the check
+    current), a saved ``api_only`` owner is refused even if retained
+    history still resolves to subscription. An explicit past instant
+    with no current marking is a historical question and keeps the
+    history's answer. Current-record intent is never inferred from
+    the clock: a report that captured ``time.time()`` and forwards it
+    as ``at`` marks the check current explicitly, so the answer cannot
+    flip as wall-clock time advances between capture and lookup.
+    """
     arrangement = (effective_arrangement if effective_arrangement is not None
                    else mem.billing_arrangement(account))
     if arrangement != "subscription":
+        return False
+    if account.get("api_only") is True and (
+            effective_arrangement is None
+            or _is_current_instant(at, current_record=current_record)):
         return False
     plan_id = str(account.get("plan_id") or "").strip()
     custom = mem.custom_plan_view(account)
     plan = custom if custom and custom.get("id") == plan_id else mem.plan_index(catalogue).get(plan_id)
     if plan and plan.get("billing_arrangement") == "free_tier":
         return False
-    override = mem.active_override(account, mem._now(at))
-    if override and isinstance(override.get("amount"), (int, float)) and not isinstance(override.get("amount"), bool):
-        if override["amount"] > 0:
-            return True
-    if not plan:
-        return False
-    if plan.get("source") == "user_defined":
-        amount = (plan.get("price") or {}).get("amount")
-        return isinstance(amount, (int, float)) and not isinstance(amount, bool) and amount > 0
-    return plan.get("billing_arrangement") in {"recurring_subscription", "recurring_credit_allowance"}
+    # Ask what the fee was at ``at`` without letting the account's CURRENT
+    # saved arrangement rewrite history: resolve_fee reports no fee for a
+    # prepaid/api_only saved record, but a historical owner check must see
+    # the fee that applied then. Present the resolved historical view.
+    view = dict(account)
+    view["api_only"] = False
+    view["billing_arrangement"] = "subscription"
+    fee = mem.resolve_fee(view, catalogue, at)
+    amount = (fee.get("effective") or {}).get("amount")
+    if isinstance(amount, (int, float)) and not isinstance(amount, bool) and amount > 0:
+        return True
+    # A historical seat revision already recorded against this plan, and
+    # effective at ``at`` with a positive quantity, is positive fee
+    # evidence even when the catalogue price is unavailable: resolve_fee
+    # reports unpriced there, but the owner did record seats.
+    return (amount is None and plan is not None
+            and _matching_seat_evidence(view, plan_id, at))
 
 
 def paid_membership(account: Mapping[str, Any], catalogue: Mapping[str, Any] | None,
@@ -248,7 +338,8 @@ def _route_claims(accounts: Iterable[Mapping[str, Any]]) -> dict[str, list[str]]
 
 def _owner_valid(source: Mapping[str, Any], revision: Mapping[str, Any], accounts: Mapping[str, Mapping[str, Any]],
                  route_store: Mapping[str, Any], catalogue: Mapping[str, Any] | None,
-                 claims: Mapping[str, list[str]], at: Any = None) -> tuple[bool, Mapping[str, Any] | None, str]:
+                 claims: Mapping[str, list[str]], at: Any = None,
+                 *, current_record: bool | None = None) -> tuple[bool, Mapping[str, Any] | None, str]:
     """Validate an included-route owner against identity, effective state and paid-plan evidence."""
     owner_id = str(revision.get("owner_account_id") or "")
     if not owner_id or owner_id == str(source.get("id") or ""):
@@ -266,19 +357,33 @@ def _owner_valid(source: Mapping[str, Any], revision: Mapping[str, Any], account
     effective_arrangement = (next(iter(owner_arrangements)) if owner_arrangements
                              else mem.billing_arrangement(owner))
     if not _paid_entitlement(owner, catalogue, at,
-                             effective_arrangement=effective_arrangement):
+                             effective_arrangement=effective_arrangement,
+                             current_record=current_record):
         return False, owner, "owner_not_paid_subscription"
     return True, owner, ""
 
 
 def resolve_route_entitlements(accounts: list[Mapping[str, Any]], route_store: Mapping[str, Any],
-                               catalogue: Mapping[str, Any] | None = None, at: Any = None) -> dict[str, Any]:
-    """Resolve route billing states and validate included owners at one effective time."""
+                               catalogue: Mapping[str, Any] | None = None, at: Any = None,
+                               *, current_record: bool | None = None) -> dict[str, Any]:
+    """Resolve route billing states and validate included owners at one effective time.
+
+    ``current_record`` marks whether this resolution argues from the
+    current saved record (see ``_paid_entitlement``). It defaults to
+    ``at is None``: a resolution with no evaluation instant is a
+    current-record question, while an explicit instant is historical
+    unless the caller — a current report that captured its own "now"
+    once and needs one consistent answer across digest, economics and
+    weather — marks it current explicitly. Intent is never inferred
+    by comparing the instant against a fresh clock.
+    """
     indexed = {str(account.get("id") or ""): account for account in accounts}
     claims = _route_claims(accounts)
     resolved_accounts: dict[str, dict[str, Any]] = {}
     included_by_route: dict[str, dict[str, Any]] = {}
     moment = mem._now(at)
+    if current_record is None:
+        current_record = at is None
     for account_id, account in indexed.items():
         raw = _raw_route_state(account, route_store, at)
         route_states: list[dict[str, Any]] = []
@@ -306,7 +411,8 @@ def resolve_route_entitlements(accounts: list[Mapping[str, Any]], route_store: M
                     route_states.append({**item, "arrangement": "invalid", "status": "stale"})
                     continue
             if arrangement == "included":
-                valid, owner, reason = _owner_valid(account, item, indexed, route_store, catalogue, claims, at)
+                valid, owner, reason = _owner_valid(account, item, indexed, route_store, catalogue, claims, at,
+                                                    current_record=current_record)
                 if not valid:
                     route_states.append({**item, "arrangement": "invalid", "status": "stale",
                                          "relationship_error": reason,
@@ -395,6 +501,17 @@ def set_account_arrangement(account_id: str, arrangement: str, *, if_rev: str,
             account_for_seat = next((a for a in accounts if a.get("id") == account_id_in_store), None)
             if account_for_seat and not _seat_matches(seat_entry, account_for_seat):
                 raise StoreUnreadable("seat history does not match the membership identity")
+        # Save and read must judge an included owner on the same seat
+        # evidence: attach the identity-checked revisions here exactly as
+        # load_with_seats does on the read path, so a recorded-but-unpriced
+        # seat plan cannot be refused on save while the reader accepts it.
+        # The attached view is for the entitlement checks only — persisted
+        # records never carry seat_revisions (they live in the sidecar),
+        # so strip them again before writing.
+        accounts = [{**a, "seat_revisions": list((seats["accounts"].get(str(a.get("id"))) or {}).get("revisions") or [])}
+                    if str(a.get("id")) in seats["accounts"] else a for a in accounts]
+        seat_view_ids = {str(a.get("id")) for a in accounts
+                         if str(a.get("id")) in seats["accounts"]}
         claims = _route_claims(accounts)
         if any(claims.get(slug, []) != [str(account_id)] for slug in slugs):
             raise ValueError("route ownership is ambiguous; resolve duplicate route claims first")
@@ -444,8 +561,11 @@ def set_account_arrangement(account_id: str, arrangement: str, *, if_rev: str,
         member_before = target.read_bytes() if target.exists() else None
         route_path = entitlement_store_path(target)
         routes_before = route_path.read_bytes() if route_path.exists() else None
+        # Persist clean records: seat revisions stay in the sidecar.
+        persisted = [{k: v for k, v in a.items() if k != "seat_revisions"}
+                     if str(a.get("id")) in seat_view_ids else a for a in accounts]
         try:
-            _write(accounts, target)
+            _write(persisted, target)
             _write_entitlement_store(route_store, target)
         except Exception:
             rollback_errors = []
