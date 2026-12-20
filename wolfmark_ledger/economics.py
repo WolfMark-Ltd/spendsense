@@ -697,6 +697,7 @@ def _month_bounds(now_dt: datetime, back: int) -> tuple[datetime, datetime]:
 
 def build_economics_report(
     *, days: int = 30, trend_months: int = 6, now: float | None = None,
+    current_record: bool | None = None,
     event_db_path: Path | str | None = None,
     state_db_path: Path | str | None = None,
     membership_path: Path | str | None = None,
@@ -712,6 +713,15 @@ def build_economics_report(
     All figures are derived read-only from the call store, the membership
     store and the catalogues. Nothing is written and nothing is converted
     without an explicit user-supplied FX rate.
+
+    ``current_record`` marks whether the resolution argues from the
+    current saved record; it defaults to ``now is None`` (see
+    ``membership_store.resolve_route_entitlements``). Current callers
+    that captured their own "now" (the digest, the economics HTTP
+    handler) pass it with ``current_record=True`` so a diverged saved
+    ``api_only`` flag revokes dependent coverage here exactly as it
+    does in the digest's Analytics lookups; explicit historical
+    requests leave it unset and keep history's answer.
     """
     moment = time.time() if now is None else float(now)
     days = max(1, min(int(days), 365))
@@ -731,13 +741,14 @@ def build_economics_report(
     stored = mstore.load_with_seats(membership_path)
     if stored.get("error"):
         raise mstore.StoreUnreadable(str(stored["error"]))
-    # A call with no explicit ``now`` captured its own "now" once above:
-    # mark the resolution current explicitly so the saved record decides
+    # A call with no explicit ``now`` (or a caller that captured its own
+    # "now" and marks it current) argues from the saved record: mark the
+    # resolution current explicitly so the saved flag decides
     # (see membership_store._paid_entitlement). Historical resolves
     # below keep history's answer.
     route_resolution = mstore.resolve_route_entitlements(
         stored.get("accounts", []), stored.get("entitlement_store") or {}, plans, moment,
-        current_record=now is None)
+        current_record=(now is None) if current_record is None else current_record)
     accounts = route_resolution.get("accounts", [])
     included_by_route = route_resolution.get("included_by_route") or {}
     route_store = stored.get("entitlement_store") or {"version": mstore.ENTITLEMENT_STORE_VERSION, "routes": {}}

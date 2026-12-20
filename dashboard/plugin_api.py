@@ -760,7 +760,7 @@ def economics_summary(
                             arrangements=None, now=now)
         return REPORT_FLIGHT.run(
             key, lambda: economics.build_economics_report(
-                days=days, trend_months=trend_months, now=now))
+                days=days, trend_months=trend_months, now=now, current_record=True))
     except (StoreUnreadable, LockUnavailable) as exc:
         raise _store_unreadable(exc) from exc
     except CatalogueError as exc:

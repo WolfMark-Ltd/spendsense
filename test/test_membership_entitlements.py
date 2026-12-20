@@ -386,6 +386,119 @@ class EntitlementStoreTests(unittest.TestCase):
             self.assertIn("route-anthropic",
                           resolved.get("included_by_route") or {})
 
+    def test_current_report_builders_carry_captured_now_intent(self):
+        # PR #237 review (CodeRabbit major, economics.py:740 /
+        # allowance_weather.py:519): the digest passes one captured
+        # timestamp to economics and weather as well as to its own
+        # Analytics lookups. The builders used to derive current-record
+        # intent from ``now is None`` alone, so a captured moment read
+        # as historical there while the digest's Analytics sections
+        # (marked current explicitly) revoked the same diverged owner.
+        # Both builders now accept the intent explicitly; the digest
+        # and the economics HTTP handler pass it. Historical requests
+        # (unmarked) keep history's answer exactly as before.
+        from wolfmark_ledger import allowance_weather, digest
+
+        owner = self.save(account("commandcode:paid", "commandcode", ["commandcode"],
+                                  plan_id="commandcode.pro", identity="paid"))
+        source = self.save(account("anthropic:shared-api", "anthropic", ["route-anthropic"],
+                                   plan_id="anthropic.claude-pro", identity="anthropic"))
+        current_owner = self.card(owner["id"], at="2026-08-01T00:00:00Z")
+        membership_store.set_account_arrangement(
+            owner["id"], "subscription", if_rev=current_owner["rev"],
+            if_route_rev=current_owner["route_entitlement_rev"],
+            path=self.path, catalogue=self.book, at="2026-08-01T00:00:00Z")
+        self.arrange(source["id"], "included", owner["id"], at="2026-09-01T00:00:00Z")
+        owner_row = next(a for a in membership_store.load_with_seats(self.path)["accounts"]
+                         if a["id"] == owner["id"])
+        owner_row = {k: v for k, v in owner_row.items()
+                     if k not in ("rev", "seat_rev", "seat_revisions")}
+        owner_row["api_only"] = True
+        membership_store.save_account(owner_row, self.path, if_rev=owner["rev"])
+
+        event_db = self.directory / "usage.db"
+        with closing(sqlite3.connect(event_db)) as connection, connection:
+            connection.executescript(store._SCHEMA)
+            values = {"event_id": "shared-a",
+                      "ts": membership._epoch("2026-11-09T00:00:00Z"),
+                      "model": "m", "provider": "route-anthropic",
+                      "platform": "desktop", "outcome": "ok", "recorded_at": 2,
+                      "input_tokens": 1_000_000}
+            columns = list(values)
+            connection.execute(
+                f"INSERT INTO calls ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})",
+                list(values.values()))
+        rates = Catalogue({"route-anthropic": {"m": Rate(2, 4, .5, 3)}},
+                          "fixture", "test", "", "1")
+        moment = membership._epoch(AT)
+
+        def economics_arrangements(**kwargs):
+            result = economics.build_economics_report(
+                days=30, trend_months=0, now=moment,
+                event_db_path=event_db, state_db_path=self.directory / "state.db",
+                membership_path=self.path, fx_file=self.directory / "fx.json",
+                catalogue=rates, plans=self.book,
+                profiles_path=self.directory / "billing-profiles.json", **kwargs)
+            rows = {row["account_id"]: row for row in
+                    result["accounts"] + result["non_subscription_accounts"]}
+            return rows[source["id"]]["arrangement"], rows[owner["id"]].get("included_routes")
+
+        # Current intent: the diverged owner loses dependent coverage in
+        # economics (the route is not moved to it) and in weather.
+        self.assertEqual(economics_arrangements(current_record=True),
+                         ("invalid", None))
+        weather = allowance_weather.build_weather_report(
+            now=moment, current_record=True, event_db_path=event_db,
+            state_db_path=self.directory / "state.db",
+            membership_path=self.path, plans=self.book,
+            profiles_path=self.directory / "billing-profiles.json",
+            catalogue=rates)
+        self.assertEqual(
+            {row["account_id"]: row["arrangement"] for row in weather["accounts"]}[source["id"]],
+            "invalid")
+        # Historical (unmarked captured moment): the route history keeps
+        # October's coverage, exactly as before the intent plumbing.
+        self.assertEqual(economics_arrangements(), ("included", None))
+        weather = allowance_weather.build_weather_report(
+            now=moment, event_db_path=event_db,
+            state_db_path=self.directory / "state.db",
+            membership_path=self.path, plans=self.book,
+            profiles_path=self.directory / "billing-profiles.json",
+            catalogue=rates)
+        self.assertEqual(
+            {row["account_id"]: row["arrangement"] for row in weather["accounts"]}[source["id"]],
+            "included")
+        # The digest forwards its current intent to both nested builders.
+        seen = {}
+
+        def fake_economics(**kwargs):
+            seen["economics"] = kwargs
+            return {"accounts": [], "non_subscription_accounts": [], "coverage": {}}
+
+        def fake_weather(**kwargs):
+            seen["weather"] = kwargs
+            return {"accounts": [], "unlinked_rules": [], "coverage": {}}
+
+        def fake_analytics(*args, **kwargs):
+            return {"window": {}, "totals": {}, "recording": {}, "by_route": []}
+
+        with patch.object(digest.economics, "build_economics_report", fake_economics), \
+                patch.object(allowance_weather, "build_weather_report", fake_weather), \
+                patch.object(digest.analytics, "build_analytics_report", fake_analytics):
+            digest.build_digest(days=7, now=moment, event_db_path=event_db,
+                                membership_path=self.path, plans=self.book,
+                                profiles_path=self.directory / "billing-profiles.json",
+                                catalogue=rates)
+            self.assertIs(seen["economics"]["current_record"], False)
+            self.assertIs(seen["weather"]["current_record"], False)
+            seen.clear()
+            digest.build_digest(days=7, event_db_path=event_db,
+                                membership_path=self.path, plans=self.book,
+                                profiles_path=self.directory / "billing-profiles.json",
+                                catalogue=rates)
+            self.assertIs(seen["economics"]["current_record"], True)
+            self.assertIs(seen["weather"]["current_record"], True)
+
 class SharedRouteEconomicsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

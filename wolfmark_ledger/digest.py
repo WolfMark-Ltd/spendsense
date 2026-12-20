@@ -1131,12 +1131,14 @@ def build_digest(*, days: int = 30, lang: str = "en", now: float | None = None,
         route_arrangements=arrangements or None, route_kinds=kinds or None,
         project_data=True, project_ids=project_ids)
     econ = economics.build_economics_report(
-        days=days, trend_months=0, now=moment, event_db_path=event_db_path,
+        days=days, trend_months=0, now=moment, current_record=current,
+        event_db_path=event_db_path,
         state_db_path=state_db_path, membership_path=membership_path,
         plans=plans, profiles_path=profiles_path, catalogue=book,
         fx_file=fx_file)
     wx = weather.build_weather_report(
-        now=moment, event_db_path=event_db_path, state_db_path=state_db_path,
+        now=moment, current_record=current,
+        event_db_path=event_db_path, state_db_path=state_db_path,
         membership_path=membership_path, plans=plans, profiles_path=profiles_path,
         catalogue=book, native_snapshots=native_snapshots)
 

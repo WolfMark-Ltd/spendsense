@@ -53,6 +53,7 @@ from . import membership as mem
 from . import membership_api as members
 from . import store as ustore
 from .aggregate import _event_result, route_billing_status
+from .expenditure import zero_usage_row
 from .pricing import Catalogue, RateMemo, load_catalogue
 
 #: Consumed-vs-elapsed band that still counts as on track (fraction points).
@@ -499,6 +500,7 @@ def _rollup(states: list[str]) -> dict[str, str]:
 
 def build_weather_report(
     *, now: float | None = None,
+    current_record: bool | None = None,
     event_db_path=None, state_db_path=None, membership_path=None,
     plans: Mapping[str, Any] | None = None,
     profiles_path=None, data_dir=None, catalogue: Catalogue | None = None,
@@ -510,13 +512,21 @@ def build_weather_report(
     Read-only across the call store, membership store and catalogues. Provider
     readings appear only when supplied (tests) or explicitly probed (``native``
     users the same Hermes read the memberships view uses).
+
+    ``current_record`` marks whether the account resolution argues from
+    the current saved record; it defaults to ``now is None``. Current
+    callers that captured their own "now" (the digest) pass it with
+    ``current_record=True`` so a diverged saved ``api_only`` flag
+    revokes dependent coverage here exactly as it does in the digest's
+    Analytics lookups; explicit historical requests leave it unset.
     """
     moment = time.time() if now is None else float(now)
     if plans is None:
         plans, _plans_source = members.active_catalogue(data_dir=data_dir)
     cards = members.accounts_payload(
         native=native, path=membership_path, catalogue=plans, home=home, at=moment,
-        native_snapshots=native_snapshots, current_record=now is None)["accounts"]
+        native_snapshots=native_snapshots,
+        current_record=(now is None) if current_record is None else current_record)["accounts"]
     profiles_doc = billing.load_profiles(profiles_path)
     rules, legacy_ignored = _candidate_rules(profiles_doc)
     book = catalogue if catalogue is not None else load_catalogue()
@@ -618,6 +628,16 @@ def build_weather_report(
                 # effective dates, or shadowed by a higher-precedence
                 # unscoped rule — cannot consume this allowance, so it
                 # must not suppress the pool's remaining figure.
+                #
+                # Measured-zero failures are likewise not unattributed
+                # consumption: a failed call whose usage was explicitly
+                # reported as zero consumed nothing this allowance could
+                # have paid for, and :func:`billing.classify` already
+                # treats it as a measured zero, not unknown consumption.
+                # Missing-usage calls and failures with possible usage
+                # stay counted.
+                if zero_usage_row(row):
+                    continue
                 scoped_doc = {**profiles_doc, "row_account": billing._account_scope(profile)}
                 eligible, eligible_source = billing.select(
                     scoped_doc, row.get("provider", ""), row.get("model", ""),
@@ -673,13 +693,31 @@ def build_weather_report(
                                       "account; it is shown here once and linked to none.")
             unlinked.extend(entries)
             continue
-        owner = owner_of.get(provider)
-        if owner is None or owner not in linked:
-            for entry in entries:
-                entry["notes"].append("No account claims this rule's route; confirm the "
-                                      "route's account in Memberships to link it.")
-            unlinked.extend(entries)
-            continue
+        # A rule scoped to an account links by that scope, not by route
+        # ownership alone: the route's sole claimant may be a different
+        # account than the one the rule governs, and its pool must not
+        # enter that account's rollup (PR #237 CodeRabbit minor: lines
+        # 676-685 attached every rule to the single route claimant).
+        # The scope string is the account id (``members.accounts_payload``
+        # cards carry it as ``id``), so an unmatched scope stays unlinked.
+        rule_scope = billing._account_scope(profile)
+        if rule_scope is not None:
+            if rule_scope not in linked:
+                for entry in entries:
+                    entry["notes"].append("This rule is scoped to an account that is not "
+                                          "in the report; it is shown here once and linked "
+                                          "to none.")
+                unlinked.extend(entries)
+                continue
+            owner = rule_scope
+        else:
+            owner = owner_of.get(provider)
+            if owner is None or owner not in linked:
+                for entry in entries:
+                    entry["notes"].append("No account claims this rule's route; confirm the "
+                                          "route's account in Memberships to link it.")
+                unlinked.extend(entries)
+                continue
         if skip_notes:
             deferred_notes[owner].extend(skip_notes)
         linked[owner].extend(entries)
