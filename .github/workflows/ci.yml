@@ -72,7 +72,42 @@ jobs:
         with:
           node-version: '22'
       - run: python scripts/managed-tests.py browserless reports-layout.chromium.test.mjs
+  # The macOS safety job exercises the guard/process machinery and the
+  # reports-layout coverage; it runs only when those paths (or this
+  # workflow) change, so unrelated PRs consume no scarce macOS runner.
+  # The reports-layout coverage still runs on Linux on every PR via
+  # linux-browserless and chromium. A manual workflow_dispatch always
+  # runs the macOS job (it has no diff to compare).
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # paths-filter lists PR changed files via the GitHub API.
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      safety: ${{ steps.filter.outputs.safety }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            safety:
+              - '.github/workflows/ci.yml'
+              - 'scripts/test_guard.py'
+              - 'scripts/test_process.py'
+              - 'scripts/managed-tests.py'
+              - 'scripts/node-tests.sh'
+              - 'scripts/node-tests.mjs'
+              - 'test/test_test_guard.py'
+              - 'test/test_test_process.py'
+              - 'test/reports-layout.*'
   test-safety-macos:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.safety == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: macos-latest
     timeout-minutes: 5
     steps:
