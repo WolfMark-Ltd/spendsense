@@ -8716,7 +8716,8 @@ function AboutPage() {
         ] }),
         jsxs('details', { id: 'about-faq-expenditure', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqExpenditureQ') }),
-          jsx('p', { children: t('aboutFaqExpenditureA') })
+          jsx('p', { children: t('aboutFaqExpenditureA') }),
+          jsx('p', { children: t('aboutFaqExpenditureA2') })
         ] }),
         jsxs('details', { id: 'about-faq-projects', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqProjectsQ') }),
@@ -18270,6 +18271,7 @@ const I18N = {
     aboutFaqEquivalentA: 'API Equivalent is a comparison price: what your recorded tokens would cost at published pay-as-you-go API rates. It includes subscription-covered usage, so it answers “what would this have cost without the plan?” — handy when judging whether a membership is worth keeping. It is never money you spent and never a provider bill.',
     aboutFaqExpenditureQ: 'What does API Expenditure mean?',
     aboutFaqExpenditureA: 'API Expenditure is SpendSense’s estimate of actual spend: recorded provider debits first, otherwise the provider’s own rates, then the catalogue rate. Usage a paid membership already covers carries no expenditure — its value stays in the API Equivalent figure. Calls with no spend evidence are left out rather than guessed.',
+    aboutFaqExpenditureA2: 'The basis varies by call. A provider-reported debit is a confirmed per-call charge. Amounts priced from the provider’s own rates or the catalogue are rate-based valuations: promotional credits, prepaid balances, discounts and other unrecorded billing terms can make cash paid differ. Subscription fees are saved declarations of what you recorded paying, not confirmed payments.',
     aboutFaqBenefitQ: 'What is the difference between cache-read benefit and savings?',
     aboutFaqBenefitA: 'Cache-read benefit is the API-equivalent difference between full input pricing and cache-read pricing for recorded reads, before write costs. Theoretical net savings subtracts the cache-write premiums too, but only where the evidence — write counts and write rates — allows the calculation.',
     aboutFaqCodexWritesQ: 'Why do my Codex subscription calls show cache reads but no cache writes?',
@@ -20160,6 +20162,7 @@ const I18N = {
     aboutFaqEquivalentA: 'API 等值是一个比价：您已记录的 token 按已发布的按量付费 API 单价计算会是多少。它包含订阅覆盖的用量，回答的是“如果没有这个套餐要花多少？”——适合用来判断某个会员是否值得保留。它从来不是您实际花的钱，也不是服务商账单。',
     aboutFaqExpenditureQ: 'API 支出是什么意思？',
     aboutFaqExpenditureA: 'API 支出是 SpendSense 对实际支出的估计：优先采用已记录的服务商扣费，其次服务商自身费率，再次为目录价。付费会员已覆盖的用量不产生支出，其价值保留在 API 等值中。没有支出证据的调用会被略去，而不会猜测。',
+    aboutFaqExpenditureA2: '不同调用的计价依据不同。服务商报告的扣费是已确认的逐次费用。按服务商自身费率或目录价计算的金额是基于费率的估值：促销额度、预付余额、折扣及其他未记录的计费条款可能使实际支付的现金不同。订阅费用是您记录的应付金额声明，并非已确认付款。',
     aboutFaqBenefitQ: '缓存读取收益和节省有什么区别？',
     aboutFaqBenefitA: '缓存读取收益是已记录读取按全价输入与缓存读取价格计算的 API 等值差额，尚未扣除写入成本。理论净节省会进一步减去缓存写入溢价，但仅在证据（写入计数与写入单价）允许计算时才会展示。',
     aboutFaqCodexWritesQ: '为什么我的 Codex 订阅调用只有缓存读取、没有缓存写入？',
