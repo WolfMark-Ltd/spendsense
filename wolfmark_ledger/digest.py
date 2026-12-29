@@ -98,7 +98,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "label_incremental": "Extra cash (incremental) spending",
         "label_credits": "Credits consumed",
         "label_unvalued": "Unclassified calls",
-        "label_priced_no_cost_rule": "Priced calls with no matching cost rule",
+        "label_unknown_arrangement": "Calls with unknown billing arrangement",
         "label_unpriced_calls": "Unpriced calls",
         "label_provider_charges": "Provider-reported charges",
         "provider_charge_coverage": "({confirmed} of {calls} recorded calls confirmed)",
@@ -240,7 +240,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "label_incremental": "额外现金（增量）支出",
         "label_credits": "消耗点数",
         "label_unvalued": "未分类调用",
-        "label_priced_no_cost_rule": "已定价但无匹配费用规则的调用",
+        "label_unknown_arrangement": "计费方式未知的调用",
         "label_unpriced_calls": "未定价调用",
         "label_provider_charges": "服务商报告的费用",
         "provider_charge_coverage": "（{calls} 次已记录调用中有 {confirmed} 次已确认）",
@@ -987,9 +987,11 @@ def _report_coverage_section(S: Mapping[str, str], window_label: str, *,
     unpriced_calls = totals.get("unpriced_calls") or 0
     unclassified_tokens = billing.get("unclassified_tokens") or 0
     unclassified_calls = billing.get("unclassified_calls") or 0
-    # Priced rows without a matching cost rule land in the unknown billing
-    # kind without raising the unclassified counters, so completeness also
-    # requires checking that bucket and the incremental-cash evidence basis.
+    # Rows whose billing arrangement stayed unknown (no matching cost rule,
+    # or a matched rule/account with an unknown arrangement) land in the
+    # unknown billing kind without raising the unclassified counters, so
+    # completeness also requires checking that bucket and the
+    # incremental-cash evidence basis.
     unknown_kind_calls = ((billing.get("by_kind") or {}).get("unknown") or {}).get("calls") or 0
     incremental = (billing.get("evidence") or {}).get("incremental_cash") or {}
     incremental_bound = (incremental.get("basis") == "unknown"
@@ -1012,7 +1014,7 @@ def _report_coverage_section(S: Mapping[str, str], window_label: str, *,
          "value": S["unknown"] if unobserved else str(unclassified_calls)},
     ]
     if unknown_kind_calls and not unobserved:
-        lines.append({"label": S["label_priced_no_cost_rule"],
+        lines.append({"label": S["label_unknown_arrangement"],
                       "value": str(unknown_kind_calls)})
     notes: list[str] = []
     if unobserved:
