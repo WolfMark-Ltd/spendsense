@@ -1069,7 +1069,8 @@ class DigestCoverageSummaryTests(DigestCase):
         notes = " ".join(summary["notes"])
         self.assertIn("1 call(s) lack complete usage or price evidence", notes)
         self.assertNotIn("lower bounds", notes)
-        self.assertIn("valuations", notes)
+        self.assertIn("prices all recorded usage at catalogue rates", notes)
+        self.assertNotIn("estimated actual spend", notes)
         self.assertIn("confirmed per-call records", notes)
 
     def test_window_wide_caveats_appear_once_in_markdown(self):
@@ -1161,15 +1162,29 @@ class DigestCoverageSummaryTests(DigestCase):
         self.assertNotIn("priced and classified", notes)
 
     def test_summary_money_legend_in_both_languages(self):
+        # Greptile PR #59 (22 Dec): the legend is pinned to the slim wording
+        # that no longer prices confirmed charges as catalogue estimates;
+        # the full basis explanation lives in Help & FAQ.
+        self.assertEqual(
+            D.STRINGS["en"]["summary_money_estimated"],
+            "API-equivalent value prices all recorded usage at catalogue "
+            "rates; API expenditure is spend a paid membership does not cover.")
+        self.assertEqual(
+            D.STRINGS["en"]["summary_money_confirmed"],
+            "Provider-reported charges are confirmed per-call records; "
+            "subscription fees are saved declarations.")
+        self.assertEqual(
+            D.STRINGS["zh"]["summary_money_estimated"],
+            "API 等值按目录价格计算全部已记录用量；API 支出是付费会员未覆盖的支出。")
+        self.assertEqual(
+            D.STRINGS["zh"]["summary_money_confirmed"],
+            "服务商报告的费用是已确认的逐次记录；订阅费用为已保存的声明。")
         self.standard_fixture()
-        for lang, estimated, confirmed in (
-            ("en", "not cash charged", "saved declarations"),
-            ("zh", "不是账单", "已保存的声明"),
-        ):
+        for lang in ("en", "zh"):
             summary = self.section(self.report(lang=lang), "report_coverage")
             notes = " ".join(summary["notes"])
-            self.assertIn(estimated, notes, lang)
-            self.assertIn(confirmed, notes, lang)
+            self.assertIn(D.STRINGS[lang]["summary_money_estimated"], notes, lang)
+            self.assertIn(D.STRINGS[lang]["summary_money_confirmed"], notes, lang)
 
     def test_string_parity_between_languages(self):
         self.assertEqual(set(D.STRINGS["en"]), set(D.STRINGS["zh"]))
@@ -1249,6 +1264,111 @@ class DigestCoverageSummaryTests(DigestCase):
         self.assertIn("2 call(s) have no matching cost rule", notes)
         self.assertNotIn("lower bounds", notes)
         self.assertNotIn("priced and classified", notes)
+
+    def test_unknown_arrangement_calls_get_their_own_coverage_line(self):
+        # Greptile PR #59 (24 Dec): calls in the unknown billing-kind bucket
+        # leave Unclassified calls at 0, so the coverage summary needs its
+        # own line for that bucket instead of a bare zero. The label names
+        # the whole bucket (no matching cost rule OR unknown arrangement),
+        # matching the summary_unknown_kind note beneath it.
+        self.write_store([])
+        self.write_profiles([])
+        self.create_events([{"model": "m", "input_tokens": 1_000_000}],
+                           baseline_at=NOW - 40 * DAY)
+        self.create_state(1_000_000)
+        result = self.report()
+        summary = self.section(result, "report_coverage")
+        by_label = {line["label"]: line["value"] for line in summary["lines"]}
+        self.assertEqual(by_label["Unclassified calls"], "0")
+        self.assertEqual(by_label["Calls with unknown billing arrangement"], "1")
+        self.assertIn("Calls with unknown billing arrangement",
+                      result["markdown"])
+
+    def test_matched_unknown_kind_call_also_gets_the_coverage_line(self):
+        # A call matching a profile whose kind is unknown IS rule-matched,
+        # yet lands in the same bucket; the line must still appear (with
+        # the bucket-wide label) rather than claim no rule matched.
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([{"id": "mystery", "provider": "test",
+                              "kind": "unknown"}])
+        self.create_events([{"model": "m", "input_tokens": 1_000_000}],
+                           baseline_at=NOW - 40 * DAY)
+        self.create_state(1_000_000)
+        result = self.report()
+        summary = self.section(result, "report_coverage")
+        by_label = {line["label"]: line["value"] for line in summary["lines"]}
+        self.assertEqual(by_label["Unclassified calls"], "0")
+        self.assertEqual(by_label["Calls with unknown billing arrangement"], "1")
+
+    def test_no_cost_rule_line_absent_without_unknown_kind_calls(self):
+        section = D._report_coverage_section(
+            D.STRINGS["en"], "Last 7 days", covers=True, calls=3,
+            totals={"unpriced_calls": 0, "unpriced_tokens": 0},
+            billing={"unclassified_calls": 0, "unclassified_tokens": 0,
+                     "by_kind": {"api": {"calls": 3}}},
+            recording_since=None)
+        labels = [line["label"] for line in section["lines"]]
+        self.assertNotIn("Calls with unknown billing arrangement", labels)
+
+    def test_fee_notes_name_the_unknown_fee_accounts(self):
+        # Greptile PR #59 (29 Dec): the fee notes counted unknown-fee
+        # accounts without naming them; labels resolve through the
+        # accounts the fees section already receives.
+        headline = {
+            "fees_monthly_by_currency": [{"currency": "USD", "amount": 20.0}],
+            "fees_window_by_currency": [{"currency": "USD", "amount": 4.65}],
+            "usage_usd": None, "difference_usd": None, "status": "unavailable",
+        }
+        groups = [{"currency": "USD", "fee_complete": False,
+                   "window_fee_complete": False,
+                   "unknown_fee_accounts": ["test:mystery"],
+                   "unallocated_window_accounts": ["test:old"]}]
+        accounts = [{"account_id": "test:mystery", "label": "Mystery Label"},
+                    {"account_id": "test:old", "label": "Old Label"}]
+        section = D._fees_section(D.STRINGS["en"], "Last 7 days", headline,
+                                  True, 1, False, groups, accounts=accounts)
+        notes = " ".join(section["notes"])
+        self.assertIn("1 subscription fee(s) are unknown (Mystery Label)", notes)
+        self.assertIn("historical fee evidence is missing (Old Label)", notes)
+        profile = D._fees_section(D.STRINGS["en"], "Last 7 days", headline,
+                                  True, 1, False, groups, accounts=accounts,
+                                  profile_only=True)
+        profile_notes = " ".join(profile["notes"])
+        self.assertIn("1 subscription fee(s) are unknown (Mystery Label)",
+                      profile_notes)
+        self.assertIn("historical fee evidence is missing (Old Label)",
+                      profile_notes)
+        # Without account rows the account_id itself is named.
+        unnamed = D._fees_section(D.STRINGS["en"], "Last 7 days", headline,
+                                  True, 1, False, groups)
+        self.assertIn("are unknown (test:mystery)", " ".join(unnamed["notes"]))
+
+    def test_fee_note_names_empty_label_account_by_id_through_producer(self):
+        # CodeRabbit PR #245 thread 3: the economics producer used to
+        # substitute the provider family for an empty saved label, so an
+        # account saved without a label was named by family ("test")
+        # instead of its ID. This goes through the producer, not only
+        # the digest helper above.
+        plans = plans_doc(
+            {"id": "test.plus", "provider_family": "test", "name": "Test Plus",
+             "price": {"amount": 20.0, "currency": "USD", "period": "month"}},
+            {"id": "test.mystery", "provider_family": "test", "name": "Mystery",
+             "price": {"amount": None, "currency": "USD", "period": "month"}},
+        )
+        self.write_store([
+            account("test:known", "test", plan_id="test.plus"),
+            account("test:mystery", "test", plan_id="test.mystery", label=""),
+        ])
+        self.write_profiles([{"id": "cap", "provider": "test", "kind": "api",
+                              "allowance_usd": 10.0, "billing_cycle": {"day": 1}}])
+        self.create_events([{"model": "m", "input_tokens": 1_000_000}],
+                           baseline_at=NOW - 40 * DAY)
+        self.create_state(1_000_000)
+        result = self.report(plans=plans)
+        fees = self.section(result, "fees")
+        notes = " ".join(fees["notes"])
+        self.assertIn("1 subscription fee(s) are unknown (test:mystery)", notes)
+        self.assertNotIn("are unknown (test)", notes)
 
     def test_fees_section_reports_whether_subtotals_show_a_bound(self):
         headline = {
@@ -1451,18 +1571,20 @@ class Wp21ReportsClarityTests(DigestCase):
     # -- F43: each caveat is stated once -------------------------------------
 
     def test_value_section_keeps_no_theory_note(self):
+        # The slim legend carries no invoice disclaimer; the basis
+        # explanation lives in Help & FAQ (Fix 3, Greptile PR #59 22 Dec).
         self.priced_fixture()
         result = self.report()
         self.assertEqual(result["markdown"].count("theoretical public price"),
                          0)
-        self.assertEqual(result["markdown"].count("not invoices"), 1)
+        self.assertEqual(result["markdown"].count("not invoices"), 0)
 
     def test_fees_section_keeps_no_declaration_note(self):
         self.priced_fixture()
         result = self.report()
         fees = self.section(result, "fees")
         self.assertNotIn("not confirmed payments", " ".join(fees["notes"]))
-        self.assertEqual(result["markdown"].count("not confirmed payments"), 1)
+        self.assertEqual(result["markdown"].count("not confirmed payments"), 0)
 
     def test_spending_section_keeps_no_generic_basis_note(self):
         self.priced_fixture()

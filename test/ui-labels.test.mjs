@@ -689,7 +689,7 @@ test('every settings string exists in English and Chinese', () => {
     'aboutFaqHeading',
     'aboutMoreHeading', 'aboutFaqMismatchQ', 'aboutFaqMismatchA1', 'aboutFaqMismatchA2',
     'aboutFaqConnectionQ', 'aboutFaqConnectionA',
-    'aboutFaqEquivalentQ', 'aboutFaqEquivalentA', 'aboutFaqExpenditureQ', 'aboutFaqExpenditureA',
+    'aboutFaqEquivalentQ', 'aboutFaqEquivalentA', 'aboutFaqExpenditureQ', 'aboutFaqExpenditureA', 'aboutFaqExpenditureA2',
     'aboutFaqBenefitQ', 'aboutFaqBenefitA', 'aboutFaqCodexWritesQ', 'aboutFaqCodexWritesA1',
     'aboutFaqCodexWritesA2', 'aboutFaqAppServerQ', 'aboutFaqAppServerA1', 'aboutFaqAppServerA2',
     'aboutFaqAppServerPr1', 'aboutFaqAppServerPr2', 'aboutFaqAuxiliaryQ', 'aboutFaqAuxiliaryA',
@@ -758,6 +758,9 @@ test('every settings string exists in English and Chinese', () => {
   // The extended FAQ keeps owner financial terminology in both languages.
   assert.match(en.aboutFaqEquivalentA, /comparison price/)
   assert.match(en.aboutFaqExpenditureA, /estimate of actual spend/)
+  assert.match(en.aboutFaqExpenditureA2, /confirmed per-call charge/)
+  assert.match(en.aboutFaqExpenditureA2, /rate-based valuations/)
+  assert.match(zh.aboutFaqExpenditureA2, /已确认的逐次费用/)
   assert.match(en.aboutFaqBenefitA, /before write costs/)
   assert.match(en.aboutFaqBenefitA, /Theoretical net savings subtracts/)
   assert.match(zh.aboutFaqBenefitA, /理论净节省/)

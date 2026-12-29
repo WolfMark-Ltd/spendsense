@@ -81,8 +81,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "coverage_partial": "Partial — available history starts inside this window",
         "coverage_unobserved": "Unobserved — usage cannot be stated",
 
-        "summary_money_estimated": "API-equivalent value prices all recorded usage at catalogue rates; API expenditure is the estimated actual spend a paid membership does not cover. Both are valuations — not invoices, and not cash charged.",
-        "summary_money_confirmed": "Only provider-reported charges rest on confirmed per-call records; subscription fees are saved declarations, not confirmed payments.",
+        "summary_money_estimated": "API-equivalent value prices all recorded usage at catalogue rates; API expenditure is spend a paid membership does not cover.",
+        "summary_money_confirmed": "Provider-reported charges are confirmed per-call records; subscription fees are saved declarations.",
         "summary_complete": "Recording covers the full window and every recorded call is priced and classified.",
         "summary_unknown_kind": "{calls} call(s) have no matching cost rule or an unknown billing arrangement, so the extra-cash figure is incomplete; see {section} below.",
 
@@ -98,6 +98,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "label_incremental": "Extra cash (incremental) spending",
         "label_credits": "Credits consumed",
         "label_unvalued": "Unclassified calls",
+        "label_unknown_arrangement": "Calls with unknown billing arrangement",
         "label_unpriced_calls": "Unpriced calls",
         "label_provider_charges": "Provider-reported charges",
         "provider_charge_coverage": "({confirmed} of {calls} recorded calls confirmed)",
@@ -134,8 +135,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "note_billing_rules_unreadable": "Billing rules could not be read, so a match could not be checked for {calls} call(s); repair the rules file and retry.",
         "note_billing_reason_unknown": "{calls} call(s) are unclassified; the record does not say whether no rule matched or price/charge evidence was missing. Review both in Settings → Advanced billing rules.",
         "note_actual_not_recorded": "Actual provider charges are incomplete: some calls lack confirmed per-call records or complete recording coverage.",
-        "note_unknown_fee_accounts": "{count} subscription fee(s) are unknown; the known subtotal excludes them.",
-        "note_historical_fee_missing": "{count} current subscription fee(s) cannot be allocated to this window because historical fee evidence is missing; no effective date is inferred.",
+        "note_unknown_fee_accounts": "{count} subscription fee(s) are unknown ({names}); the known subtotal excludes them.",
+        "note_historical_fee_missing": "{count} current subscription fee(s) cannot be allocated to this window because historical fee evidence is missing ({names}); no effective date is inferred.",
         "note_no_calls_spending": "No calls were recorded in this window.",
         "note_fees_prorata": "Fees are allocated pro-rata to the reporting window.",
         "note_fx_converted": "Fees in {currency} were converted at {rate} USD per {currency}, dated {date} ({source}).",
@@ -222,8 +223,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "coverage_partial": "不完整——可用历史始于本周期内",
         "coverage_unobserved": "未覆盖——无法给出用量",
 
-        "summary_money_estimated": "API 等值按目录价估算全部已记录用量；API 支出是未被付费会员覆盖的估计实际支出。两者都不是账单，也不是实际扣款。",
-        "summary_money_confirmed": "只有服务商报告的费用基于已确认的逐次记录；订阅费用为已保存的声明，并非已确认付款。",
+        "summary_money_estimated": "API 等值按目录价格计算全部已记录用量；API 支出是付费会员未覆盖的支出。",
+        "summary_money_confirmed": "服务商报告的费用是已确认的逐次记录；订阅费用为已保存的声明。",
         "summary_complete": "记录覆盖整个周期，且所有已记录调用均已定价和分类。",
         "summary_unknown_kind": "有 {calls} 次调用没有匹配的费用规则或计费方式未知，因此额外现金数据不完整；详见下文“{section}”。",
 
@@ -239,6 +240,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "label_incremental": "额外现金（增量）支出",
         "label_credits": "消耗点数",
         "label_unvalued": "未分类调用",
+        "label_unknown_arrangement": "计费方式未知的调用",
         "label_unpriced_calls": "未定价调用",
         "label_provider_charges": "服务商报告的费用",
         "provider_charge_coverage": "（{calls} 次已记录调用中有 {confirmed} 次已确认）",
@@ -275,8 +277,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "note_billing_rules_unreadable": "无法读取计费规则，因此无法检查 {calls} 次调用是否匹配；请修复规则文件后重试。",
         "note_billing_reason_unknown": "有 {calls} 次调用未分类；现有记录无法说明是没有匹配规则，还是缺少价格/费用记录证据。请在“设置 → 高级计费规则”中检查两者。",
         "note_actual_not_recorded": "实际服务商费用不完整：部分调用缺少逐次确认记录，或记录未覆盖整个周期。",
-        "note_unknown_fee_accounts": "有 {count} 个订阅的费用未知；已知小计不包含这些费用。",
-        "note_historical_fee_missing": "有 {count} 个当前订阅费用因历史费用证据缺失而无法分配至本周期；未推断生效日期。",
+        "note_unknown_fee_accounts": "有 {count} 个订阅的费用未知（{names}）；已知小计不包含这些费用。",
+        "note_historical_fee_missing": "有 {count} 个当前订阅费用因历史费用证据缺失而无法分配至本周期（{names}）；未推断生效日期。",
         "note_no_calls_spending": "此周期内没有记录到调用。",
         "note_fees_prorata": "费用按比例分摊到报告周期。",
         "note_fx_converted": "{currency} 费用按每 {currency} {rate} 美元折算，日期为 {date}（来源：{source}）。",
@@ -497,7 +499,7 @@ def _ranked_table(S: Mapping[str, str], sid: str, heading: str, window_label: st
 
 def _value_section(S: Mapping[str, str], window_label: str, totals: Mapping[str, Any],
                    pricing: Mapping[str, Any], covers: bool, calls: int) -> dict[str, Any]:
-    # The theoretical-price basis lives in the coverage legend and the
+    # The theoretical-price basis lives in Help & FAQ and the
     # methodology; this section keeps only its figures.
     notes: list[str] = []
     if calls == 0 and not covers:
@@ -668,8 +670,16 @@ def _fees_section(S: Mapping[str, str], window_label: str,
     window = {str((e or {}).get("currency") or "unknown"): e
               for e in headline.get("fees_window_by_currency") or []}
     currencies = sorted(set(monthly) | set(window) | set(group_by_currency))
-    unknown_fee_accounts = 0
-    missing_window_accounts = 0
+    label_by_id = {}
+    for row in accounts or []:
+        if isinstance(row, dict) and row.get("account_id"):
+            label_by_id[row["account_id"]] = row.get("label") or row["account_id"]
+
+    def account_names(ids):
+        return ", ".join(str(label_by_id.get(aid, aid)) for aid in ids)
+
+    unknown_fee_ids: list[Any] = []
+    missing_window_ids: list[Any] = []
     fee_lower_bound = False
     for currency in currencies:
         group = group_by_currency.get(currency, {})
@@ -692,8 +702,12 @@ def _fees_section(S: Mapping[str, str], window_label: str,
             fee_lower_bound = True
         lines.append({"label": S["label_fees_window"].format(currency=currency),
                       "value": window_value})
-        unknown_fee_accounts += len(group.get("unknown_fee_accounts") or [])
-        missing_window_accounts += len(group.get("unallocated_window_accounts") or [])
+        for aid in group.get("unknown_fee_accounts") or []:
+            if aid not in unknown_fee_ids:
+                unknown_fee_ids.append(aid)
+        for aid in group.get("unallocated_window_accounts") or []:
+            if aid not in missing_window_ids:
+                missing_window_ids.append(aid)
     if not currencies:
         lines.extend([
             {"label": S["label_fees_monthly"].format(currency="USD"), "value": S["unknown"]},
@@ -701,10 +715,12 @@ def _fees_section(S: Mapping[str, str], window_label: str,
         ])
     if profile_only:
         notes = [S["note_fees_prorata"]]
-        if unknown_fee_accounts:
-            notes.append(S["note_unknown_fee_accounts"].format(count=unknown_fee_accounts))
-        if missing_window_accounts:
-            notes.append(S["note_historical_fee_missing"].format(count=missing_window_accounts))
+        if unknown_fee_ids:
+            notes.append(S["note_unknown_fee_accounts"].format(
+                count=len(unknown_fee_ids), names=account_names(unknown_fee_ids)))
+        if missing_window_ids:
+            notes.append(S["note_historical_fee_missing"].format(
+                count=len(missing_window_ids), names=account_names(missing_window_ids)))
         return {"id": "fees", "heading": S["heading_fees_profile"], "window": window_label,
                 "kind": "lines", "lines": lines, "notes": notes,
                 "fee_lower_bound": fee_lower_bound}
@@ -727,13 +743,15 @@ def _fees_section(S: Mapping[str, str], window_label: str,
             difference_shown = difference_text
     lines.append({"label": S["label_usage_value"], "value": usage_shown or S["unknown"]})
     lines.append({"label": S["label_difference"], "value": difference_shown or S["unknown"]})
-    # The saved-declaration basis lives in the coverage legend; the
+    # The saved-declaration basis lives in Help & FAQ; the
     # membership-value line keeps its own plain-English basis note.
     notes = [S["note_fees_prorata"], S["note_membership_basis"]]
-    if unknown_fee_accounts:
-        notes.append(S["note_unknown_fee_accounts"].format(count=unknown_fee_accounts))
-    if missing_window_accounts:
-        notes.append(S["note_historical_fee_missing"].format(count=missing_window_accounts))
+    if unknown_fee_ids:
+        notes.append(S["note_unknown_fee_accounts"].format(
+            count=len(unknown_fee_ids), names=account_names(unknown_fee_ids)))
+    if missing_window_ids:
+        notes.append(S["note_historical_fee_missing"].format(
+            count=len(missing_window_ids), names=account_names(missing_window_ids)))
     window_date = _iso_date(window_since)
     for currency in currencies:
         rate = (group_by_currency.get(currency) or {}).get("fx")
@@ -969,9 +987,11 @@ def _report_coverage_section(S: Mapping[str, str], window_label: str, *,
     unpriced_calls = totals.get("unpriced_calls") or 0
     unclassified_tokens = billing.get("unclassified_tokens") or 0
     unclassified_calls = billing.get("unclassified_calls") or 0
-    # Priced rows without a matching cost rule land in the unknown billing
-    # kind without raising the unclassified counters, so completeness also
-    # requires checking that bucket and the incremental-cash evidence basis.
+    # Rows whose billing arrangement stayed unknown (no matching cost rule,
+    # or a matched rule/account with an unknown arrangement) land in the
+    # unknown billing kind without raising the unclassified counters, so
+    # completeness also requires checking that bucket and the
+    # incremental-cash evidence basis.
     unknown_kind_calls = ((billing.get("by_kind") or {}).get("unknown") or {}).get("calls") or 0
     incremental = (billing.get("evidence") or {}).get("incremental_cash") or {}
     incremental_bound = (incremental.get("basis") == "unknown"
@@ -993,6 +1013,9 @@ def _report_coverage_section(S: Mapping[str, str], window_label: str, *,
         {"label": S["label_unvalued"],
          "value": S["unknown"] if unobserved else str(unclassified_calls)},
     ]
+    if unknown_kind_calls and not unobserved:
+        lines.append({"label": S["label_unknown_arrangement"],
+                      "value": str(unknown_kind_calls)})
     notes: list[str] = []
     if unobserved:
         notes.append(S["note_unknown"])

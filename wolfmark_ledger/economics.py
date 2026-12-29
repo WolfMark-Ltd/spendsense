@@ -791,7 +791,7 @@ def build_economics_report(
                             if item["route"] in by_route])
         if arrangement not in SUBSCRIPTION_ARRANGEMENTS:
             other_rows.append({
-                "account_id": aid, "label": account.get("label") or account.get("family"),
+                "account_id": aid, "label": account.get("label") or aid,
                 "family": account.get("family"), "arrangement": arrangement,
                 "plan_name": (plan or {}).get("name"),
                 "usage": usage, "attribution": {**routes, "note": attribution_note(routes["basis"])},
@@ -936,7 +936,7 @@ def build_economics_report(
             notes.append("No usage was observed for this subscription in this window.")
 
         subscription_rows.append({
-            "account_id": aid, "label": account.get("label") or account.get("family"),
+            "account_id": aid, "label": account.get("label") or aid,
             "family": account.get("family"), "arrangement": arrangement,
             "plan_id": account.get("plan_id"), "plan_name": (plan or {}).get("name"),
             "fee": {"amount": effective.get("amount"), "currency": currency,
