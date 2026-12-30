@@ -89,7 +89,11 @@ CREATE TABLE IF NOT EXISTS auxiliary_call_matches (
     summary_event_id  TEXT PRIMARY KEY NOT NULL,
     physical_event_id TEXT NOT NULL UNIQUE,
     aux_task          TEXT NOT NULL CHECK (aux_task IN ('moa_reference', 'moa_aggregator')),
-    matched_at        REAL NOT NULL
+    matched_at        REAL NOT NULL,
+    transferred_funding    TEXT,
+    transferred_debit_usd  REAL,
+    prior_funding          TEXT,
+    prior_debit_usd        REAL
 );
 """
 
@@ -189,6 +193,8 @@ _ADDITIVE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("call_class", "TEXT"),
     ("usage_reported", "INTEGER"),
     ("response_model", "TEXT"),
+    ("funding", "TEXT"),
+    ("debit_usd", "REAL"),
     ("project_path", "TEXT"),
     ("project_kind", "TEXT"),
 )
@@ -209,6 +215,14 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         if statement.strip():
             raise sqlite3.OperationalError("incomplete usage store schema")
         _add_missing_columns(conn)
+        match_columns = {row[1] for row in conn.execute(
+            'PRAGMA table_info("auxiliary_call_matches")').fetchall()}
+        for name, decl in (("transferred_funding", "TEXT"),
+                           ("transferred_debit_usd", "REAL"),
+                           ("prior_funding", "TEXT"),
+                           ("prior_debit_usd", "REAL")):
+            if name not in match_columns:
+                conn.execute(f'ALTER TABLE auxiliary_call_matches ADD COLUMN "{name}" {decl}')
         conn.execute("CREATE INDEX IF NOT EXISTS calls_class ON calls(session_id, call_class)")
         conn.execute("CREATE TABLE IF NOT EXISTS retention_reconciliation "
                      "(id INTEGER PRIMARY KEY CHECK(id=1), history_complete INTEGER NOT NULL, "
@@ -710,9 +724,66 @@ def erase_ledger(path: Optional[Path | str] = None) -> dict[str, Any]:
     return {"calls_deleted": calls_deleted, "removed": removed}
 
 
+def _merge_billing(previous, incoming):
+    """A zero or included callback alone cannot reverse a recorded charge."""
+    debit = incoming.get("debit_usd")
+    funding = incoming.get("funding")
+    if (previous["debit_usd"] or 0) > 0 and not debit:
+        debit = previous["debit_usd"]
+        if funding == "included":
+            funding = None
+    return {"funding": funding if funding is not None else previous["funding"],
+            "debit_usd": debit if debit is not None else previous["debit_usd"]}
+
+
+def _match_billing(physical, relation, incoming, *, physical_update=False):
+    # Keep each side independently reversible, even when one reports zero.
+    transferred, prior = {}, {}
+    for field in ("funding", "debit_usd"):
+        value = relation[f"transferred_{field}"] if relation is not None else None
+        transferred[field] = value
+        prior[field] = relation[f"prior_{field}"] if value is not None else physical[field]
+    if physical_update:
+        prior = _merge_billing(prior, incoming)
+    else:
+        transferred = _merge_billing(transferred, incoming)
+    return transferred, prior, _merge_billing(prior, transferred)
+
+
+def _late_billing(conn, record):
+    """Update evidence independently of any upgrade to the usage counters."""
+    row = conn.execute("""
+        SELECT p.funding, p.debit_usd, m.summary_event_id,
+               m.transferred_funding, m.transferred_debit_usd,
+               m.prior_funding, m.prior_debit_usd
+          FROM calls p LEFT JOIN auxiliary_call_matches m ON m.physical_event_id=p.event_id
+         WHERE p.event_id=?1 AND p.session_id=?2
+           AND (p.task_id=?3 OR p.task_id='' OR ?3='')
+           AND (p.turn_id=?4 OR p.turn_id='' OR ?4='')
+    """, (record["event_id"], record.get("session_id", ""), record.get("task_id", ""),
+          record.get("turn_id", ""))).fetchone()
+    if row is None:
+        return
+    if row["summary_event_id"] is not None:
+        _, prior, merged = _match_billing(row, row, record, physical_update=True)
+        conn.execute("UPDATE auxiliary_call_matches SET prior_funding=?, prior_debit_usd=? "
+                     "WHERE summary_event_id=?",
+                     (prior["funding"], prior["debit_usd"], row["summary_event_id"]))
+    else:
+        merged = _merge_billing(row, record)
+    # Retain newly learned scope so a later conflicting callback cannot
+    # reuse the same empty fields. Never replace an established identity.
+    conn.execute("""UPDATE calls SET funding=?, debit_usd=?,
+                    task_id=CASE WHEN task_id='' THEN ? ELSE task_id END,
+                    turn_id=CASE WHEN turn_id='' THEN ? ELSE turn_id END
+                    WHERE event_id=?""",
+                 (merged["funding"], merged["debit_usd"], record.get("task_id") or "",
+                  record.get("turn_id") or "", record["event_id"]))
+
+
 def record(record: dict[str, Any], path: Optional[Path | str] = None,
            state_db_path: Optional[Path | str] = None) -> bool:
-    """Insert one call. Duplicate event ids are ignored; a later good row upgrades a gap.
+    """Insert one call. Duplicates can enrich billing evidence or upgrade a usage gap.
 
     Raises :class:`WriteContended` instead of waiting when another thread
     holds the lock, and the writer takes no SQLite busy wait either, so hook
@@ -728,7 +799,9 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 """
                 SELECT m.physical_event_id, p.cache_read_reported, p.cache_write_reported,
                        p.input_tokens, p.output_tokens, p.cache_read_tokens,
-                       p.cache_write_tokens, p.reasoning_tokens, p.prompt_tokens, p.total_tokens
+                       p.cache_write_tokens, p.reasoning_tokens, p.prompt_tokens, p.total_tokens,
+                       m.transferred_funding, m.transferred_debit_usd,
+                       m.prior_funding, m.prior_debit_usd, p.funding, p.debit_usd
                   FROM auxiliary_call_matches AS m
                   JOIN calls AS p ON p.event_id=m.physical_event_id
                  WHERE m.summary_event_id=? AND p.session_id=? AND p.task_id=? AND p.turn_id=?
@@ -740,8 +813,9 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 ),
             ).fetchone()
             if matched is not None:
-                if (record.get("outcome") != "ok"
-                        or int(record.get("total_tokens") or 0) <= 0):
+                missing = record.get("outcome") == "missing_usage"
+                if not missing and (record.get("outcome") != "ok"
+                                    or int(record.get("total_tokens") or 0) <= 0):
                     conn.commit()
                     _secure_paths(Path(path) if path else event_db_path())
                     return False
@@ -749,7 +823,20 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     max(0, int(record.get(field) or 0)) for field in _MATCH_USAGE_FIELDS
                 )
                 saved_usage = tuple(int(matched[field] or 0) for field in _MATCH_USAGE_FIELDS)
-                if saved_usage != match_usage:
+                if not missing and saved_usage != match_usage:
+                    # Reopening undoes the billing transfer the match made:
+                    # restore the physical row's prior values for the fields
+                    # it transferred (never nulling independently recorded
+                    # evidence), and hand the transferred values to the
+                    # corrected summary when it carries none, so the debit
+                    # stays on exactly one row.
+                    summary, restored, _ = _match_billing(matched, matched, record)
+                    record = {**record, **summary}
+                    conn.execute(
+                        "UPDATE calls SET funding=?, debit_usd=? WHERE event_id=?",
+                        (restored["funding"], restored["debit_usd"],
+                         matched["physical_event_id"]),
+                    )
                     conn.execute(
                         "DELETE FROM auxiliary_call_matches "
                         "WHERE summary_event_id=? AND physical_event_id=?",
@@ -765,12 +852,30 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                         ) if value is not None
                     }
                     merged_flags[field] = next(iter(known_values)) if len(known_values) == 1 else None
+                # A repeated callback can also carry late billing evidence
+                # (the collector reaches this branch when its auxiliary
+                # lookup failed): merge it into the physical row and refresh
+                # the match's transfer metadata, keeping the priors from
+                # before the first transfer so a reopen stays correct.
+                transferred_values, prior_values, merged = _match_billing(matched, matched, record)
                 conn.execute(
-                    "UPDATE calls SET cache_read_reported=?, cache_write_reported=? "
+                    "UPDATE calls SET cache_read_reported=?, cache_write_reported=?, "
+                    "funding=COALESCE(?, funding), debit_usd=COALESCE(?, debit_usd) "
                     "WHERE event_id=?",
                     (
                         merged_flags["cache_read_reported"], merged_flags["cache_write_reported"],
+                        merged["funding"], merged["debit_usd"],
                         matched["physical_event_id"],
+                    ),
+                )
+                conn.execute(
+                    "UPDATE auxiliary_call_matches SET transferred_funding=?, "
+                    "transferred_debit_usd=?, prior_funding=?, prior_debit_usd=? "
+                    "WHERE summary_event_id=? AND physical_event_id=?",
+                    (
+                        transferred_values["funding"], transferred_values["debit_usd"],
+                        prior_values["funding"], prior_values["debit_usd"],
+                        str(record.get("event_id") or ""), matched["physical_event_id"],
                     ),
                 )
                 conn.commit()
@@ -785,8 +890,8 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 cache_write_tokens, reasoning_tokens, prompt_tokens, total_tokens,
                 error_type, status_code, recorded_at,
                 cache_read_reported, cache_write_reported, call_class, usage_reported,
-                project_path, project_kind
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                project_path, project_kind, funding, debit_usd
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 record["event_id"], record["ts"], record.get("started_at"),
@@ -806,11 +911,10 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 _tri_value(record.get("cache_write_reported")),
                 record.get("call_class"), _tri_value(record.get("usage_reported")),
                 record.get("project_path"), record.get("project_kind"),
+                record.get("funding"), record.get("debit_usd"),
             ),
         )
         inserted = cur.rowcount > 0
-        conn.commit()
-
         if not inserted and record.get("outcome") == "ok" and int(record.get("total_tokens") or 0) > 0:
             # A duplicate callback may carry the final usage after an earlier
             # missing-usage/error attempt with the same request id. F131: the
@@ -818,7 +922,7 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
             # carry no usage (verified against the installed dispatcher), so
             # the replaced row held zero tokens. If Hermes ever reports
             # partial usage on errors, revisit: error tokens would need
-            # adding, not replacing.
+            # adding, not replacing. Billing evidence is merged below.
             conn.execute(
                 """
                 UPDATE calls SET
@@ -852,7 +956,6 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     record["event_id"],
                 ),
             )
-            conn.commit()
         elif not inserted and record.get("outcome") != "ok":
             conn.execute(
                 """
@@ -877,7 +980,12 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     int(record.get("api_call_count") or 0),
                 ),
             )
-            conn.commit()
+
+        # Upgrade the scope first, then merge against the accepted identity
+        # in this same transaction. Successful rows retain their scope guard.
+        if not inserted and (record.get("funding") is not None or record.get("debit_usd") is not None):
+            _late_billing(conn, record)
+        conn.commit()
 
         _INSERTS_SINCE_PRUNE += 1
         if _INSERTS_SINCE_PRUNE >= PRUNE_EVERY:
@@ -925,7 +1033,7 @@ def reconcile_auxiliary_match(
         try:
             physical = conn.execute(
                 f"""
-                SELECT cache_read_reported, cache_write_reported
+                SELECT cache_read_reported, cache_write_reported, funding, debit_usd
                   FROM calls
                  WHERE event_id=? AND session_id=? AND task_id=? AND turn_id=?
                    AND aux_task=? AND outcome='ok' AND ({plain_exact})
@@ -941,7 +1049,7 @@ def reconcile_auxiliary_match(
                 SELECT session_id, task_id, turn_id, model, provider, aux_task, outcome,
                        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
                        reasoning_tokens, prompt_tokens, total_tokens,
-                       cache_read_reported, cache_write_reported
+                       cache_read_reported, cache_write_reported, funding, debit_usd
                   FROM calls WHERE event_id=?
                 """,
                 (summary_id,),
@@ -964,6 +1072,10 @@ def reconcile_auxiliary_match(
                     conn.rollback()
                     return False
 
+            # Combine summary callbacks before transferring their evidence
+            # to the physical call and removing the saved summary.
+            billing_values = _merge_billing(saved, summary) if saved is not None else summary
+
             known_values: dict[str, int | None] = {}
             for field in ("cache_read_reported", "cache_write_reported"):
                 values = {
@@ -975,8 +1087,9 @@ def reconcile_auxiliary_match(
                 known_values[field] = next(iter(values)) if len(values) == 1 else None
 
             relation = conn.execute(
-                "SELECT physical_event_id, aux_task FROM auxiliary_call_matches "
-                "WHERE summary_event_id=?",
+                "SELECT physical_event_id, aux_task, transferred_funding, "
+                "transferred_debit_usd, prior_funding, prior_debit_usd "
+                "FROM auxiliary_call_matches WHERE summary_event_id=?",
                 (summary_id,),
             ).fetchone()
             if relation is not None and (
@@ -984,14 +1097,35 @@ def reconcile_auxiliary_match(
                     or relation["aux_task"] != aux_task):
                 conn.rollback()
                 return False
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO auxiliary_call_matches (
-                    summary_event_id, physical_event_id, aux_task, matched_at
-                ) VALUES (?, ?, ?, ?)
-                """,
-                (summary_id, physical_id, aux_task, time.time()),
-            )
+            transferred_values, prior_values, billing_values = _match_billing(
+                physical, relation, billing_values)
+            if relation is None:
+                # OR IGNORE: another summary may already own this physical
+                # call (physical_event_id is unique); the ownership check
+                # below then returns False instead of raising here.
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO auxiliary_call_matches (
+                        summary_event_id, physical_event_id, aux_task, matched_at,
+                        transferred_funding, transferred_debit_usd,
+                        prior_funding, prior_debit_usd
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (summary_id, physical_id, aux_task, time.time(),
+                     transferred_values["funding"], transferred_values["debit_usd"],
+                     prior_values["funding"], prior_values["debit_usd"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE auxiliary_call_matches
+                       SET transferred_funding=?, transferred_debit_usd=?,
+                           prior_funding=?, prior_debit_usd=?
+                     WHERE summary_event_id=?
+                    """,
+                    (transferred_values["funding"], transferred_values["debit_usd"],
+                     prior_values["funding"], prior_values["debit_usd"], summary_id),
+                )
             relation = conn.execute(
                 "SELECT summary_event_id, aux_task FROM auxiliary_call_matches "
                 "WHERE physical_event_id=?",
@@ -1003,12 +1137,14 @@ def reconcile_auxiliary_match(
 
             updated = conn.execute(
                 f"""
-                UPDATE calls SET cache_read_reported=?, cache_write_reported=?
+                UPDATE calls SET cache_read_reported=?, cache_write_reported=?,
+                    funding=COALESCE(?, funding), debit_usd=COALESCE(?, debit_usd)
                  WHERE event_id=? AND session_id=? AND task_id=? AND turn_id=?
                    AND aux_task=? AND outcome='ok' AND ({plain_exact})
                 """,
                 (
                     known_values["cache_read_reported"], known_values["cache_write_reported"],
+                    billing_values["funding"], billing_values["debit_usd"],
                     physical_id, *scope, aux_task, *usage,
                 ),
             )
@@ -1045,6 +1181,7 @@ def query_calls(
     since: float,
     until: float,
     now: Optional[float] = None,
+    accounts: Optional[list] = None,
 ) -> list[dict[str, Any]]:
     retained_since = max(float(since), _retention_cutoff(time.time() if now is None else float(now)))
     if retained_since >= until:
@@ -1056,7 +1193,12 @@ def query_calls(
         ).fetchall()
     except sqlite3.Error as exc:
         raise LedgerUnavailable(f"could not query usage calls: {exc}") from exc
-    return [dict(row) for row in rows]
+    calls = [dict(row) for row in rows]
+    if calls and __package__:
+        from .gateway import annotate
+        annotate(conn, calls, retained_since, _retention_cutoff(time.time() if now is None else now),
+                 accounts=accounts)
+    return calls
 
 
 def recording_info(conn: Optional[sqlite3.Connection], *, now: Optional[float] = None) -> dict[str, Any]:

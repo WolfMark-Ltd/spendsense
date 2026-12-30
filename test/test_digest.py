@@ -884,9 +884,9 @@ class DigestFeesCoverageTests(DigestCase):
         result = self.report()
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
-        self.assertEqual(by_label["Estimated API value attributed to memberships"], "—")
+        self.assertEqual(by_label["Membership API value"], "—")
         self.assertEqual(
-            by_label["Estimated value comparison (API-equivalent minus fees)"], "—")
+            by_label["API value − usage spend − membership fees"], "—")
         # The declared fee is known independently of usage coverage.
         fee_line = next(line["value"] for line in fees["lines"] if "USD" in line["label"])
         self.assertNotEqual(fee_line, "—")
@@ -902,7 +902,7 @@ class DigestFeesCoverageTests(DigestCase):
         result = self.report()
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
-        self.assertEqual(by_label["Estimated API value attributed to memberships"], "$0.00")
+        self.assertEqual(by_label["Membership API value"], "$0.00")
         for value in by_label.values():
             self.assertNotIn("≥", value, value)
         self.assertTrue(any("No calls were recorded" in note for note in fees["notes"]))
@@ -962,7 +962,7 @@ class DigestFeesCoverageTests(DigestCase):
         result = self.report()
         fees = self.section(result, "fees")
         text = " ".join(f"{line['label']} {line['value']}" for line in fees["lines"])
-        self.assertIn("Estimated API value attributed to memberships $5.00", text)
+        self.assertIn("Membership API value $5.00", text)
         self.assertNotIn("≥", text)
 
     def test_fees_lower_bound_when_attributed_scope_partly_priced(self):
@@ -975,10 +975,10 @@ class DigestFeesCoverageTests(DigestCase):
         result = self.report()
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
-        self.assertEqual(by_label["Estimated API value attributed to memberships"], "$5.00")
+        self.assertEqual(by_label["Membership API value"], "$5.00")
         # The prorated fee changes with the calendar month; assert the signed
         # financial figure and absence of a coverage prefix, not a date-bound amount.
-        self.assertRegex(by_label["Estimated value comparison (API-equivalent minus fees)"],
+        self.assertRegex(by_label["API value − usage spend − membership fees"],
                          r"^[+-]?\$\d+\.\d{2}$")
         summary = self.section(result, "report_coverage")
         self.assertFalse(any("lower bounds" in note.lower() for note in summary["notes"]))
@@ -992,7 +992,7 @@ class DigestFeesCoverageTests(DigestCase):
         result = self.report()
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
-        self.assertEqual(by_label["Estimated API value attributed to memberships"], "$2.00")
+        self.assertEqual(by_label["Membership API value"], "$2.00")
         # The bound comes from the recording gap, not missing prices: the
         # coverage summary states it, so the fees section stays silent.
         self.assertFalse(any("lower bound" in note.lower() for note in fees["notes"]),
@@ -1020,7 +1020,7 @@ class DigestFeesCoverageTests(DigestCase):
         result = self.report()
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
-        self.assertEqual(by_label["Estimated API value attributed to memberships"], "$6.00")
+        self.assertEqual(by_label["Membership API value"], "$6.00")
 
     def test_fees_unknown_is_localised(self):
         self.write_store([account("test:default", "test", plan_id="test.plus")])
@@ -1030,7 +1030,7 @@ class DigestFeesCoverageTests(DigestCase):
         result = self.report(lang="zh")
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
-        self.assertEqual(by_label["归因至会员的估计 API 价值"], "—")
+        self.assertEqual(by_label["会员 API 价值"], "—")
         summary = self.section(result, "report_coverage")
         self.assertTrue(any("无法给出用量" in note for note in summary["notes"]),
                         summary["notes"])
@@ -1519,14 +1519,11 @@ class Wp21ReportsClarityTests(DigestCase):
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
         # Same transmitted figure as before, under the owner-approved label.
-        self.assertEqual(by_label["Estimated API value attributed to memberships"],
+        self.assertEqual(by_label["Membership API value"],
                          "$5.00")
         notes = " ".join(fees["notes"])
-        self.assertIn("What this usage would cost at API rates", notes)
-        self.assertIn("not a bill, and not cash saved", notes)
-        self.assertIn("attributed to subscriptions by route", notes)
-        self.assertIn("overage beyond included allowances is not split out",
-                      notes)
+        self.assertNotIn("not cash saved", notes)
+        self.assertIn("API value − usage spend − membership fees", result["markdown"])
         self.assertNotIn("Attributed usage value", result["markdown"])
 
     def test_membership_value_withheld_without_a_subscription(self):
@@ -1541,7 +1538,7 @@ class Wp21ReportsClarityTests(DigestCase):
         result = self.report()
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
-        self.assertEqual(by_label["Estimated API value attributed to memberships"],
+        self.assertEqual(by_label["Membership API value"],
                          "—")
         spending = self.section(result, "spending")
         metered = {line["label"]: line["value"]
@@ -1554,7 +1551,7 @@ class Wp21ReportsClarityTests(DigestCase):
         result = self.report(lang="zh")
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
-        self.assertEqual(by_label["归因至会员的估计 API 价值"], "$5.00")
+        self.assertEqual(by_label["会员 API 价值"], "$5.00")
         spending = self.section(result, "spending")
         metered = {line["label"]: line["value"]
                    for line in spending["lines"]}
@@ -1850,7 +1847,7 @@ class Wp21FxAndConfidenceTests(DigestCase):
         self.assertNotIn("predates this reporting window", notes)
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
         self.assertNotEqual(
-            by_label["Estimated value comparison (API-equivalent minus fees)"],
+            by_label["API value − usage spend − membership fees"],
             "—")
         self.assertIn("dated 2026-10-29 (ECB)", result["markdown"])
 
@@ -1887,7 +1884,7 @@ class Wp21FxAndConfidenceTests(DigestCase):
         fees = self.section(result, "fees")
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
         self.assertEqual(
-            by_label["Estimated value comparison (API-equivalent minus fees)"],
+            by_label["API value − usage spend − membership fees"],
             "—")
         self.assertNotIn("were converted",
                          " ".join(fees["notes"]))
@@ -1944,7 +1941,7 @@ class Wp21FxAndConfidenceTests(DigestCase):
         by_label = {line["label"]: line["value"] for line in fees["lines"]}
         self.assertEqual(by_label["Known monthly fees (USD)"], "$20.00/mo")
         self.assertTrue(
-            by_label["Estimated value comparison (API-equivalent minus fees)"]
+            by_label["API value − usage spend − membership fees"]
             .startswith("-$"))
         self.assertIn("fully observed window", result["markdown"])
 
@@ -2032,9 +2029,9 @@ class Wp21FxAndConfidenceTests(DigestCase):
         self.create_state(0)
         result = self.report()
         notes = " ".join(self.section(result, "fees")["notes"])
-        self.assertIn("treat the comparison as theoretical on observed usage",
+        self.assertNotIn("treat the comparison as theoretical on observed usage",
                       notes)
-        self.assertIn("theoretical", result["markdown"])
+        self.assertTrue(self.section(result, "fees")["theoretical"])
 
     def test_aged_fx_rate_qualifies_the_export(self):
         # F117: an over-30-day rate still converts, but the export marks
@@ -2061,7 +2058,8 @@ class Wp21FxAndConfidenceTests(DigestCase):
         result = self.report(plans=self.gbp_plans(),
                              catalogue=self.two_provider_book(), fx_file=fx)
         notes = " ".join(self.section(result, "fees")["notes"])
-        self.assertIn("treat the converted comparison as indicative", notes)
+        self.assertTrue(self.section(result, "fees")["fx_aged"])
+        self.assertNotIn("treat the converted comparison as indicative", notes)
 
     def test_partial_report_keeps_the_aged_fx_warning(self):
         # F117: a partial report with an aged rate carries both the generic
@@ -2086,8 +2084,10 @@ class Wp21FxAndConfidenceTests(DigestCase):
         result = self.report(plans=self.gbp_plans(),
                              catalogue=self.two_provider_book(), fx_file=fx)
         notes = " ".join(self.section(result, "fees")["notes"])
-        self.assertIn("treat the comparison as approximate", notes)
-        self.assertIn("treat the converted comparison as indicative", notes)
+        self.assertEqual(self.section(result, "fees")["comparison_status"], "partial")
+        self.assertNotIn("treat the comparison as approximate", notes)
+        self.assertTrue(self.section(result, "fees")["fx_aged"])
+        self.assertNotIn("treat the converted comparison as indicative", notes)
 
     def test_unattributed_gap_qualifies_the_export(self):
         # F116 audit: every paid account shows usage, but unattributed
@@ -2104,7 +2104,8 @@ class Wp21FxAndConfidenceTests(DigestCase):
         self.create_state(0)
         result = self.report()
         notes = " ".join(self.section(result, "fees")["notes"])
-        self.assertIn("covers attributed usage only and stays theoretical",
+        self.assertTrue(self.section(result, "fees")["unattributed_gap"])
+        self.assertNotIn("covers attributed usage only and stays theoretical",
                       notes)
 
     def test_zero_use_notes_in_chinese(self):

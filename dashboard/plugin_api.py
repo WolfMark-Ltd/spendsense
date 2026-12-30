@@ -57,14 +57,14 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-VERSION = "0.7.9"
+VERSION = "0.7.10"
 
 #: Pairing level between the two halves of one release. A ``VERSION`` string
 #: alone does not establish build compatibility; this integer is what a Desktop
 #: bundle can act on. Bump it in the same commit as any backend change the UI
 #: relies on, and raise
 #: ``REQUIRED_BACKEND_CONTRACT`` in ``desktop/plugin.js`` to match.
-API_CONTRACT = 5
+API_CONTRACT = 6
 
 _REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 

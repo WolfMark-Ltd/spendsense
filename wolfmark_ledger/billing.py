@@ -484,6 +484,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     write_bases: set[str] = set()
     confirmed_total = 0.0
     confirmed_calls = 0
+    included_known_calls = 0
     api_priced = 0
     api_priced_tokens = 0
     api_unpriced_tokens = 0
@@ -499,6 +500,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     # Kinds resolved from the memberships are arrangement evidence in their own
     # right: the credits and extra-cash legs are attributable without any cost
     # rule, and a route with a known kind is never "unknown arrangement".
+    credits_partial = False
+    gateway_estimate = False
     evidence_configured = profile_configured or bool(route_kinds)
     excluded_out_of_cycle = 0
     excluded_invalid_cycle = 0
@@ -517,6 +520,13 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         when = _epoch(row.get("last_seen"))
         profile, source = select(profiles, row.get("provider", ""), row.get("model", ""), when,
                                  account=row.get("account"))
+        gateway = row.get("_gateway") or {}
+        if gateway:
+            credits_partial |= bool(gateway.get("allowance_unknown"))
+            gateway_estimate |= bool(row.get("_gateway_estimate"))
+            evidence_configured = True
+            if gateway["route"] != "payg":
+                profile, source = None, "gateway"
         if profile and profile.get("billing_cycle") is not None:
             bounds = cycle_bounds(profile, None)  # the current cycle, not the row's own month
             if bounds is None:
@@ -572,6 +582,11 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         # stays unknown until a price or a provider charge exists. The
         # aggregate publishes the same zero for these rows, so both consumers
         # agree on which calls the figure covers.
+        if gateway:
+            route_included = gateway["route"] == "included"
+            route_kind = "unknown" if gateway["route"] == "unknown" else "api"
+        if provider_cost is not None and provider_cost > 0:
+            route_included = False
         zero_usage = zero_usage_row(row)
         # A native effective rate is pricing evidence in its own right: a call
         # the catalogue cannot price at list is still metered at the
@@ -665,8 +680,21 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
                                 else row.get("usage_reported")))
         if route_included or kind == "subscription_included" or exp_basis == "included":
             # Included usage: no additional expenditure; the allowance value
-            # consumed stays visible as the credits figure only.
+            # consumed stays visible as the credits figure only. Charge
+            # evidence is accumulated independently of that accounting: a
+            # recorded zero debit is confirmed evidence, not missing
+            # evidence, and an included classification without a debit is
+            # a known zero either way.
+            if metered_evidence is not None:
+                confirmed_total += metered_evidence
+                confirmed_calls += 1
+            elif not gateway.get("assumed"):
+                # Only evidence-backed included classifications are known
+                # zeros; wallet-inferred coverage stays an estimate.
+                included_known_calls += 1
             metered_row, incremental_row, credit_row = 0.0, 0.0, api_arith
+            if gateway:
+                credit_row = gateway.get("allowance_usd")
         elif metered_evidence is not None:
             # A provider-reported debit outranks any estimate.
             confirmed_total += metered_evidence
@@ -708,6 +736,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
                 incremental_row = max(0.0, (metered_row or 0.0) - allowance) \
                     if kind == "api" or (profile or {}).get("overage_paid") else 0.0
 
+        if gateway and metered_row is None:
+            unknown_seen = True
         model_allowances = (profile or {}).get("allowances")
         model_allowances = model_allowances if isinstance(model_allowances, dict) else {}
         cumulative_scope = bool(profile and profile.get("overage_paid") and (
@@ -740,6 +770,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         bucket["metered_usd"] += metered_row or 0.0
         bucket["incremental_usd"] += incremental_row or 0.0
         bucket["credits_usd"] += credit_row or 0.0
+        if gateway.get("allowance_unknown"):
+            bucket["credits_partial"] = True
         bucket["tokens"] += row.get("_tokens") or 0
         bucket["calls"] += 1
         label = f"{source}:{(profile or {}).get('id', 'hermes')}"
@@ -779,6 +811,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     for bucket in by_kind.values():
         for key in ("api_equivalent_usd", "metered_usd", "incremental_usd", "credits_usd"):
             bucket[key] = round(bucket[key], 6)
+        if bucket.get("credits_partial") and not bucket["credits_usd"]:
+            bucket["credits_usd"] = None
 
     return {
         "presentation": mode,
@@ -790,11 +824,13 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         # coverage is "no estimate", not a measured $0.00.
         "metered_calls": metered_rows,
         "metered_partial": metered_partial,
+        "gateway_estimate": gateway_estimate,
         "metered_price_missing": missing_metered_price,
         "native_write_total_assumed": "assumed" in write_bases,
         "native_write_total_tested": "tested" in write_bases,
         "incremental_usd": final_incremental,
-        "credits_consumed_usd": round(credits, 6),
+        "credits_consumed_usd": round(credits, 6) if credits or not credits_partial else None,
+        "credits_partial": credits_partial,
         # Reserved legacy fields in raw analytics. Memberships is the only fee
         # source; /billing/summary supplies its independent fee evidence.
         "subscription_fees_usd": 0.0,
@@ -816,6 +852,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
             "provider_reported": {"usd": round(confirmed_total, 6) if confirmed_calls else None,
                                   "basis": "confirmed" if confirmed_calls else "none",
                                   "calls": confirmed_calls,
+                                  "included_calls": included_known_calls,
                                   "source": "provider request history" if confirmed_calls
                                             else "no provider-reported charge recorded for these calls"},
             "api_equivalent": {"usd": final_api,
@@ -831,7 +868,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
                                    "scope": "same rows used for api_equivalent_usd",
                                }},
             "credits_consumed": {"usd": round(credits, 6) if evidence_configured and credits else None,
-                                 "basis": "inferred" if credits else "none",
+                                 "partial": credits_partial,
+                                 "basis": "inferred" if credits else "unknown" if credits_partial else "none",
                                  "source": "membership arrangement assumption, not provider-confirmed deduction"},
             "incremental_cash": {"usd": final_incremental if evidence_configured else None,
                                  # Unknown-kind rows contribute a forced zero, so any

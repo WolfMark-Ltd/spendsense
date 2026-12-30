@@ -144,6 +144,206 @@ class EraseTests(StoreLifecycleCase):
                 ["after-erase"],
             )
 
+    def test_auxiliary_match_preserves_saved_summary_billing_evidence(self) -> None:
+        now = time.time()
+        physical = _record("aux:billing-match", now, tokens=120)
+        physical.update(
+            model="served-model", provider="served-provider", aux_task="moa_aggregator",
+            input_tokens=100, output_tokens=20, prompt_tokens=100, total_tokens=120,
+        )
+        summary = _record("main:billing-match", now, tokens=120)
+        summary.update(
+            model="moa-preset", provider="moa", input_tokens=100,
+            output_tokens=20, prompt_tokens=100, total_tokens=120,
+            funding="credits", debit_usd=0.12,
+        )
+        store.record(physical, path=self.db)
+        store.record(summary, path=self.db)
+        summary_argument = dict(summary)
+        summary_argument.pop("funding")
+        summary_argument.pop("debit_usd")
+
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], summary_argument, "moa_aggregator", path=self.db,
+        ))
+
+        with closing(sqlite3.connect(self.db)) as conn:
+            rows = conn.execute(
+                "SELECT event_id, funding, debit_usd, total_tokens FROM calls"
+            ).fetchall()
+        self.assertEqual(rows, [(physical["event_id"], "credits", 0.12, 120)])
+
+    def test_successful_duplicate_merges_only_billing(self):
+        row = _record("main:late", time.time())
+        store.record(row, path=self.db)
+        for evidence, expected in (
+            ({"funding": "included", "debit_usd": 0}, ("included", 0)),
+            ({}, ("included", 0)),
+            ({"funding": "payg", "debit_usd": .12}, ("payg", .12)),
+            ({"debit_usd": 0}, ("payg", .12)),
+        ):
+            self.assertFalse(store.record(dict(row, total_tokens=200, **evidence), path=self.db))
+            with closing(sqlite3.connect(self.db)) as conn:
+                result = conn.execute("SELECT total_tokens, funding, debit_usd FROM calls").fetchall()
+            self.assertEqual(result, [(100, *expected)])
+
+    def test_matched_zero_keeps_physical_debit_even_when_late(self):
+        for late in (False, True):
+            physical = dict(_record(f"aux:{late}", time.time()), aux_task="moa_aggregator")
+            charged = dict(physical, funding="payg", debit_usd=.12)
+            summary = dict(_record(f"main:{late}", time.time()), funding="included", debit_usd=0)
+            store.record(physical if late else charged, path=self.db)
+            self.assertTrue(store.reconcile_auxiliary_match(
+                physical["event_id"], summary, "moa_aggregator", path=self.db))
+            if late:
+                store.record(charged, path=self.db)
+            store.record(summary, path=self.db)
+            with closing(sqlite3.connect(self.db)) as conn:
+                self.assertEqual(conn.execute("SELECT funding, debit_usd FROM calls WHERE event_id=?",
+                                             (physical["event_id"],)).fetchone(), ("payg", .12))
+            store.record(_record(summary["event_id"], time.time(), 110), path=self.db)
+            with closing(sqlite3.connect(self.db)) as conn:
+                self.assertEqual(dict(conn.execute("SELECT event_id, debit_usd FROM calls WHERE event_id IN (?,?)",
+                                                  (physical["event_id"], summary["event_id"]))),
+                                 {physical["event_id"]: .12, summary["event_id"]: 0})
+
+    def test_reopened_match_restores_prior_billing_and_keeps_one_debit(self) -> None:
+        now = time.time()
+        physical = _record("aux:reopen", now, tokens=100)
+        physical.update(model="served-model", provider="served-provider",
+                        aux_task="moa_aggregator", debit_usd=0.05)
+        summary = _record("main:reopen", now, tokens=100)
+        summary.update(model="moa-preset", provider="moa",
+                       funding="payg", debit_usd=0.12)
+        store.record(physical, path=self.db)
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], summary, "moa_aggregator", path=self.db))
+        with closing(sqlite3.connect(self.db)) as conn:
+            row = conn.execute("SELECT funding, debit_usd FROM calls").fetchone()
+        self.assertEqual(row, ("payg", 0.12))
+
+        corrected = _record("main:reopen", now, tokens=110)
+        corrected.update(model="moa-preset", provider="moa")
+        self.assertTrue(store.record(corrected, path=self.db))
+
+        with closing(sqlite3.connect(self.db)) as conn:
+            rows = dict(conn.execute(
+                "SELECT event_id, debit_usd FROM calls").fetchall())
+            total = conn.execute(
+                "SELECT SUM(debit_usd) FROM calls").fetchone()[0]
+        # The physical row's independent $0.05 is restored, the transferred
+        # $0.12 moves to the corrected summary, and nothing is double counted.
+        self.assertEqual(rows[physical["event_id"]], 0.05)
+        self.assertEqual(rows[summary["event_id"]], 0.12)
+        self.assertAlmostEqual(total, 0.17)
+
+    def test_matched_fallback_merges_late_billing_evidence(self) -> None:
+        now = time.time()
+        physical = _record("aux:late-billing", now, tokens=100)
+        physical.update(model="served-model", provider="served-provider",
+                        aux_task="moa_aggregator")
+        summary = _record("main:late-billing", now, tokens=100)
+        summary.update(model="moa-preset", provider="moa")
+        store.record(physical, path=self.db)
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], summary, "moa_aggregator", path=self.db))
+
+        repeated = dict(summary, funding="payg", debit_usd=0.12)
+        self.assertFalse(store.record(repeated, path=self.db))
+        with closing(sqlite3.connect(self.db)) as conn:
+            row = conn.execute(
+                "SELECT funding, debit_usd FROM calls WHERE event_id=?",
+                (physical["event_id"],)).fetchone()
+        self.assertEqual(row, ("payg", 0.12))
+
+        corrected = _record("main:late-billing", now, tokens=110)
+        corrected.update(model="moa-preset", provider="moa")
+        self.assertTrue(store.record(corrected, path=self.db))
+        with closing(sqlite3.connect(self.db)) as conn:
+            rows = dict(conn.execute(
+                "SELECT event_id, debit_usd FROM calls").fetchall())
+            total = conn.execute(
+                "SELECT SUM(debit_usd) FROM calls").fetchone()[0]
+        self.assertIsNone(rows[physical["event_id"]])
+        self.assertEqual(rows[summary["event_id"]], 0.12)
+        self.assertAlmostEqual(total, 0.12)
+
+    def test_second_summary_claiming_a_matched_physical_returns_false(self) -> None:
+        now = time.time()
+        physical = _record("aux:owned", now, tokens=100)
+        physical.update(model="served-model", provider="served-provider",
+                        aux_task="moa_aggregator")
+        first = _record("main:first", now, tokens=100)
+        first.update(model="moa-preset", provider="moa")
+        second = _record("main:second", now, tokens=100)
+        second.update(model="moa-preset", provider="moa")
+        store.record(physical, path=self.db)
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], first, "moa_aggregator", path=self.db))
+        self.assertFalse(store.reconcile_auxiliary_match(
+            physical["event_id"], second, "moa_aggregator", path=self.db))
+        with closing(sqlite3.connect(self.db)) as conn:
+            owner = conn.execute(
+                "SELECT summary_event_id FROM auxiliary_call_matches "
+                "WHERE physical_event_id=?", (physical["event_id"],)).fetchone()
+        self.assertEqual(owner, (first["event_id"],))
+
+    def test_repeated_match_refreshes_transfer_metadata_before_reopen(self) -> None:
+        now = time.time()
+        physical = _record("aux:repeat", now, tokens=100)
+        physical.update(model="served-model", provider="served-provider",
+                        aux_task="moa_aggregator")
+        summary = _record("main:repeat", now, tokens=100)
+        summary.update(model="moa-preset", provider="moa")
+        store.record(physical, path=self.db)
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], summary, "moa_aggregator", path=self.db))
+        repeated = dict(summary, funding="payg", debit_usd=0.12)
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], repeated, "moa_aggregator", path=self.db))
+
+        corrected = _record("main:repeat", now, tokens=110)
+        corrected.update(model="moa-preset", provider="moa",
+                         funding="payg", debit_usd=0.12)
+        self.assertTrue(store.record(corrected, path=self.db))
+
+        with closing(sqlite3.connect(self.db)) as conn:
+            rows = dict(conn.execute(
+                "SELECT event_id, debit_usd FROM calls").fetchall())
+            total = conn.execute(
+                "SELECT SUM(debit_usd) FROM calls").fetchone()[0]
+        self.assertIsNone(rows[physical["event_id"]])
+        self.assertEqual(rows[summary["event_id"]], 0.12)
+        self.assertAlmostEqual(total, 0.12)
+
+    def test_auxiliary_match_current_summary_billing_precedes_saved_summary(self) -> None:
+        now = time.time()
+        physical = _record("aux:billing-precedence", now, tokens=120)
+        physical.update(
+            model="served-model", provider="served-provider", aux_task="moa_aggregator",
+            input_tokens=100, output_tokens=20, prompt_tokens=100, total_tokens=120,
+        )
+        summary = _record("main:billing-precedence", now, tokens=120)
+        summary.update(
+            model="moa-preset", provider="moa", input_tokens=100,
+            output_tokens=20, prompt_tokens=100, total_tokens=120,
+            funding="credits", debit_usd=0.12,
+        )
+        store.record(physical, path=self.db)
+        store.record(summary, path=self.db)
+        current_summary = dict(summary, funding="payg", debit_usd=0.34)
+
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], current_summary, "moa_aggregator", path=self.db,
+        ))
+
+        with closing(sqlite3.connect(self.db)) as conn:
+            row = conn.execute(
+                "SELECT funding, debit_usd FROM calls WHERE event_id=?",
+                (physical["event_id"],),
+            ).fetchone()
+        self.assertEqual(row, ("payg", 0.34))
+
     @unittest.skipIf(os.name == "nt", "symlink creation needs privilege on Windows")
     def test_symlinked_store_erasure_fails_closed(self) -> None:
         target = self.dir / "actual.db"

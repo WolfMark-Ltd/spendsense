@@ -27,8 +27,60 @@ def plans_path() -> Path:
     return CATALOGUE_PATH
 
 
+def _with_metered_plans(book: Mapping[str, Any]) -> dict[str, Any]:
+    """Add local metering capabilities *after* feed validation and selection.
+
+    Keep the validated catalogue intact. A published entry supersedes its
+    built-in fallback, including when the publisher retires it.
+    """
+    from .token_pass import PLANS
+
+    names = {
+        "commandcode.moat-monthly": ("MOAT Monthly", 10, "month"),
+        "commandcode.moat-annual": ("MOAT Annual", 60, "year"),
+        "vercel.token-pass-basic": ("Token Pass Basic", PLANS["vercel.token-pass-basic"]["monthly_usd"], "month"),
+        "vercel.token-pass-plus": ("Token Pass Plus", PLANS["vercel.token-pass-plus"]["monthly_usd"], "month"),
+        "vercel.token-pass-legacy": ("Token Pass Legacy", None, "month"),
+    }
+    additions = []
+    existing = mem.plan_index(book)
+    for key, (name, amount, period) in names.items():
+        if key in existing:
+            continue
+        family = mem.METERED_PLANS[key]
+        vercel = family == "vercel"
+        terms = PLANS.get(key)
+        windows = []
+        if terms:
+            windows.append({"id": "monthly", "label": "Monthly", "kind": "calendar", "scope": "account"})
+            if terms["window_hours"]:
+                hours = terms["window_hours"]
+                windows.append({"id": "five-hour", "label": f"{hours}h", "duration_minutes": hours * 60,
+                                "kind": "first_request", "scope": "account"})
+        additions.append({
+            "id": key, "provider_family": family, "route_slugs": [family], "name": name,
+            "kind": "credits" if vercel else "subscription", "access": {"provider_api": True},
+            "price": {"amount": amount, "currency": "USD", "period": period},
+            "entitlements": {"windows": windows},
+            "verification": {"status": "verified" if amount is not None else "unverified",
+                             "checked_at": "2026-12-30",
+                             "source_id": "vercel-token-pass" if vercel else "commandcode-moat"},
+        })
+    if not additions:
+        return dict(book)
+    local = mem.load_plan_catalogue({"catalogue_version": "metered-2026-12-30", "plans": additions})
+    sources = list(book.get("sources") or [])
+    for key, url in (("vercel-token-pass", "https://vercel.com/docs/ai-gateway/token-pass"),
+                     ("commandcode-moat", "https://commandcode.ai/pricing")):
+        if not any(source.get("id") == key for source in sources):
+            sources.append({"id": key, "url": url, "retrieved_at": "2026-12-30"})
+    return {**book, "sources": sources, "local_plan_ids": [p["id"] for p in additions],
+            "plans": [*book["plans"], *local["plans"]]}
+
+
 def load_plans(path: Optional[Path | str] = None) -> dict[str, Any]:
-    return mem.load_plan_catalogue(Path(path) if path else plans_path())
+    book = mem.load_plan_catalogue(Path(path) if path else plans_path())
+    return book if path else _with_metered_plans(book)
 
 
 def _select_book(catalogue, settings: Mapping[str, Any],
@@ -82,7 +134,9 @@ def active_catalogue(catalogue: Optional[Mapping[str, Any]] = None, *,
     """
     settings = news_mod.load_settings(news_mod.settings_path(data_dir))
     central = live.load_cache(live.cache_path(data_dir))
-    return _select_book(catalogue, settings, central)
+    book, source = _select_book(catalogue, settings, central)
+    # Keep the live feed's reported totals separate from local capabilities.
+    return (_with_metered_plans(book) if source == "live" else book), source
 
 
 def _plan_for(account: Mapping[str, Any], catalogue: Mapping[str, Any]) -> Optional[dict[str, Any]]:
@@ -103,8 +157,13 @@ def account_card(account: Mapping[str, Any], catalogue: Mapping[str, Any],
     route" from "the read failed" without guessing, and neither is zero usage.
     """
     custom = mem.custom_plan_view(account)
-    selected_id = str(account.get("plan_id") or "")
-    plan = custom if custom and custom.get("id") == selected_id else _plan_for(account, catalogue)
+    selection = mem.plan_at(account, at)
+    selected_id = str(selection.get("plan_id") or "")
+    plan = custom if custom and custom.get("id") == selected_id else _plan_for(selection, catalogue)
+    if plan and selected_id in mem.METERED_PLANS:
+        start = selection["plan_effective_from"]
+        plan = {**plan, "effective": {"effective_from": start},
+                "billing_cycle": {**(plan.get("billing_cycle") or {}), "anchor_day": mem.metered_anchor(selection)[0]}}
     native = mem.native_usage(snapshot, account, at=at)
     fee = mem.resolve_fee(account, catalogue, at=at)
     arrangement = str(account.get("route_arrangement") or mem.billing_arrangement(account))
@@ -125,7 +184,7 @@ def account_card(account: Mapping[str, Any], catalogue: Mapping[str, Any],
     # Nous Portal OAuth uses its Hermes subscription; separate API keys use
     # metered credits. An account slot does not establish which credential it has.
     eligible, excluded = mem.selectable_plans(catalogue, family, requires_api=family != "nous")
-    if custom:
+    if custom and not account.get("plan_effective_from"):
         eligible = [*eligible, custom]
     # One snapshot serves a whole family: plan guidance must not read another
     # account's label, nor an anonymous reading's. native_usage already made
@@ -274,7 +333,7 @@ def fee_summary_payload(*, path: Optional[Path | str] = None,
             "account_id": account.get("id"),
             "label": account.get("label") or account.get("family"),
             "family": account.get("family"),
-            "plan_id": account.get("plan_id"),
+            "plan_id": mem.plan_at(account, at).get("plan_id"),
             "plan_name": (card.get("plan") or {}).get("name"),
             "amount": float(amount),
             "currency": currency,

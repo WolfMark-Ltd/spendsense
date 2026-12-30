@@ -228,7 +228,7 @@ class ComparisonTests(EconomicsCase):
         expected = round(2.0 - self.windowed(20.0, result), 6)
         self.assertAlmostEqual(headline["difference_usd"], expected)
         self.assertGreater(headline["difference_usd"], -18.0)
-        self.assertIn("Estimated value comparison", headline["difference_label"])
+        self.assertEqual(headline["difference_label"], "API value − usage spend − membership fees")
         row = result["accounts"][0]
         self.assertEqual(row["status"], "ok")
         self.assertEqual(row["monthly_equivalent"], {"amount": 20.0, "currency": "USD"})
@@ -341,7 +341,7 @@ class ComparisonTests(EconomicsCase):
                        if row["currency"] == "USD")
         self.assertIsNone(monthly["amount"])
 
-    def test_headline_withholds_difference_when_any_fee_unknown(self):
+    def test_headline_compares_only_matched_accounts_when_a_fee_is_unknown(self):
         # One priced subscription plus one without a fee: the headline must
         # not present a complete-looking comparison over a silent subset.
         self.anchor_coverage()
@@ -357,11 +357,12 @@ class ComparisonTests(EconomicsCase):
                              "input_tokens": 1_000_000}])
         result = self.report(days=30, trend_months=0, plans=bare)
         headline = result["headline"]
-        self.assertEqual(headline["status"], "unavailable")
-        self.assertIsNone(headline["difference_usd"])
+        self.assertEqual(headline["status"], "partial")
+        self.assertAlmostEqual(headline["difference_usd"], 2 - self.windowed(20, result), places=6)
+        self.assertEqual(headline["comparison"]["value_usd"], 2)
         self.assertTrue(any("1 subscription(s) have no fee" in note
                             for note in headline["notes"]))
-        # Observed usage is still reported; only the comparison is withheld.
+        # Observed usage is still reported; the comparison uses only the priced account.
         self.assertEqual(headline["usage_usd"], 4.0)
 
     def test_api_only_usage_cannot_manufacture_a_saving(self):
@@ -646,6 +647,20 @@ class ComparisonTests(EconomicsCase):
                         row["notes"])
         self.assertEqual(result["headline"]["status"], "partial")
 
+    def test_unavailable_sibling_preserves_known_group_difference(self):
+        self.anchor_coverage()
+        plans = plans_doc(*[{"id": family + ".plus", "provider_family": family, "name": family,
+                             "price": {"amount": 20, "currency": "USD", "period": "month"}}
+                            for family in ("test", "other")])
+        self.write_store([account("a", "test", plan_id="test.plus"),
+                          account("b", "other", plan_id="other.plus")])
+        self.create_events([{"ts": NOW-100, "input_tokens": 1000000},
+                            {"ts": NOW-90, "provider": "other", "model": "missing", "input_tokens": 500}])
+        result = self.report(days=30, trend_months=0, plans=plans)
+        group = result["groups"][0]
+        self.assertEqual(group["status"], "partial")
+        self.assertAlmostEqual(group["difference_usd"], 2 - self.windowed(20, result), places=6)
+
     def test_single_unpriced_token_survives_rounded_coverage(self):
         self.anchor_coverage()
         self.write_store([account("a", "test", plan_id="test.plus")])
@@ -857,8 +872,8 @@ class CurrencyTests(EconomicsCase):
                                round(2.0 - self.windowed(20.0, result), 6))
         self.assertIsNone(by_id["gbp"]["difference_usd"])
         self.assertEqual(by_id["gbp"]["status"], "unavailable")
-        self.assertIsNone(headline["difference_usd"])
-        self.assertEqual(headline["status"], "unavailable")
+        self.assertEqual(headline["difference_usd"], by_id["usd"]["difference_usd"])
+        self.assertEqual(headline["status"], "partial")
         groups = {g["currency"]: g for g in result["groups"]}
         self.assertAlmostEqual(groups["USD"]["difference_usd"],
                                round(2.0 - self.windowed(20.0, result), 6))
@@ -922,7 +937,8 @@ class CurrencyTests(EconomicsCase):
         group = next(group for group in result["groups"] if group["currency"] == "USD")
         codes = [entry["code"] for entry in group["note_codes"]]
         self.assertFalse(result["coverage"]["recording_covers_window"])
-        self.assertEqual(group["status"], "unavailable")
+        self.assertEqual(group["status"], "partial")
+        self.assertIsNotNone(group["difference_usd"])
         self.assertIn("econ_group_window_history_missing", codes)
         self.assertIn("econ_group_insufficient_history", codes)
         self.assertTrue(any("historical fee evidence is missing" in note for note in group["notes"]))
@@ -1327,9 +1343,9 @@ class EconomicsWindowScanTests(EconomicsCase):
         seen = []
         real = store.query_calls
 
-        def wrapped(conn, *, since, until, now=None):
+        def wrapped(conn, *, since, until, now=None, accounts=None):
             seen.append((since, until))
-            return real(conn, since=since, until=until, now=now)
+            return real(conn, since=since, until=until, now=now, accounts=accounts)
 
         with patch.object(store, "query_calls", wrapped):
             result = self.report(days=30, trend_months=0)

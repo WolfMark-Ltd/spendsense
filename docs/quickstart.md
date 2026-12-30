@@ -2,7 +2,7 @@
 
 Get from zero to your first usage reading in about fifteen minutes. This guide covers installing SpendSense from Hermes Desktop, confirming it works, reading your first figures, and keeping your data safe.
 
-SpendSense is an independent open-source plugin by WolfMark Ltd (not an official Nous Research product). Current source is version `0.7.9` and is installable from [GitHub](https://github.com/WolfMark-Ltd/spendsense); what has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) (the declared source version may be newer than the latest published release), and it is not yet listed in the Hermes Plugin Catalog. Back up your Hermes profile data before installing or upgrading, and report problems as [GitHub issues](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose).
+SpendSense is an independent open-source plugin by WolfMark Ltd (not an official Nous Research product). Current source is version `0.7.10` and is installable from [GitHub](https://github.com/WolfMark-Ltd/spendsense); what has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) (the declared source version may be newer than the latest published release), and it is not yet listed in the Hermes Plugin Catalog. Back up your Hermes profile data before installing or upgrading, and report problems as [GitHub issues](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose).
 
 ## Before you install
 
@@ -114,6 +114,18 @@ SpendSense never shows unknown as zero. Each label is an instruction:
 | Not recorded | The evidence does not exist for this period. | For actual charges, nothing to fix — Hermes supplied no per-call billed debits, so SpendSense shows an estimate or Not recorded rather than guessing. For backend usage, check you are on the installed profile. |
 
 A dash means unknown or unavailable, never zero. Zeros appear only where recording genuinely observed nothing.
+
+## CommandCode MOAT and Vercel Token Pass
+
+In Memberships, discover accounts, select Subscription, choose the plan and save its effective date. Dates start at midnight UTC. A later change appends a dated selection. Use API only for ordinary pay-as-you-go. Costs shows the allowance, API-equivalent value and estimated expenditure separately. Fees retain their original payment period.
+
+**CommandCode.** Choose MOAT independently of GOAT. The [membership](https://commandcode.ai/pricing) costs $10 monthly or $60 annually ($5 monthly equivalent) and includes no credits. Personal calls to the [inference endpoint](https://commandcode.ai/docs/moat) consume credits without allowance windows. On other endpoints a personal credit route needs evidence. An organisation charge never qualifies. A missing funding signal cannot demonstrate GOAT exhaustion.
+
+The [member rate overlay](https://commandcode.ai/moat/models) starts on 30 December 2026 and has a one-month local review horizon. It covers selected GLM and DeepSeek text models. Missing prices use the catalogue estimate where available and carry a missing-rate flag. Stale prices remain labelled estimates. Gross saving uses the CommandCode catalogue value at report time less observed debit or estimated credit use. Net saving also subtracts the allocated fee. A top-up adds no second expense. The text hooks lack reliable image counts, sizes and image-specific token buckets. Image generation cannot be reconstructed from text counters.
+
+**Vercel.** [Basic and Plus](https://vercel.com/docs/ai-gateway/token-pass) share one wallet per team, weighted by model. The $5 Basic pass permits 20% of the wallet in five hours from first use. The $20 Plus pass has no short window. For example, $10 of DeepSeek off-peak value and $20 of GLM 5.3 value each consume one full Basic five-hour window. DeepSeek always meters at off-peak rates even when the direct API equivalent doubles. The [legacy plan](https://vercel.com/changelog/token-pass-now-starts-at-5-for-up-to-100-in-tokens) has separate, unspecified terms.
+
+Local replay can miss other team members, provider failovers, routing surcharges and activity outside retention. Check the Token Pass tab for actual balances. A successful standard-key fallback is metered separately. A restricted key can reject requests instead. Missing counters, an ambiguous boundary request or an unobserved prorated upgrade can leave the remaining allowance unknown. A provider debit overrides an estimate. Compare the same account, time range and request set when reconciling provider records.
 
 ## Enter or repair billing dates
 

@@ -18,7 +18,7 @@ const Badge = noop, Button = noop, Codicon = noop, SegmentedControl = noop, Tip 
 const cn = (...values) => values.filter(Boolean).join(' ')
 const host = { state: { connectionId: atom(null), profile: atom('default'), gateway: atom('connected'), focusedSessionId: atom(null), focusedStoredSessionId: atom(null), focusedSessionProfile: atom('default'), focusedUsage: atom(null) }, notify() {}, navigate() {}, request: async () => null }
 const gatewayActivationEpoch = () => 1
-const useEffect = noop, useRef = initial => ({ current: initial }), useState = initial => [initial, noop]
+const useEffect = noop, useRef = initial => ({ current: initial }), useState = initial => globalThis.cardState?.(initial) ?? [initial, noop]
 const queryClient = { fetchQuery: async query => query.queryFn(), invalidateQueries: async () => {} }
 const usePluginI18n = () => (key, ...args) => {
   const entry = I18N[globalThis.compatibilityLanguage || 'en'][key]
@@ -499,9 +499,9 @@ test('the halves shipped by one revision declare a compatible contract', () => {
   assert.ok(Number.isInteger(declared) && declared > 0,
     'dashboard/plugin_api.py must declare API_CONTRACT')
   assert.ok(T.DESKTOP_CONTRACT > 0 && T.REQUIRED_BACKEND_CONTRACT > 0)
-  assert.equal(declared, 5)
-  assert.equal(T.DESKTOP_CONTRACT, 5)
-  assert.equal(T.REQUIRED_BACKEND_CONTRACT, 5)
+  assert.equal(declared, 6)
+  assert.equal(T.DESKTOP_CONTRACT, 6)
+  assert.equal(T.REQUIRED_BACKEND_CONTRACT, 6)
   // The release that ships this bundle must accept its own pair. Raising the
   // requirement without the backend, or the backend without the requirement,
   // is the mistake this catches.
@@ -619,5 +619,34 @@ test('a mismatched pair renders recovery instructions, not the bare banner', () 
   } finally {
     T.$backendCompatibility.set(previousCompatibility)
     restoreGlobals(globals)
+  }
+})
+
+
+test('conditional plan selection previews require an explicit start and never save on change', () => {
+  try {
+    for (const [family, id] of [['vercel', 'vercel.token-pass-plus'], ['commandcode-moat', 'commandcode.moat-annual']]) {
+      const account = { id: family, family, rev: 'v1', effective_arrangement: 'subscription', quota: {}, fee: {} }
+      let state = null
+      globalThis.cardState = () => [state, next => { state = next }]
+      const actions = []
+      const render = () => allNodes(T.MembershipCard({
+        account, accounts: [account], plans: [], busy: '', onAction: (...args) => actions.push(args)
+      }))
+      const save = () => render().find(node => node.props.children === en('memSavePlan'))
+      render().find(node => node.props['data-nav'] === 'plan').props.onChange({ target: { value: id } })
+      assert.equal(save().props.disabled, true)
+      const date = render().find(node => node.props.label === en('memEffectiveFrom'))
+      assert.equal(date.props.value, '')
+      date.props.onChange('2026-12-22')
+      assert.deepEqual(actions, [])
+      assert.equal(save().props.disabled, false)
+      save().props.onClick()
+      assert.deepEqual(actions, [['plan', account, id, '2026-12-22']])
+      account.rev = 'v2'
+      assert.equal(save(), undefined)
+    }
+  } finally {
+    delete globalThis.cardState
   }
 })

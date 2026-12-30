@@ -248,7 +248,8 @@ def _paid_entitlement(account: Mapping[str, Any], catalogue: Mapping[str, Any] |
     plan_id = str(account.get("plan_id") or "").strip()
     custom = mem.custom_plan_view(account)
     plan = custom if custom and custom.get("id") == plan_id else mem.plan_index(catalogue).get(plan_id)
-    if plan and plan.get("billing_arrangement") == "free_tier":
+    if (account.get("plan_effective_from") or plan_id in mem.METERED_PLANS
+            or (plan and plan.get("billing_arrangement") == "free_tier")):
         return False
     # Ask what the fee was at ``at`` without letting the account's CURRENT
     # saved arrangement rewrite history: resolve_fee reports no fee for a
@@ -294,7 +295,8 @@ def paid_membership(account: Mapping[str, Any], catalogue: Mapping[str, Any] | N
     plan_id = str(account.get("plan_id") or "").strip()
     custom = mem.custom_plan_view(account)
     plan = custom if custom and custom.get("id") == plan_id else mem.plan_index(catalogue).get(plan_id)
-    if plan and plan.get("billing_arrangement") == "free_tier":
+    if (account.get("plan_effective_from") or plan_id in mem.METERED_PLANS
+            or (plan and plan.get("billing_arrangement") == "free_tier")):
         return False
     fee = mem.resolve_fee(account, catalogue, at)
     amount = (fee.get("effective") or {}).get("amount")
@@ -466,6 +468,26 @@ def account_route_arrangement(account: Mapping[str, Any], route_store: Mapping[s
         return "invalid"
     arrangements = {str(item.get("arrangement") or "unconfirmed") for item in states}
     return next(iter(arrangements)) if len(arrangements) == 1 else "mixed" if arrangements else mem.billing_arrangement(account)
+
+
+def metered_arrangement(account, route_store, at):
+    """First setup can date a metered plan before the editor was opened."""
+    arrangement = account_route_arrangement(account, route_store, at)
+    if arrangement != "unconfirmed" or not account.get("plan_effective_from"):
+        return arrangement
+    if mem.plan_at(account, at).get("plan_id") not in mem.METERED_PLANS:
+        return arrangement
+    # Infer only the original unconfirmed baseline leading directly into
+    # subscription. Explicit PAYG, cancellation and stale ownership win.
+    slugs = account.get("route_slugs") or []
+    for slug in slugs:
+        entry = (route_store.get("routes") or {}).get(slug.strip().lower())
+        if not entry or not _route_revision_at(entry, at).get("baseline"):
+            return arrangement
+        first = min(entry["history"], key=lambda r: mem._epoch(r["effective_from"]), default=None)
+        if not first or first["arrangement"] != "subscription":
+            return arrangement
+    return "subscription" if slugs else arrangement
 
 
 def set_account_arrangement(account_id: str, arrangement: str, *, if_rev: str,
@@ -945,6 +967,18 @@ def save_account(account: Mapping[str, Any], path: Optional[Path | str] = None,
                 raise MembershipConflict("conflict: this membership changed since you loaded it; reload before saving")
             position = next(i for i, a in enumerate(accounts)
                             if str(a.get("id")) == str(account.get("id")))
+        # Append under the same revision lock as the account. A preview,
+        # fee edit or echoed card cannot rewrite the dates of earlier tiers.
+        prior = existing or {}
+        history = prior.get("plan_revisions", [])
+        if account.get("plan_revisions", []) != history:
+            raise ValueError("plan history is managed by the membership store")
+        start = prior.get("plan_effective_from")
+        if start and (prior.get("plan_id"), start) != (account.get("plan_id"), account.get("plan_effective_from")):
+            if (account.get("plan_effective_from") or "") < start:
+                raise ValueError("plan effective date precedes the latest selection")
+            revision = {"plan_id": prior.get("plan_id"), "effective_from": start}
+            account = {**account, "plan_revisions": [*history, revision]}
         bound_identity = (seat_entry is not None and seat_entry["identity"] in (None, "")
                           and account.get("identity") not in (None, ""))
         if bound_identity:

@@ -22,7 +22,6 @@ const LAYOUT_STRINGS = {
     seeAttention: /1 issue needs attention/, blocker: /Add a dated user-supplied/,
     feeAction: /Set or confirm this account’s subscription fee/,
     moneyFee: /GBP 20\.00 fees in window/, moneyUsage: /\$0\.00 usage/,
-    verdict: /Partial evidence: .* in known fees vs .* of attributed usage/,
     fixHint: /Only problems you can resolve appear here/,
     history: /Continue recording before comparing/,
     unavailable: /A cache rate is unavailable/ },
@@ -34,7 +33,7 @@ const LAYOUT_STRINGS = {
     seeAttention: /1 个问题需要注意/, blocker: /添加注明日期的.*汇率/,
     feeAction: /设置或确认此账户的订阅费用/,
     moneyFee: /GBP 20\.00 窗口内费用/, moneyUsage: /\$0\.00 用量/,
-    verdict: /部分证据/, fixHint: /此处仅显示您可以解决的问题/,
+    fixHint: /此处仅显示您可以解决的问题/,
     history: /延长记录时间后再比较/,
     unavailable: /缓存费率不可用/ },
 }
@@ -109,8 +108,7 @@ const name=new URLSearchParams(location.search).get('case');if(name){document.bo
         assert.doesNotMatch(layout.attention, expected.unavailable, `${id} keeps unavailable evidence out of attention`)
         assert.match(layout.logText, expected.history, `${id} keeps history in the blocker log`)
         assert.match(layout.logText, expected.unavailable, `${id} keeps unavailable evidence in the blocker log`)
-        assert.equal(layout.verdict, 'partial', `${id} narrates the partial comparison`)
-        assert.match(layout.verdictText, expected.verdict, `${id} scopes known fees and usage`)
+        assert.equal(layout.verdict, undefined, id + ' omits evidence verdicts')
         assert.deepEqual(layout.seeAttention.length, 1, `${id} links the unavailable group to attention`)
         assert.match(layout.seeAttention[0], expected.seeAttention, `${id} counts the group issues`)
         assert.match(layout.groupMoney, expected.moneyFee, `${id} keeps the supported fee figure`)
@@ -133,7 +131,6 @@ const name=new URLSearchParams(location.search).get('case');if(name){document.bo
       assert.notEqual(result.interactions.nestedChevron.content, 'none', `${lang}: nested account lists show a chevron`)
       assert.equal(result.interactions.summaryClickCloses, true, `${lang}: clicking the heading closes the disclosure`)
       assert.equal(result.interactions.summaryClickReopens, true, `${lang}: clicking the heading reopens it`)
-      assert.equal(result.interactions.verdictLinkFocusesHeading, true, `${lang}: the partial verdict links to the attention heading`)
       if (lang === 'en') {
         assert.notEqual(result.layouts[0].background, result.layouts[2].background, 'dark and light host fills differ')
         assert.notEqual(result.layouts[0].foreground, result.layouts[2].foreground, 'dark and light text colours differ')

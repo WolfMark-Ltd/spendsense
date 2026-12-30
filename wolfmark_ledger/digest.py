@@ -97,6 +97,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "label_metered": "API expenditure",
         "label_incremental": "Extra cash (incremental) spending",
         "label_credits": "Credits consumed",
+        "gateway_limit": "Limit",
         "label_unvalued": "Unclassified calls",
         "label_unknown_arrangement": "Calls with unknown billing arrangement",
         "label_unpriced_calls": "Unpriced calls",
@@ -104,9 +105,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "provider_charge_coverage": "({confirmed} of {calls} recorded calls confirmed)",
         "label_fees_monthly": "Known monthly fees ({currency})",
         "label_fees_window": "Fees in window ({currency})",
-        "label_usage_value": "Estimated API value attributed to memberships",
-        "label_difference": "Estimated value comparison (API-equivalent minus fees)",
-        "note_membership_basis": "What this usage would cost at API rates — not a bill, and not cash saved. Usage is attributed to subscriptions by route; any overage beyond included allowances is not split out.",
+        "label_usage_value": "Membership API value",
+        "label_components": "Comparison amounts",
+        "label_difference": "API value − usage spend − membership fees",
         "label_recording_since": "Recording since",
         "label_recording_last": "Last recorded call",
         "label_attributed": "Attributed tokens",
@@ -146,11 +147,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "note_fee_zero_use_contrib": ", contributing {amount} to the comparison",
         "note_fee_window_missing_complete": "Account {label}: no usage was attributed to this account in the fully observed window. Its {monthly} fee is known but cannot be allocated to this window because historical fee evidence is missing, so it enters neither the window fee total nor the comparison.",
         "note_fee_window_missing_partial": "Account {label}: no usage was attributed to this account, but recording does not cover the full window, so usage may be unrecorded rather than unused. Its {monthly} fee is known but cannot be allocated to this window because historical fee evidence is missing, so it enters neither the window fee total nor the comparison.",
-        "note_partial_comparison": "Some inputs are partial, so treat the comparison as approximate.",
-        "note_theoretical_comparison": "A paid subscription shows no observed usage while unattributed usage exists; treat the comparison as theoretical on observed usage, not a verdict on value.",
-        "note_unattributed_comparison": "Unattributed or ambiguous usage exists; the comparison covers attributed usage only and stays theoretical until it is attributed.",
-        "note_fx_aged_comparison": "An FX rate over 30 days old was used; treat the converted comparison as indicative, not definitive.",
-        "note_unavailable_comparison": "Comparison unavailable: fees, coverage or rates are missing.",
         "note_unattributed": "Usage on routes no account claims stays unattributed.",
         "note_ambiguous": "Usage on routes claimed by more than one account is counted once and attributed to nobody.",
         "note_allowance_current": "Allowance status is current, not windowed: it reflects saved manual marks and configured cost-rule values for the present cycle, when available.",
@@ -239,6 +235,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "label_metered": "API 支出",
         "label_incremental": "额外现金（增量）支出",
         "label_credits": "消耗点数",
+        "gateway_limit": "上限",
         "label_unvalued": "未分类调用",
         "label_unknown_arrangement": "计费方式未知的调用",
         "label_unpriced_calls": "未定价调用",
@@ -246,9 +243,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "provider_charge_coverage": "（{calls} 次已记录调用中有 {confirmed} 次已确认）",
         "label_fees_monthly": "已知月度费用（{currency}）",
         "label_fees_window": "周期内费用（{currency}）",
-        "label_usage_value": "归因至会员的估计 API 价值",
-        "label_difference": "估计价值对比（API 等值减费用）",
-        "note_membership_basis": "这是该用量按 API 价格计算的价值——不是账单，也不是实际省下的现金。用量按路由归因至订阅；超出包含额度的部分未单独拆分。",
+        "label_usage_value": "会员 API 价值",
+        "label_components": "对比金额",
+        "label_difference": "API 价值 − 用量支出 − 会员费",
         "label_recording_since": "记录开始",
         "label_recording_last": "最近记录",
         "label_attributed": "已归因 token",
@@ -288,11 +285,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "note_fee_zero_use_contrib": "，在对比中占 {amount}",
         "note_fee_window_missing_complete": "{label} 账号：在完整覆盖的周期内没有用量归因至本账号。其 {monthly} 费用已知，但因历史费用证据缺失而无法分配至本周期，因此既不计入周期费用小计，也不进入对比。",
         "note_fee_window_missing_partial": "{label} 账号：没有用量归因至本账号，但记录未覆盖整个周期，因此用量可能只是未被记录而非未使用。其 {monthly} 费用已知，但因历史费用证据缺失而无法分配至本周期，因此既不计入周期费用小计，也不进入对比。",
-        "note_partial_comparison": "部分输入数据不完整，请将对比视为近似值。",
-        "note_theoretical_comparison": "某付费订阅无已观测用量，但存在未归属用量；请将对比视为基于已观测用量的理论比较，而非价值结论。",
-        "note_unattributed_comparison": "存在未归属或多归属用量；对比仅覆盖已归属用量，在完成归属前保持为理论比较。",
-        "note_fx_aged_comparison": "使用了超过 30 天的汇率；请将折算后的对比视为参考，而非确定性结论。",
-        "note_unavailable_comparison": "无法对比：缺少费用、覆盖率或汇率数据。",
         "note_unattributed": "无人认领路由上的用量保持未归因。",
         "note_ambiguous": "多人认领路由上的用量只计数一次，不归因给任何人。",
         "note_allowance_current": "额度状态为当前状态而非历史区间数据：有数据时，状态依据已保存的手动标记和当前周期内配置费用规则的计算值。",
@@ -553,16 +545,19 @@ def _spending_section(S: Mapping[str, str], window_label: str,
     evidence = billing.get("evidence") or {}
     provider_reported = evidence.get("provider_reported") or {}
     confirmed_calls = provider_reported.get("calls") or 0
+    # Included calls are known zeros: they cover the charge figure without
+    # debit evidence, exactly as the desktop coverage check counts them.
+    covered_calls = confirmed_calls + (provider_reported.get("included_calls") or 0)
     provider_charge = (provider_reported.get("usd")
                        if provider_reported.get("basis") == "confirmed"
                        and confirmed_calls > 0 else None)
     provider_charge_value = _money(provider_charge) or S["unknown"]
-    if provider_charge is not None and (confirmed_calls < calls or not covers):
+    if provider_charge is not None and (covered_calls < calls or not covers):
         provider_charge_value += " " + S["provider_charge_coverage"].format(
-            confirmed=confirmed_calls, calls=calls)
+            confirmed=covered_calls, calls=calls)
     provider_line = {"label": S["label_provider_charges"],
                      "value": provider_charge_value}
-    if calls == 0 or confirmed_calls < calls or not covers:
+    if calls == 0 or covered_calls < calls or not covers:
         notes.append(S["note_actual_not_recorded"])
     excluded = billing.get("excluded_out_of_cycle") or 0
     scope = S["spending_cycle"] if excluded else window_label
@@ -621,10 +616,23 @@ def _spending_section(S: Mapping[str, str], window_label: str,
          "value": stated((evidence.get("credits_consumed") or {}).get("usd"))},
         provider_line,
     ]
+    entries = (billing.get("memberships") or {}).values()
+    for detail in (item for entry in entries for item in entry.get("generations", [entry])):
+        name = "MOAT" if detail["plan_id"].startswith("commandcode.") else "Token Pass"
+        if detail.get("effective_from"):
+            tier = detail["plan_id"].rsplit("-", 1)[-1].title()
+            name += " " + tier + " · " + detail["effective_from"]
+        amount = stated(detail["spend_usd"])
+        lines.append({"label": f"{name} · {S['label_metered']}", "value": amount})
+        for window in detail.get("windows", []):
+            used = stated(window["used"] if window["used"] is not None else window.get("known_used"))
+            separator = " / " if window["used"] is not None else f" · {S['gateway_limit']} "
+            lines.append({"label": f"{name} · {window['label']}",
+                          "value": used + separator + stated(window["limit"])})
     if (lines[1]["value"] == S["unknown"]
             or incremental.get("basis") == "unknown") and not partial:
         notes.append(S["note_cash_unknown"])
-    if lines[2]["value"] == S["unknown"] and not partial:
+    if lines[2]["value"] == S["unknown"] and not partial and not billing.get("credits_partial"):
         notes.append(S["note_credits_unknown"])
     if unvalued:
         # Billing classification reasons stay with the figures they qualify.
@@ -742,10 +750,12 @@ def _fees_section(S: Mapping[str, str], window_label: str,
             difference_text = _signed_money(headline.get("difference_usd"))
             difference_shown = difference_text
     lines.append({"label": S["label_usage_value"], "value": usage_shown or S["unknown"]})
+    comparison = headline.get("comparison")
+    if comparison and difference_shown is not None:
+        lines.append({"label": S["label_components"], "value": " − ".join(
+            _money(comparison[key]) for key in ("value_usd", "spend_usd", "fees_usd"))})
     lines.append({"label": S["label_difference"], "value": difference_shown or S["unknown"]})
-    # The saved-declaration basis lives in Help & FAQ; the
-    # membership-value line keeps its own plain-English basis note.
-    notes = [S["note_fees_prorata"], S["note_membership_basis"]]
+    notes = []
     if unknown_fee_ids:
         notes.append(S["note_unknown_fee_accounts"].format(
             count=len(unknown_fee_ids), names=account_names(unknown_fee_ids)))
@@ -803,26 +813,12 @@ def _fees_section(S: Mapping[str, str], window_label: str,
         notes.append(S[key].format(label=label, contrib=contrib))
     if calls == 0 and covers:
         notes.append(S["note_no_calls_spending"])
-    # Fee-account notes stay with the subtotals they qualify.
-    status = headline.get("status")
-    if status == "partial":
-        notes.append(S["note_partial_comparison"])
-    elif status != "ok":
-        notes.append(S["note_unavailable_comparison"])
-    # F116/F117: independent of the status branch above — a partial report
-    # can also carry an aged rate or a quiet subscription, and the export
-    # states figures, never a worth-it verdict, so each gate lands as its
-    # own qualifier note.
-    if headline.get("verdict") == "theoretical":
-        if headline.get("theoretical"):
-            notes.append(S["note_theoretical_comparison"])
-        if headline.get("unattributed_gap"):
-            notes.append(S["note_unattributed_comparison"])
-        if headline.get("fx_aged"):
-            notes.append(S["note_fx_aged_comparison"])
     # Preserve the bound metadata independently of display formatting.
     return {"id": "fees", "heading": S["heading_fees"], "window": window_label,
             "kind": "lines", "lines": lines, "notes": notes,
+            "comparison_status": headline.get("status"),
+            "fx_aged": headline.get("fx_aged"), "theoretical": headline.get("theoretical"),
+            "unattributed_gap": headline.get("unattributed_gap"),
             "fee_lower_bound": fee_lower_bound}
 
 

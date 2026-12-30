@@ -980,9 +980,9 @@ class ProvenanceContractTests(unittest.TestCase):
         self.assertEqual(bucket["tokens"], 635)
         self.assertAlmostEqual(bucket["list_usd"], .00116)
 
-    def test_api_contract_is_five(self):
+    def test_api_contract_is_six(self):
         from dashboard import plugin_api
-        self.assertEqual(plugin_api.API_CONTRACT, 5)
+        self.assertEqual(plugin_api.API_CONTRACT, 6)
 
 
 class PricingMissReasonTests(unittest.TestCase):

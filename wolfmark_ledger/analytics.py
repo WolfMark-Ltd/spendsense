@@ -212,7 +212,9 @@ def _call_economics(row: dict[str, Any], book: Catalogue, *,
         return None, "cache_provenance_unknown"
     if rate_memo is not None and rate_memo.catalogue is not book:
         raise ValueError("RateMemo was built for a different catalogue")
-    if rate_memo is None:
+    if row.get("_gateway"):
+        lookup, _native = row["_gateway_lookup"], None
+    elif rate_memo is None:
         lookup, _native = resolve_rate(book, row["provider"], row["model"],
                                        allow_third_party=allow_third_party,
                                        allow_approximate=allow_approximate,
@@ -408,6 +410,7 @@ class _AnalyticsAcc:
         self.native_writes: set[str] = set()
         self.list_writes: set[str] = set()
         self.spend_write_estimate = False
+        self.gateway_estimate = False
 
     def add(self, row: dict[str, Any]) -> None:
         pricing = row.get("pricing") or {}
@@ -497,6 +500,7 @@ class _AnalyticsAcc:
         expenditure = row.get("expenditure_usd")
         if expenditure is not None:
             self.expenditure_usd += float(expenditure)
+            self.gateway_estimate |= bool(row.get("_gateway_estimate"))
             self.expenditure_tokens += covered(int(row.get("_tokens") or 0), row.get("expenditure_reason"))
             self.spend_write_estimate |= bool(row.get("spend_write_basis"))
             self.expenditure_calls += 1
@@ -561,7 +565,7 @@ class _AnalyticsAcc:
             total_tokens=int(base.get("tokens") or 0))
         if base["api_expenditure_reason"]:
             base["api_expenditure_basis"] = "incomplete"
-        elif self.spend_write_estimate and base["api_expenditure_basis"] == "exact":
+        elif (self.spend_write_estimate or self.gateway_estimate) and base["api_expenditure_basis"] == "exact":
             base["api_expenditure_basis"] = "estimated"
         read_state, read_reason = self.read_prov.state(self.known_read_tokens)
         write_state, write_reason = self.write_prov.state(self.known_write_tokens)
@@ -920,6 +924,7 @@ def build_analytics_report(
     rate_memo: Optional[RateMemo] = None,
     include_previous: bool = True,
     project_data: bool = False, project_ids: set[str] | None = None,
+    membership_accounts: list | None = None,
 ) -> dict[str, Any]:
     """Aggregate only recorded calls in the local-calendar, half-open window."""
     if project_ids is not None and not project_data:
@@ -947,10 +952,12 @@ def build_analytics_report(
     prev_since = since - (until - since)
     conn = store.connect_reader(event_db_path)
     try:
-        rows = store.query_calls(conn, since=since, until=until, now=now) if conn is not None else []
+        rows = store.query_calls(conn, since=since, until=until, now=now,
+                                 accounts=membership_accounts) if conn is not None else []
         # Economics never reads this comparison. Callers that only need the
         # current window skip the second scan and its pricing pass.
-        prev_rows = (store.query_calls(conn, since=prev_since, until=since, now=now)
+        prev_rows = (store.query_calls(conn, since=prev_since, until=since, now=now,
+                                       accounts=membership_accounts)
                      if include_previous and conn is not None else [])
         recording = store.recording_info(conn, now=now)
     finally:
@@ -1134,6 +1141,8 @@ def build_analytics_report(
     billing_report = billing.classify(results_kept, billing_profiles, presentation,
                                       route_arrangements=route_arrangements,
                                       route_kinds=route_kinds)
+    from .gateway import summary
+    billing_report["memberships"] = summary(results_kept, now)
     fixable_tokens, fixable_calls, fixable_detail = _custom_fixable(results_kept, billing_profiles)
     totals["custom_fixable_tokens"] = fixable_tokens
     totals["custom_fixable_calls"] = fixable_calls
@@ -1259,6 +1268,9 @@ def build_session_summary(
         rows = [] if conn is None else [dict(row) for row in conn.execute(
             "SELECT * FROM calls WHERE session_id = ? AND ts >= ? ORDER BY ts ASC",
             (str(session_id), store._retention_cutoff(now))).fetchall()]
+        if rows:
+            from .gateway import annotate
+            annotate(conn, rows, rows[0]["ts"], store._retention_cutoff(now), session=True)
     except sqlite3.Error as exc:
         raise store.LedgerUnavailable(f"could not query session calls: {exc}") from exc
     finally:

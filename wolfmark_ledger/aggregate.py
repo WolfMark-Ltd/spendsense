@@ -92,9 +92,13 @@ def _basis_amount(mode: str, billed: Optional[float], kind: str, list_usd: Optio
     if mode == "list":
         return list_usd, "list" if list_usd is not None else "unpriced"
     # hybrid: real charges stay real; subscription-included and unknown routes
-    # are valued at list price so membership usage is visible.
+    # are valued at list price so membership usage is visible. A charge class
+    # without a recorded amount (a gateway PAYG call with no debit) falls
+    # back to its list price rather than dropping out of the total.
     if kind in ("actual", "estimated"):
-        return billed, kind
+        if billed is not None:
+            return billed, kind
+        return list_usd, "list" if list_usd is not None else "unpriced"
     if list_usd is not None:
         return list_usd, "list"
     return None, "unpriced"
@@ -649,24 +653,48 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
     usage_tokens = max(tokens, reasoning, _int(row.get("prompt_tokens")),
                        _int(row.get("total_tokens")))
     usage_reported = _tri(row.get("usage_reported"))
+    gateway = row.get("_gateway") or {}
+    route = gateway.get("route")
+    debit = row.get("debit_usd")
+    if route == "moat":
+        provider = "commandcode-moat"
+    price_provider = provider
+    if gateway:
+        from .discovery import canonical_provider
+        family = canonical_provider(provider)
+        price_provider = "vercel" if family == "vercel" else "commandcode"
 
     if rate_memo is None:
-        lookup, native = resolve_rate(catalogue, provider, model, at=at,
+        lookup, native = resolve_rate(catalogue, price_provider, model, at=at,
                                       allow_third_party=allow_third_party,
                                       allow_approximate=allow_approximate)
     else:
         lookup, native = rate_memo.resolve(
-            provider, model, at=at, allow_third_party=allow_third_party,
+            price_provider, model, at=at, allow_third_party=allow_third_party,
             allow_approximate=allow_approximate)
+    if price_provider == "vercel" and gateway:
+        # The public native feed uses Hermes' wire slug. Keep PAYG on its
+        # resolved rate even when the account also holds a Token Pass.
+        if lookup is None or lookup.provenance in ("approximate", "third_party"):
+            hit, observed = (rate_memo.resolve("ai-gateway", model, at=at)
+                             if rate_memo else resolve_rate(catalogue, "ai-gateway", model, at=at))
+            if hit is not None:
+                lookup, native = hit, observed
+        # One list-price source for both legs of the pass: the catalogue (or
+        # the ai-gateway fallback above) prices included and PAYG calls
+        # alike. The Token Pass table meters allowance only; substituting
+        # it here would move the comparison baseline when the wallet runs
+        # out.
     provenance = getattr(lookup, "provenance", "provider_catalogue") if lookup else "unpriced"
     # One native lookup per call, shared by the list fallback and the
     # expenditure leg below.
     from . import provider_native as _pn
+    native_provider = "ai-gateway" if price_provider == "vercel" else provider
     if rate_memo is None:
-        _native_fallback = (_pn.lookup(provider, model, allow_fetch=True)
+        _native_fallback = (_pn.lookup(native_provider, model, allow_fetch=True)
                             if not failure and not missing else None)
     else:
-        _native_fallback = (rate_memo.native(provider, model, allow_fetch=True)
+        _native_fallback = (rate_memo.native(native_provider, model, allow_fetch=True)
                             if not failure and not missing else None)
     _native_row = native if native is not None else _native_fallback
     priced = (
@@ -764,17 +792,32 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
                         for bucket, count in bucket_counts.items())):
         catalogue_price, catalogue_reason = known_amount(
             effective_rate, input_tokens, output_tokens, cache_read, cache_write)
+    if gateway:
+        if price_provider == "vercel" and not failure and not missing:
+            from .token_pass import model_list_usd
+            published = model_list_usd(model, row)
+            if published is not None and list_usd is None:
+                list_usd = effective_usd = catalogue_price = published
+                provenance, miss = "provider_catalogue", ""
+        billing_class = ("included" if route == "included" else "actual" if debit is not None
+                         else "unknown" if route == "unknown" else "estimated")
+        if route == "moat":
+            native_effective_usd = None if failure or missing else gateway.get("estimate_usd")
+            native_effective_reason = None
+        elif route == "unknown":
+            native_effective_usd = catalogue_price = None
+    if debit is not None and (debit > 0 or billing_class != "included"):
+        billing_class = "actual"
     expenditure_usd, expenditure_basis = call_expenditure(
-        billing_class=billing_class, native_effective_usd=native_effective_usd,
+        reported_usd=debit, billing_class=billing_class, native_effective_usd=native_effective_usd,
         catalogue_usd=catalogue_price, failed=failure, tokens=usage_tokens,
         usage_reported=usage_reported)
     expenditure_usd_high = None
-    billed_usd = 0.0 if billing_class == "included" else None
-    if mode == "billed":
-        basis_usd = 0.0 if billing_class == "included" else None
-    else:
-        basis_usd = list_usd
-    basis_kind = ("billed" if mode == "billed" else "list") if basis_usd is not None else "unpriced"
+    billed_usd = 0.0 if billing_class == "included" else debit
+    # The same hybrid rule the session rows use: a recorded charge stays a
+    # charge in every mode except an explicit list valuation, so a call
+    # with a debit and no catalogue price is never left unpriced.
+    basis_usd, basis_kind = _basis_amount(mode, billed_usd, billing_class, list_usd)
     tier_applied = bool(priced and priced.tier_possible and list_usd is not None)
     write_known = _reported(cache_write_reported, cache_write)
     read_known = _reported(cache_read_reported, cache_read)
@@ -844,6 +887,11 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
         cost_causes = set()
 
     return {
+        "_gateway": gateway,
+        "_gateway_lookup": lookup if gateway else None,
+        "_gateway_estimate": bool(gateway and debit is None and expenditure_basis != "zero_usage"
+                                  and row.get("funding") != "included"),
+        "_provider_cost_usd": debit,
         "_session_id": str(row.get("session_id") or ""),
         "_surface": surface,
         "_profile": "",
