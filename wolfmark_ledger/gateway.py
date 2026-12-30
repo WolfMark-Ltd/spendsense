@@ -124,20 +124,26 @@ def resolve(row, accounts, meters):
             **wholesale(row)}
 
 
-def annotate(conn, calls, since, cutoff, *, session=False):
-    """Replay the whole shared team after the last reset even for a short view."""
+def annotate(conn, calls, since, cutoff, *, session=False, accounts=None):
+    """Replay the whole shared team after the last reset even for a short view.
+
+    ``accounts`` carries a caller's membership snapshot so every leg of one
+    report replays the same revision the fee leg read; without it the store
+    is read here, independently.
+    """
     families = {canonical_provider(p) for p in {r["provider"] for r in calls}}
     if not families.intersection(("vercel", "commandcode", "commandcode-anthropic", "commandcode-moat")):
         return
-    db = conn.execute("PRAGMA database_list").fetchone()[2]
-    path = membership_store.store_path(Path(db).parent) if db else None
-    saved = membership_store.load_store(path) if path else {}
-    if saved.get("error"):
-        for row in calls:
-            if canonical_provider(row["provider"]) in ("vercel", "commandcode-moat"):
-                row["_gateway"] = {"route": "unknown"}
-        return
-    accounts = saved.get("accounts", [])
+    if accounts is None:
+        db = conn.execute("PRAGMA database_list").fetchone()[2]
+        path = membership_store.store_path(Path(db).parent) if db else None
+        saved = membership_store.load_store(path) if path else {}
+        if saved.get("error"):
+            for row in calls:
+                if canonical_provider(row["provider"]) in ("vercel", "commandcode-moat"):
+                    row["_gateway"] = {"route": "unknown"}
+            return
+        accounts = saved.get("accounts", [])
     meters = {}
     if "vercel" in families and any(a.get("family") == "vercel" for a in accounts):
         targets = {r["event_id"]: r for r in calls if canonical_provider(r["provider"]) == "vercel"}

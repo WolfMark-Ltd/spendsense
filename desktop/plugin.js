@@ -36,9 +36,9 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 const ID = 'spendsense'
 const PLUGIN_VERSION = '0.7.9'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
-const DESKTOP_CONTRACT = 5
+const DESKTOP_CONTRACT = 6
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
-const REQUIRED_BACKEND_CONTRACT = 5
+const REQUIRED_BACKEND_CONTRACT = 6
 const LEDGER_KEY = 'ledger.v2'
 /** Pre-1.0 ledger. Migrated on first load and left untouched as a backup. */
 const LEGACY_LEDGER_KEY = 'ledger.v1'

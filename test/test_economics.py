@@ -1327,9 +1327,9 @@ class EconomicsWindowScanTests(EconomicsCase):
         seen = []
         real = store.query_calls
 
-        def wrapped(conn, *, since, until, now=None):
+        def wrapped(conn, *, since, until, now=None, accounts=None):
             seen.append((since, until))
-            return real(conn, since=since, until=until, now=now)
+            return real(conn, since=since, until=until, now=now, accounts=accounts)
 
         with patch.object(store, "query_calls", wrapped):
             result = self.report(days=30, trend_months=0)

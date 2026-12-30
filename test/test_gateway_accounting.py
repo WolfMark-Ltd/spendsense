@@ -273,7 +273,7 @@ class GatewayAccounting(unittest.TestCase):
                 "fee_overrides": [{"id": "o1", "effective_from": "2026-12-30",
                                    "billing_cycle": {"anchor_day": 15}}]}
         meters = {}
-        row = dict(provider="vercel", model="amazon/ergo-1.0", input_tokens=1_000_000)
+        row = dict(provider="vercel", model="amazon/ergo-1.0", input_tokens=5_000_000)
         for day in ("2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28"):
             result = gateway.resolve(dict(row, ts=membership._epoch(day)), [plan], meters)
             self.assertEqual(result["route"], "included")
@@ -312,6 +312,32 @@ class GatewayAccounting(unittest.TestCase):
         self.assertEqual(first["windows"][0]["reset_at"], membership._epoch("2027-01-20"))
         later = gateway.resolve(dict(row, ts=membership._epoch("2026-12-30")), [plan], meters)
         self.assertEqual(later["windows"][0]["reset_at"], membership._epoch("2027-01-27"))
+
+    def test_economics_report_uses_one_membership_snapshot(self):
+        self.select("vercel", "vercel.token-pass-basic")
+        self.add("call", "vercel", "zai/glm-5.3", funding="included")
+        from wolfmark_ledger import membership_store
+        real_load = membership_store.load_store
+        reads = {"count": 0}
+
+        def edited_after_first_read(path=None, **kwargs):
+            reads["count"] += 1
+            data = real_load(path, **kwargs)
+            if reads["count"] > 1 and data.get("accounts"):
+                data = {**data, "accounts": [
+                    {**a, "plan_id": "vercel.token-pass-plus"}
+                    if a.get("family") == "vercel" else a
+                    for a in data["accounts"]]}
+            return data
+
+        with patch.object(membership_store, "load_store",
+                          side_effect=edited_after_first_read):
+            econ = economics.build_economics_report(
+                **self.options, membership_path=self.path,
+                data_dir=self.root, fx_file=self.root / "fx.json")
+        row = next(a for a in econ["accounts"] if a["family"] == "vercel")
+        self.assertEqual(row["monthly_equivalent_usd"], 5)
+        self.assertEqual(row["metering"]["plan_id"], "vercel.token-pass-basic")
 
     def test_session_replay_uses_request_time_dependencies(self):
         self.select("vercel", "vercel.token-pass-basic")

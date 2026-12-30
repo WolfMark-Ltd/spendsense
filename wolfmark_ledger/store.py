@@ -1052,6 +1052,7 @@ def query_calls(
     since: float,
     until: float,
     now: Optional[float] = None,
+    accounts: Optional[list] = None,
 ) -> list[dict[str, Any]]:
     retained_since = max(float(since), _retention_cutoff(time.time() if now is None else float(now)))
     if retained_since >= until:
@@ -1066,7 +1067,8 @@ def query_calls(
     calls = [dict(row) for row in rows]
     if calls and __package__:
         from .gateway import annotate
-        annotate(conn, calls, retained_since, _retention_cutoff(time.time() if now is None else now))
+        annotate(conn, calls, retained_since, _retention_cutoff(time.time() if now is None else now),
+                 accounts=accounts)
     return calls
 
 

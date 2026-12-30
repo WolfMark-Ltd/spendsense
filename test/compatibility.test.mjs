@@ -499,9 +499,9 @@ test('the halves shipped by one revision declare a compatible contract', () => {
   assert.ok(Number.isInteger(declared) && declared > 0,
     'dashboard/plugin_api.py must declare API_CONTRACT')
   assert.ok(T.DESKTOP_CONTRACT > 0 && T.REQUIRED_BACKEND_CONTRACT > 0)
-  assert.equal(declared, 5)
-  assert.equal(T.DESKTOP_CONTRACT, 5)
-  assert.equal(T.REQUIRED_BACKEND_CONTRACT, 5)
+  assert.equal(declared, 6)
+  assert.equal(T.DESKTOP_CONTRACT, 6)
+  assert.equal(T.REQUIRED_BACKEND_CONTRACT, 6)
   // The release that ships this bundle must accept its own pair. Raising the
   // requirement without the backend, or the backend without the requirement,
   // is the mistake this catches.

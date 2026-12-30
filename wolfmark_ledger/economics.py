@@ -772,10 +772,16 @@ def build_economics_report(
     fx_doc = load_fx(fx_file)
     fx_by_currency = {r["currency"]: r for r in fx_doc.get("rates", [])}
 
+    # One membership snapshot for the whole report: the fee leg, the
+    # analytics replay and the trend replay all read this revision, so a
+    # save landing mid-report cannot join one revision's fees to another
+    # revision's plan classification.
+    snapshot_accounts = (stored.get("membership_store") or {}).get("accounts", [])
     analytics = build_analytics_report(
         event_db_path, state_db_path=state_db_path, days=days, now=moment,
         catalogue=book, pricing_mode="strict", profiles_path=profiles_path,
-        rate_memo=memo, include_previous=False)
+        rate_memo=memo, include_previous=False,
+        membership_accounts=snapshot_accounts)
     by_route = {str(r.get("provider") or ""): r for r in analytics.get("by_route", [])}
     mapping = attribute_routes(accounts, sorted(by_route))
     mapping, pending_shared_routes = _move_included_routes(mapping, included_by_route,
@@ -1211,7 +1217,7 @@ def build_economics_report(
     trend = _build_trend(accounts, plans, book, moment, trend_months,
                          recording_since, event_db_path, fx_by_currency,
                          history_plans=history_plans, route_store=route_store,
-                         rate_memo=memo,
+                         rate_memo=memo, snapshot_accounts=snapshot_accounts,
                          retention_cutoff=moment - ustore.RETENTION_DAYS * 86_400)
 
     return {
@@ -1279,6 +1285,7 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
                  history_plans: Mapping[str, Any] | None = None,
                  route_store: Mapping[str, Any] | None = None,
                  rate_memo: Optional[RateMemo] = None,
+                 snapshot_accounts: list | None = None,
                  retention_cutoff: float | None = None) -> dict[str, Any]:
     """Per-calendar-month fees vs usage, with partial-month flags.
 
@@ -1299,7 +1306,8 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
     if months:
         conn = ustore.connect_reader(event_db_path)
         try:
-            rows = ustore.query_calls(conn, since=months[0]["start_ts"], until=moment, now=moment) \
+            rows = ustore.query_calls(conn, since=months[0]["start_ts"], until=moment, now=moment,
+                                      accounts=snapshot_accounts) \
                 if conn is not None else []
         finally:
             if conn is not None:
