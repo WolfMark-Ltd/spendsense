@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
+from urllib.parse import urlsplit
 import sqlite3
 import time
 import uuid
@@ -243,6 +245,41 @@ def _project_snapshot(session_id: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+def _billing_metadata(kwargs):
+    # Persist only route classifications, never hosts, paths, headers or keys.
+    provider = _text(kwargs.get("provider"), 80)
+    try:
+        url = urlsplit(str(kwargs.get("billing_base_url") or kwargs.get("base_url") or provider))
+        if url.scheme == "https" and url.netloc.lower() == "api.commandcode.ai" and (
+                url.path.rstrip("/") in ("/inference", "/inference/v1")
+                or url.path.startswith("/inference/v1/")):
+            provider = "commandcode-moat"
+        elif url.scheme == "https" and url.netloc.lower() == "ai-gateway.vercel.sh":
+            provider = "vercel"
+    except ValueError:
+        pass
+    if "://" in provider and any(c in provider for c in ("@", "?", "#")):
+        provider = ""
+    funding = kwargs.get("funding")
+    served = kwargs.get("serving_provider")
+    if provider.lower() in ("vercel", "ai-gateway", "vercel-ai-gateway", "ai_gateway", "aigateway"):
+        if isinstance(served, str) and served.strip():
+            funding = "included" if served == "token-pass" else "payg"
+    if kwargs.get("billing_scope") in ("organization", "organisation"):
+        funding = "organisation"
+    debit = kwargs.get("debit_usd")
+    cost = kwargs.get("cost")
+    if isinstance(cost, dict):
+        if cost.get("status") == "actual" and debit is None:
+            debit = cost.get("amount_usd")
+        elif cost.get("status") == "included" and funding is None:
+            funding = "included"
+    return {"provider": provider,
+            "funding": funding if funding in ("personal", "credits", "included",
+                                               "payg", "organisation") else None,
+            "debit_usd": debit if type(debit) in (float, int) and 0 <= debit < math.inf else None}
+
+
 def _base_record(kind: str, kwargs: dict[str, Any]) -> dict[str, Any]:
     usage = _usage_tokens(kwargs.get("usage"))
     started = kwargs.get("started_at")
@@ -270,7 +307,7 @@ def _base_record(kind: str, kwargs: dict[str, Any]) -> dict[str, Any]:
         "turn_id": _text(kwargs.get("turn_id"), 128),
         "platform": _text(kwargs.get("platform"), 64),
         "model": _text(kwargs.get("model"), 160),
-        "provider": _text(kwargs.get("provider"), 80),
+        **_billing_metadata(kwargs),
         # Served-model provenance (F130). Pricing still follows the requested
         # model: relays can report snapshot ids the catalogue does not know,
         # and no substitution mispricing is proven. The column exists so a

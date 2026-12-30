@@ -6922,6 +6922,24 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
   ] })
 }
 
+function GatewayFigures({ entry, t }) {
+  const moat = entry.plan_id.startsWith('commandcode.')
+  const amount = value => finiteValue(value) == null ? t('costsEvidenceUnavailable') : analyticMoney(value)
+  const prefix = entry.estimated && entry.spend_usd != null ? t('estimatedLabel') + ' ' : ''
+  const parts = [
+    moat ? 'MOAT' : entry.plan_id.endsWith('legacy') ? 'Token Pass Legacy'
+      : entry.plan_id.endsWith('plus') ? 'Token Pass Plus' : 'Token Pass Basic',
+    t('gatewaySpend') + ' ' + prefix + amount(entry.spend_usd),
+    'API ' + t('estimatedLabel') + ' ' + amount(entry.list_usd),
+    entry.allowance_usd != null ? t('gatewayUsed') + ' ' + t('estimatedLabel') + ' ' + amount(entry.allowance_usd) : null,
+    moat && entry.gross_usd != null ? t('gatewayGross') + ' ' + t('estimatedLabel') + ' ' + amount(entry.gross_usd) : null,
+    ...(entry.rate_gaps || []).map(gap => t(gap === 'stale' ? 'gatewayStale' : 'gatewayMissing')),
+    ...(entry.windows || []).map(w => (w.label === 'Monthly' ? t('gatewayMonthly') : w.label) +
+      ' ' + t('estimatedLabel') + ' ' + amount(w.used) + ' / ' + amount(w.limit) + ' ↻ ' + new Date(w.reset_at * 1000).toLocaleString())
+  ]
+  return jsx('div', { className: 'wm-method', children: parts.filter(Boolean).join(' · ') })
+}
+
 function CostsPage() {
   const t = usePluginI18n(ID)
   const identity = useValue($membershipIdentity)
@@ -6967,6 +6985,8 @@ function CostsPage() {
         summaryReady, summaryFailed, accountsFailed: !!accounts.error, t,
         summaryWindow: summaryReady ? summary.data?.window ?? null : null,
         summaryScope: summaryReady ? summary.data?.scope ?? null : null }),
+      ...Object.entries(billing.memberships || {}).map(([id, entry]) =>
+        jsx(GatewayFigures, { entry, t }, id)),
       jsx(EconomicsPanel, { identity,
         unknownFees: accountsReady
           ? { count: unknownFeeAccounts.length,
@@ -7053,7 +7073,8 @@ function EconomicsAccountRow({ row, t, onOpenFx }) {
       routes ? jsx('div', { className: 'wm-econ-dim', children: routes }) : null
     ].filter(Boolean) }),
     jsx('td', { className: cn('wm-econ-num', difference != null && (difference < 0 ? 'wm-econ-negative' : 'wm-econ-positive')),
-      children: difference == null ? econStatusLabel(t, row.status) : analyticMoney(difference) }),
+      children: difference == null ? econStatusLabel(t, row.status)
+        : row.metering ? t('gatewayNet') + ' ' + t('estimatedLabel') + ' ' + analyticMoney(difference) : analyticMoney(difference) }),
     jsxs('td', { children: [
       jsx('div', { children: econCoverageLabel(t, usage) }),
       jsx('div', { className: 'wm-econ-dim', children: econStatusLabel(t, row.status) })
@@ -7844,7 +7865,9 @@ function OverviewPage() {
   // provider rates where published, else the catalogue rate). The label
   // names the basis — an estimate is never labelled an actual charge.
   const billingReport = analyticsCurrent ? analytics.data?.billing || {} : {}
-  const chargesRecorded = finiteValue(billingReport?.evidence?.provider_reported?.usd)
+  const reported = billingReport?.evidence?.provider_reported
+  const chargesRecorded = reported?.calls != null && reported.calls < result.calls
+    ? null : finiteValue(reported?.usd)
   // A metered estimate is evidence only when rows actually carry one: a
   // zero total with zero coverage is "no estimate", never a measured $0.00.
   const meteredEstimate = chargesRecorded == null
@@ -8728,7 +8751,8 @@ function AboutPage() {
         jsxs('details', { id: 'about-faq-expenditure', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqExpenditureQ') }),
           jsx('p', { children: t('aboutFaqExpenditureA') }),
-          jsx('p', { children: t('aboutFaqExpenditureA2') })
+          jsx('p', { children: t('aboutFaqExpenditureA2') }),
+          jsx('p', { children: t('aboutFaqGateways') })
         ] }),
         jsxs('details', { id: 'about-faq-projects', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqProjectsQ') }),
@@ -11111,6 +11135,8 @@ const MEMBERSHIP_PROVIDER_LABEL_KEYS = {
  */
 const MEMBERSHIP_ROUTE_NAMES = {
   'commandcode': 'CommandCode',
+  'commandcode-moat': 'CommandCode MOAT',
+  'vercel': 'Vercel AI Gateway',
   'commandcode-anthropic': 'CommandCode (Anthropic route)',
   'commandcode-chat': 'CommandCode (chat route)',
   'commandcode-claude': 'CommandCode (Claude route)',
@@ -11191,6 +11217,15 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
   const reconfirmation = reconfirmationText(account, t)
   const excluded = excludedPlansNote(account, t)
   const planSaved = !!account.plan_id
+  const [pendingPlan, setPendingPlan] = useState(null)
+  const datedPlan = pendingPlan?.origin === identity && pendingPlan?.rev === account.rev &&
+    pendingPlan?.account === account.id ? pendingPlan : null
+  const choosePlan = id => {
+    if (['commandcode-moat', 'vercel'].includes(account.family) && !id.startsWith('custom:')) {
+      setPendingPlan(id === (account.plan_id || '') ? null :
+        { origin: identity, rev: account.rev, account: account.id, id, start: '' })
+    } else onAction('plan', account, id)
+  }
   const arrangement = account.effective_arrangement || (account.api_only ? 'api_only' : account.billing_arrangement || (planSaved ? 'subscription' : 'unconfirmed'))
   const apiOnly = arrangement === 'api_only'
   const subscription = arrangement === 'subscription'
@@ -11201,6 +11236,7 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
     const hasKnownPaidFee = typeof declaredFee === 'number' && Number.isFinite(declaredFee) && declaredFee > 0
     const hasPaidPlan = !!candidate.plan_id && candidate.plan?.billing_arrangement !== 'free_tier'
     return candidate.id !== account.id && candidate.effective_arrangement === 'subscription'
+      && !['commandcode-moat', 'vercel'].includes(candidate.family)
       && (hasPaidPlan || hasKnownPaidFee)
   })
   const selectedOwner = arrangement === 'included' ? (account.entitlement_owner_id || '')
@@ -11477,14 +11513,24 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
     subscription || apiOnly || arrangement === 'free_tier' ? jsxs('label', { className: 'wm-filter', children: [
       jsx('span', { children: t('memPlanForAccount') }),
       jsxs('select', {
-        value: account.plan_id || '', disabled: !(subscription || arrangement === 'free_tier') || !!busy, 'data-nav': 'plan',
-        onChange: event => onAction('plan', account, event.target.value),
+        value: datedPlan?.id ?? (account.plan_id || ''), disabled: !(subscription || arrangement === 'free_tier') || !!busy, 'data-nav': 'plan',
+        onChange: event => choosePlan(event.target.value),
         children: [
           jsx('option', { value: '', children: planSaved ? t('memPlanClear') : t('memPlanConfirm') }, 'unselected'),
           ...plans.map(plan => jsx('option', { value: plan.id, children: planOptionLabel(plan, t) }, plan.id))
         ]
       })
     ] }) : null,
+    subscription && datedPlan ? jsxs('div', { className: 'wm-controls', children: [
+      jsx(BillingDateField, { label: t('memEffectiveFrom'), value: datedPlan.start, t,
+        onChange: start => setPendingPlan({ ...datedPlan, start }) }),
+      jsx(ProductButton, { type: 'button', className: 'wm-button',
+        disabled: !!busy || !datedPlan.start || datedPlan.start < (account.plan_effective_from || ''),
+        onClick: () => onAction('plan', account, datedPlan.id, datedPlan.start), children: t('memSavePlan') }),
+      jsx(ProductButton, { type: 'button', className: 'wm-button', disabled: !!busy,
+        onClick: () => setPendingPlan(null), children: t('memCancel') })
+    ] }) : subscription && account.plan_effective_from
+      ? jsx('span', { children: t('memEffectiveFrom') + ' · ' + account.plan_effective_from }) : null,
     subscription && (seatPricing || seatRevision?.quantity != null) ? jsxs('form', { className: 'wm-fee-form',
       onSubmit: event => {
         event.preventDefault()
@@ -11646,7 +11692,7 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
         jsx('p', { className: 'wm-note', children:
           account.identity_source === 'native' ? t('memIdentityNative') : t('memIdentitySlot') }),
         jsx('p', { className: 'wm-note', children: t('memAccountId', account.id) }),
-        subscription ? customPlanButton : null,
+        subscription && !account.plan_effective_from ? customPlanButton : null,
         subscription && customDraft ? customPlanForm : null
       ] })
     ] })
@@ -11929,7 +11975,7 @@ function MembershipsPage() {
     }
     if (kind === 'plan') {
       return run(account.id, `/membership/accounts/${encodeURIComponent(account.id)}`,
-                 { ...account, plan_id: value || null }, 'PUT')
+                 { ...account, plan_id: value || null, ...(label ? { plan_effective_from: label } : {}) }, 'PUT')
     }
     if (kind === 'seats') {
       const raw = value?.quantity || ''
@@ -17101,6 +17147,7 @@ const I18N = {
     memAllowanceUnverified: 'Unverified reading',
     memGroupPlan: 'Plan & billing',
     memSeats: 'Seats',
+    memSavePlan: 'Save plan',
     memSaveSeats: 'Save seats',
     memSeatHelp: 'Enter the number of seats and billing period to calculate the catalogue total.',
     memSeatUnavailable: 'Per-seat pricing is unavailable in this catalogue. You can clear the saved quantity.',
@@ -18284,6 +18331,10 @@ const I18N = {
     aboutFaqEquivalentA: 'API Equivalent is a comparison price: what your recorded tokens would cost at published pay-as-you-go API rates. It includes subscription-covered usage, so it answers “what would this have cost without the plan?” — handy when judging whether a membership is worth keeping. It is never money you spent and never a provider bill.',
     aboutFaqExpenditureQ: 'What does API Expenditure mean?',
     aboutFaqExpenditureA: 'API Expenditure is SpendSense’s estimate of actual spend: recorded provider debits first, otherwise the provider’s own rates, then the catalogue rate. Usage a paid membership already covers carries no expenditure — its value stays in the API Equivalent figure. Calls with no spend evidence are left out rather than guessed.',
+    gatewaySpend: 'Expenditure', gatewayUsed: 'Allowance used', gatewayGross: 'Gross saving',
+    gatewayNet: 'Net', gatewayStale: 'Stale member rate', gatewayMissing: 'Member rate unavailable',
+    gatewayMonthly: 'Monthly',
+    aboutFaqGateways: 'MOAT charges personal credits. A reported debit takes priority over member rates. Missing rates fall back to a catalogue estimate where available. Gross saving compares the catalogue value with credit use. Net saving also deducts the fee allocated to the period. Top-ups are never added again. Token Pass usage is shown in shared allowance dollars, weighted by model. Basic resets five hours after first use. DeepSeek consumes off-peak value even at peak times. Estimates cover recorded calls only and may miss other team usage, surcharges or fallback to paid credits.',
     aboutFaqExpenditureA2: 'The basis varies by call. A provider-reported debit is a confirmed per-call charge. Amounts priced from the provider’s own rates or the catalogue are rate-based valuations: promotional credits, prepaid balances, discounts and other unrecorded billing terms can make cash paid differ. When a cache price is missing, SpendSense estimates that component at the input rate. Subscription fees are saved declarations of what you recorded paying, not confirmed payments.',
     aboutFaqBenefitQ: 'What is the difference between cache-read benefit and savings?',
     aboutFaqBenefitA: 'Cache-read benefit is the API-equivalent difference between full input pricing and cache-read pricing for recorded reads, before write costs. Theoretical net savings subtracts the cache-write premiums too, but only where the evidence — write counts and write rates — allows the calculation.',
@@ -18997,6 +19048,7 @@ const I18N = {
     memAllowanceUnverified: '未验证的读数',
     memGroupPlan: '方案与账单',
     memSeats: '席位数',
+    memSavePlan: '保存方案',
     memSaveSeats: '保存席位数',
     memSeatHelp: '输入席位数并选择账单周期，计算目录总价。',
     memSeatUnavailable: '此目录没有可用的每席价格。您可以清除已保存的席位数。',
@@ -20176,6 +20228,10 @@ const I18N = {
     aboutFaqEquivalentA: 'API 等值是一个比价：您已记录的 token 按已发布的按量付费 API 单价计算会是多少。它包含订阅覆盖的用量，回答的是“如果没有这个套餐要花多少？”——适合用来判断某个会员是否值得保留。它从来不是您实际花的钱，也不是服务商账单。',
     aboutFaqExpenditureQ: 'API 支出是什么意思？',
     aboutFaqExpenditureA: 'API 支出是 SpendSense 对实际支出的估计：优先采用已记录的服务商扣费，其次服务商自身费率，再次为目录价。付费会员已覆盖的用量不产生支出，其价值保留在 API 等值中。没有支出证据的调用会被略去，而不会猜测。',
+    gatewaySpend: '支出', gatewayUsed: '已用额度', gatewayGross: '节省总额',
+    gatewayNet: '净额', gatewayStale: '会员费率已过期', gatewayMissing: '缺少会员费率',
+    gatewayMonthly: '每月',
+    aboutFaqGateways: 'MOAT 使用个人余额。优先采用服务商报告的扣款，其次是会员费率，缺失时尽可能按目录价估算。节省总额为目录价值减去余额消耗，净额另扣本期会员费，充值不会重复计费。Token Pass 按模型折算共享额度。基础版自首次使用起五小时重置。DeepSeek 始终按非高峰价消耗额度。估算仅涵盖已记录的调用，可能遗漏团队其他用量、附加费或付费回退。',
     aboutFaqExpenditureA2: '不同调用的计价依据不同。服务商报告的扣费是已确认的逐次费用。按服务商自身费率或目录价计算的金额是基于费率的估值：促销额度、预付余额、折扣及其他未记录的计费条款可能使实际支付的现金不同。如缺少缓存价格，SpendSense 会按输入费率估算该部分费用。订阅费用是您记录的应付金额声明，并非已确认付款。',
     aboutFaqBenefitQ: '缓存读取收益和节省有什么区别？',
     aboutFaqBenefitA: '缓存读取收益是已记录读取按全价输入与缓存读取价格计算的 API 等值差额，尚未扣除写入成本。理论净节省会进一步减去缓存写入溢价，但仅在证据（写入计数与写入单价）允许计算时才会展示。',

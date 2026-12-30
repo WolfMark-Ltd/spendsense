@@ -1,0 +1,128 @@
+"""End-to-end local event replay. No provider credentials or network."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from wolfmark_ledger import analytics, collector, digest, economics, gateway, membership, membership_api, store
+
+NOW = membership._epoch("2026-12-30T12:00:00Z")
+FLASH = "z-ai/glm-5.3-flash"
+
+
+class GatewayAccounting(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.db = self.root / "usage.db"
+        self.path = self.root / "memberships.json"
+        self.options = dict(event_db_path=self.db, state_db_path=self.root / "absent.db",
+                            now=NOW, profiles_path=self.root / "billing.json")
+        with patch("wolfmark_ledger.discovery._slot_counts", return_value={"commandcode": 1, "vercel": 1}):
+            result = membership_api.discover_payload(path=self.path)
+        self.cards = {c["family"]: c for c in result["accounts"]}
+
+    def select(self, family, plan):
+        card = self.cards[family]
+        account = dict(card, plan_id=plan, billing_arrangement="subscription")
+        if family != "commandcode":
+            account["plan_effective_from"] = "2026-12-20"
+        membership_api.save_payload(card["id"], account, path=self.path)
+
+    def add(self, name, provider="commandcode-moat", model=FLASH, **kwargs):
+        row = dict(event_id=name, session_id=name, ts=NOW - 60, provider=provider,
+                   model=model, input_tokens=1_000_000, total_tokens=1_000_000,
+                   cache_read_reported=True, cache_write_reported=True, usage_reported=True)
+        row.update(kwargs)
+        with patch("wolfmark_ledger.store.time.time", return_value=NOW):
+            self.assertTrue(store.record(row, path=self.db, state_db_path=self.root / "absent.db"))
+
+    def report(self, **filters):
+        return analytics.build_analytics_report(**self.options, **filters,
+            route_arrangements=membership_api.route_arrangements_payload(path=self.path, at=NOW))
+
+    def test_endpoint_evidence_only(self):
+        for path in ("inference", "inference/v1", "inference/v1/chat/completions"):
+            result = collector._billing_metadata(dict(provider="custom", base_url=
+                f"https://api.commandcode.ai/{path}?ignored=x", cost={"status": "actual", "amount_usd": .02}))
+            self.assertEqual(result, {"provider": "commandcode-moat", "funding": None, "debit_usd": .02})
+        for url in ("https://api.commandcode.ai.example/inference", "https://api.commandcode.ai/inferencefoo"):
+            result = collector._billing_metadata(dict(provider="custom", base_url=url,
+                cost={"status": "estimated", "amount_usd": .01}))
+            self.assertEqual(result["provider"], "custom")
+            self.assertIsNone(result["debit_usd"])
+
+    def test_goat_coexists_and_credits_count_once(self):
+        self.select("commandcode", "commandcode.goat")
+        self.add("goat", "commandcode")
+        self.assertEqual(self.report()["totals"]["api_expenditure_usd"], 0)
+        self.select("commandcode-moat", "commandcode.moat-annual")
+        self.add("dedicated")
+        self.add("personal", "commandcode", funding="credits", debit_usd=.03)
+        self.add("organisation", "commandcode", funding="organisation")
+        report = self.report()
+        self.assertAlmostEqual(report["totals"]["list_usd"], .60)
+        self.assertAlmostEqual(report["totals"]["api_expenditure_usd"], .225)
+        self.assertEqual(report["billing"]["metered_usd"], .225)
+        self.assertEqual(report["billing"]["evidence"]["provider_reported"]["usd"], .03)
+        econ = economics.build_economics_report(**self.options, membership_path=self.path,
+                                               data_dir=self.root, fx_file=self.root / "fx.json")
+        moat = next(a for a in econ["accounts"] if a["family"] == "commandcode-moat")
+        self.assertEqual(moat["monthly_equivalent_usd"], 5)
+        self.assertAlmostEqual(moat["metering"]["gross_usd"], .225)
+        self.assertAlmostEqual(moat["difference_usd"], .225 - moat["window_expenditure_usd"], places=6)
+
+    def test_moat_only_prices_and_missing_rate(self):
+        self.select("commandcode-moat", "commandcode.moat-monthly")
+        self.add("only", cache_read_tokens=1_000_000)
+        report = self.report()
+        self.assertEqual(report["totals"]["api_expenditure_usd"], .054)
+        self.assertEqual(report["totals"]["api_expenditure_basis"], "estimated")
+        self.add("other", model="gpt-5.3-codex")
+        detail = next(iter(self.report()["billing"]["memberships"].values()))
+        self.assertEqual(detail["rate_gaps"], ["missing"])
+        self.assertFalse(detail["windows"])
+
+    def test_rate_history_and_peak(self):
+        row = dict(model="deepseek/deepseek-v4.1-flash", input_tokens=1_000_000, ts=NOW)
+        self.assertEqual(gateway.wholesale(row)["estimate_usd"], .06)
+        self.assertEqual(gateway.wholesale(dict(row, ts=NOW-9*3600))["estimate_usd"], .12)
+        self.assertEqual(gateway.wholesale(dict(row, ts=NOW-86400))["rate_status"], "missing")
+        self.assertEqual(gateway.wholesale(dict(row, ts=NOW+32*86400))["rate_status"], "stale")
+        with patch.object(gateway, "MOAT", (*gateway.MOAT, ("2026-12-31", "2027-02-01",
+                          {row["model"]: (.08, .4, None, None)}, {}))):
+            self.assertEqual(gateway.wholesale(row)["estimate_usd"], .06)
+            self.assertEqual(gateway.wholesale(dict(row, ts=NOW+86400))["estimate_usd"], .08)
+
+    def test_shared_wallet_across_sessions_and_filters(self):
+        self.select("vercel", "vercel.token-pass-basic")
+        self.add("first", "vercel", "zai/glm-5.3-flash", ts=NOW-120, input_tokens=0,
+                 output_tokens=10_000_000, total_tokens=10_000_000)
+        self.add("second", "vercel", "zai/glm-5.3", cache_read_tokens=1_000_000)
+        report = self.report()
+        self.assertEqual(report["billing"]["metered_usd"], 1.66)
+        self.assertEqual(report["billing"]["credits_consumed_usd"], 1)
+        self.assertEqual(self.report(model="zai/glm-5.3")["totals"]["api_expenditure_usd"], 1.66)
+        session = analytics.build_session_summary(self.db, session_id="second", now=NOW,
+                                                   state_db_path=self.root / "absent.db")
+        self.assertEqual(session["valuation"]["api_expenditure_usd"], 1.66)
+        section = digest._spending_section(digest.STRINGS["en"], "Today", report["billing"], True, 2)
+        self.assertIn("Token Pass · 5h", str(section))
+
+    def test_prorated_upgrade_does_not_grant_a_new_month(self):
+        plan = {"family": "vercel", "id": "team", "plan_id": "vercel.token-pass-plus",
+                "plan_effective_from": "2026-12-25", "plan_revisions": [
+                    {"effective_from": "2026-12-20", "plan_id": "vercel.token-pass-basic"}]}
+        row = dict(provider="ai_gateway", ts=NOW, model="zai/glm-5.3", input_tokens=1_000_000)
+        result = gateway.resolve(row, [plan], {})
+        self.assertEqual(result["route"], "unknown")
+        self.assertEqual(result["windows"][0]["reset_at"], membership._epoch("2027-01-20"))
+        self.assertIsNone(result["windows"][0]["used"])
+
+    def test_legacy_and_preactivation_usage(self):
+        self.select("vercel", "vercel.token-pass-legacy")
+        self.add("before", "aigateway", "zai/glm-5.3", ts=membership._epoch("2026-12-19"))
+        self.add("legacy", "ai-gateway", "zai/glm-5.3")
+        self.assertIsNone(self.report(provider="ai-gateway")["totals"]["api_expenditure_usd"])
+        self.assertEqual(self.report(provider="aigateway")["totals"]["api_expenditure_usd"], 1.4)

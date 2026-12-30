@@ -649,15 +649,33 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
     usage_tokens = max(tokens, reasoning, _int(row.get("prompt_tokens")),
                        _int(row.get("total_tokens")))
     usage_reported = _tri(row.get("usage_reported"))
+    gateway = row.get("_gateway") or {}
+    route = gateway.get("route")
+    debit = row.get("debit_usd") if gateway else None
+    if route == "moat":
+        provider = "commandcode-moat"
+    price_provider = provider
+    if gateway:
+        from .discovery import canonical_provider
+        family = canonical_provider(provider)
+        price_provider = "vercel" if family == "vercel" else "commandcode"
 
     if rate_memo is None:
-        lookup, native = resolve_rate(catalogue, provider, model, at=at,
+        lookup, native = resolve_rate(catalogue, price_provider, model, at=at,
                                       allow_third_party=allow_third_party,
                                       allow_approximate=allow_approximate)
     else:
         lookup, native = rate_memo.resolve(
-            provider, model, at=at, allow_third_party=allow_third_party,
+            price_provider, model, at=at, allow_third_party=allow_third_party,
             allow_approximate=allow_approximate)
+    if price_provider == "vercel" and gateway:
+        from .token_pass import MODELS, PLANS, _peak
+        from .pricing import Lookup, Rate
+        if model in MODELS and gateway.get("plan_id") in PLANS:
+            fresh, cached, output = MODELS[model][:3]
+            factor = 2 if model.startswith("deepseek/") and _peak(row["ts"]) else 1
+            lookup = Lookup("vercel", provider, model, Rate(fresh * factor, output * factor,
+                            cached * factor), False, "bundled", "Token Pass", "official_verified")
     provenance = getattr(lookup, "provenance", "provider_catalogue") if lookup else "unpriced"
     # One native lookup per call, shared by the list fallback and the
     # expenditure leg below.
@@ -764,14 +782,28 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
                         for bucket, count in bucket_counts.items())):
         catalogue_price, catalogue_reason = known_amount(
             effective_rate, input_tokens, output_tokens, cache_read, cache_write)
+    if gateway:
+        if price_provider == "vercel" and not failure and not missing:
+            from .token_pass import model_list_usd
+            published = model_list_usd(model, row)
+            if published is not None and list_usd is None:
+                list_usd = effective_usd = catalogue_price = published
+                provenance, miss = "provider_catalogue", ""
+        billing_class = ("included" if route == "included" else "actual" if debit is not None
+                         else "unknown" if route == "unknown" else "estimated")
+        if route == "moat":
+            native_effective_usd = None if failure or missing else gateway.get("estimate_usd")
+            native_effective_reason = None
+        elif route == "unknown":
+            native_effective_usd = catalogue_price = None
     expenditure_usd, expenditure_basis = call_expenditure(
-        billing_class=billing_class, native_effective_usd=native_effective_usd,
+        reported_usd=debit, billing_class=billing_class, native_effective_usd=native_effective_usd,
         catalogue_usd=catalogue_price, failed=failure, tokens=usage_tokens,
         usage_reported=usage_reported)
     expenditure_usd_high = None
-    billed_usd = 0.0 if billing_class == "included" else None
+    billed_usd = 0.0 if billing_class == "included" else debit
     if mode == "billed":
-        basis_usd = 0.0 if billing_class == "included" else None
+        basis_usd = billed_usd
     else:
         basis_usd = list_usd
     basis_kind = ("billed" if mode == "billed" else "list") if basis_usd is not None else "unpriced"
@@ -844,6 +876,11 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
         cost_causes = set()
 
     return {
+        "_gateway": gateway,
+        "_gateway_lookup": lookup if gateway else None,
+        "_gateway_estimate": bool(gateway and debit is None and expenditure_basis != "zero_usage"
+                                  and row.get("funding") != "included"),
+        "_provider_cost_usd": debit,
         "_session_id": str(row.get("session_id") or ""),
         "_surface": surface,
         "_profile": "",

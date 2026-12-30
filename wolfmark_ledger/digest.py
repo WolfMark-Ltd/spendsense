@@ -94,6 +94,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "label_api_value": "API-equivalent value",
         "label_pricing_coverage": "Priced tokens",
         "label_unpriced": "Unpriced tokens",
+        "gateway_estimate": "Estimated ",
         "label_metered": "API expenditure",
         "label_incremental": "Extra cash (incremental) spending",
         "label_credits": "Credits consumed",
@@ -236,6 +237,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "label_api_value": "API 等值",
         "label_pricing_coverage": "已定价 token",
         "label_unpriced": "未定价 token",
+        "gateway_estimate": "估算 ",
         "label_metered": "API 支出",
         "label_incremental": "额外现金（增量）支出",
         "label_credits": "消耗点数",
@@ -621,6 +623,19 @@ def _spending_section(S: Mapping[str, str], window_label: str,
          "value": stated((evidence.get("credits_consumed") or {}).get("usd"))},
         provider_line,
     ]
+    if billing.get("gateway_estimate"):
+        for line in lines[:3]:
+            if line["value"] != S["unknown"]:
+                line["value"] = S["gateway_estimate"] + line["value"]
+    for detail in (billing.get("memberships") or {}).values():
+        name = "MOAT" if detail["plan_id"].startswith("commandcode.") else "Token Pass"
+        amount = stated(detail["spend_usd"])
+        prefix = S["gateway_estimate"] if detail["estimated"] and amount != S["unknown"] else ""
+        lines.append({"label": f"{name} · {S['label_metered']}", "value": prefix + amount})
+        for window in detail.get("windows", []):
+            used = stated(window["used"])
+            lines.append({"label": f"{name} · {window['label']}",
+                          "value": f"{S['gateway_estimate']}{used} / {stated(window['limit'])}"})
     if (lines[1]["value"] == S["unknown"]
             or incremental.get("basis") == "unknown") and not partial:
         notes.append(S["note_cash_unknown"])

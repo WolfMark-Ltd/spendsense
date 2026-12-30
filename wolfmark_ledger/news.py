@@ -1147,6 +1147,10 @@ def refresh_local(*, data_dir: Optional[Path | str] = None,
         from .membership_api import active_catalogue
         plans, _plans_source = active_catalogue(data_dir=data_dir)
         plans = dict(plans)
+        # Locally bundled metering support is not a provider announcement.
+        local = plans.get("local_plan_ids", ())
+        if local:
+            plans["plans"] = [p for p in plans["plans"] if p["id"] not in local]
     observed_at = _now_iso(now)
     raw_rows = capture_raw_rows(book, raw_doc=raw_doc, raw_path=raw_cache_path)
     official_rows = _official_rows(official_path)

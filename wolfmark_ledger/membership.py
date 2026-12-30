@@ -571,6 +571,41 @@ def custom_plan_view(membership: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     }
 
 
+# These memberships require request-level evidence. The recurring fee alone
+# never proves that an arbitrary request (or another seat) was covered.
+METERED_PLANS = {
+    "commandcode.moat-monthly": "commandcode-moat",
+    "commandcode.moat-annual": "commandcode-moat",
+    "vercel.token-pass-basic": "vercel",
+    "vercel.token-pass-plus": "vercel",
+    "vercel.token-pass-legacy": "vercel",
+}
+
+
+def plan_at(account: Mapping[str, Any], at: Any = None) -> Mapping[str, Any]:
+    """Resolve the dated selection without changing the saved editor value."""
+    if not account.get("plan_effective_from"):
+        return account
+    moment = _now(at)
+    if _epoch(account["plan_effective_from"]) <= moment:
+        return account
+    for revision in reversed(account.get("plan_revisions", [])):
+        if _epoch(revision["effective_from"]) <= moment:
+            return {**account, "plan_id": revision["plan_id"],
+                    "plan_effective_from": revision["effective_from"]}
+    return {**account, "plan_id": None, "plan_effective_from": None}
+
+
+def metered_anchor(account):
+    """A mid-cycle Token Pass upgrade retains the original renewal day."""
+    start = account["plan_effective_from"]
+    prior = [r for r in account.get("plan_revisions", []) if r["effective_from"] < start]
+    upgraded = (account.get("plan_id") == "vercel.token-pass-plus" and bool(prior)
+                and prior[-1]["plan_id"] == "vercel.token-pass-basic")
+    anniversary = prior[-1]["effective_from"] if upgraded else start
+    return (account.get("billing_cycle") or {}).get("anchor_day") or int(anniversary[-2:]), upgraded
+
+
 def resolve_fee(membership: Mapping[str, Any], catalogue: Mapping[str, Any] | None,
                 at: Any = None) -> dict[str, Any]:
     """Resolve the fee an account should be shown and charged at ``at``.
@@ -582,9 +617,15 @@ def resolve_fee(membership: Mapping[str, Any], catalogue: Mapping[str, Any] | No
     document holds one.
     """
     moment = _now(at)
+    dated = membership.get("plan_effective_from")
+    membership = plan_at(membership, moment)
     plan_id = str(membership.get("plan_id") or "").strip()
     custom = custom_plan_view(membership)
     plan = custom if custom and custom.get("id") == plan_id else plan_index(catalogue).get(plan_id)
+    if plan and plan_id in METERED_PLANS and membership.get("plan_effective_from"):
+        date = membership["plan_effective_from"]
+        plan = {**plan, "effective": {"effective_from": date},
+                "billing_cycle": {**(plan.get("billing_cycle") or {}), "anchor_day": metered_anchor(membership)[0]}}
     plan_active = True
     if plan and plan.get("source") == "user_defined":
         start = _epoch((plan.get("effective") or {}).get("effective_from"))
@@ -636,7 +677,7 @@ def resolve_fee(membership: Mapping[str, Any], catalogue: Mapping[str, Any] | No
                           "billing_cycle": _cycle((membership.get("billing_cycle") or {}).get("anchor_day"), period),
                           "source": "catalogue"}
 
-    override = active_override(membership, moment)
+    override = None if dated and not plan_id else active_override(membership, moment)
     override_view: Optional[dict[str, Any]] = None
     if override:
         override_view = {
@@ -1725,7 +1766,7 @@ MEMBERSHIP_FIELDS = {
     "id", "family", "label", "route_slugs", "credential_present", "identity",
     "identity_source", "discovered_at", "plan_id", "plan_hint", "fee_overrides",
     "billing_cycle", "manual_exhaustions", "advanced", "migrated_from", "custom_plan",
-    "api_only", "billing_arrangement",
+    "api_only", "billing_arrangement", "plan_effective_from", "plan_revisions",
     # Written by discovery, so they must survive validation on the next save.
     "catalogue_plans", "usage_source",
 }
@@ -1773,6 +1814,26 @@ def validation_errors(membership: Mapping[str, Any]) -> list[str]:
         errors.append("family is required")
     if not str(membership.get("id") or "").strip():
         errors.append("id is required")
+    selected = membership.get("plan_id")
+    if selected is not None and not isinstance(selected, str):
+        return ["invalid plan id"]
+    if selected in METERED_PLANS or membership.get("plan_effective_from") or "plan_revisions" in membership:
+        previous = ""
+        history = membership.get("plan_revisions", [])
+        if not isinstance(history, list):
+            return ["invalid plan history"]
+        for item in [*history, {"plan_id": selected, "effective_from": membership.get("plan_effective_from")}]:
+            if not isinstance(item, dict) or set(item) != {"plan_id", "effective_from"}:
+                return ["invalid plan revision"]
+            plan_id = item["plan_id"]
+            if plan_id is not None and (not isinstance(plan_id, str)
+                                        or METERED_PLANS.get(plan_id) != membership.get("family")):
+                return ["plan does not match membership"]
+            date = item["effective_from"]
+            if (not isinstance(date, str) or len(date) != 10 or date[4] != "-" or date[7] != "-"
+                    or not date.replace("-", "").isdigit() or _epoch(date) is None or date < previous):
+                return ["invalid plan effective date"]
+            previous = date
     if "api_only" in membership and not isinstance(membership["api_only"], bool):
         errors.append("api_only must be a boolean")
     if "billing_arrangement" in membership and membership["billing_arrangement"] not in ("subscription", "prepaid", "unconfirmed"):

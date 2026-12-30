@@ -111,13 +111,17 @@ def _split_window_expenditure(account: Mapping[str, Any], plans: Mapping[str, An
     custom = account.get("custom_plan")
     seats = [r for r in (account.get("seat_revisions") or []) if isinstance(r, dict)]
     candidates = revisions + seats + ([custom] if isinstance(custom, dict) else [])
+    dated = account.get("plan_effective_from")
+    if dated:
+        candidates.extend(account.get("plan_revisions", []))
+        candidates.append({"effective_from": dated})
     splits = set()
     for rev in candidates:
         for key in ("effective_from", "effective_to"):
             ts = mem._epoch(rev.get(key))
             if ts is not None and window_since < ts < window_until:
                 splits.add(ts)
-    if not splits:
+    if not splits and not dated:
         return None
     points = [window_since] + sorted(splits) + [window_until]
     total = window_until - window_since
@@ -128,7 +132,12 @@ def _split_window_expenditure(account: Mapping[str, Any], plans: Mapping[str, An
     changed = False
     used_rates: dict[str, Mapping[str, Any]] = {}
     for start, end in zip(points, points[1:]):
-        fee = mem.resolve_fee(account, plans, (start + end) / 2)
+        midpoint = (start + end) / 2
+        # Outside an explicitly dated membership there was no subscription
+        # to allocate. An active but unpriced plan still propagates a gap.
+        if dated and not mem.plan_at(account, midpoint).get("plan_id"):
+            continue
+        fee = mem.resolve_fee(account, plans, midpoint)
         effective = fee.get("effective") or {}
         published = fee.get("published") or {}
         fee_currency = effective.get("currency") or published.get("currency")
@@ -648,7 +657,7 @@ def _renewal_for(account: Mapping[str, Any], fee: Mapping[str, Any],
     cycle = effective.get("billing_cycle") or {}
     anchor = cycle.get("anchor_day")
     override = fee.get("override") or {}
-    anniversary = override.get("effective_from")
+    anniversary = override.get("effective_from") or mem.plan_at(account, at).get("plan_effective_from")
     if anniversary is None and plan and plan.get("source") == "user_defined":
         anniversary = (plan.get("effective") or {}).get("effective_from")
     if anchor is None and anniversary is not None and period in ("quarter", "year", "week"):
@@ -783,7 +792,7 @@ def build_economics_report(
     other_rows: list[dict[str, Any]] = []
     for account in accounts:
         aid = str(account.get("id") or "")
-        plan = _plan_for(account, plans)
+        plan = _plan_for(mem.plan_at(account, moment), plans)
         arrangement = str(account.get("route_arrangement") or mem.billing_arrangement(account))
         fee = mem.resolve_fee(account, plans, moment)
         routes = mapping["by_account"].get(aid, {"routes": [], "basis": "route"})
@@ -852,10 +861,15 @@ def build_economics_report(
             # split segments used; identical citations appear only once.
             notes.extend(n for n in split_notes if n not in notes)
 
+        detail = (analytics.get("billing") or {}).get("memberships", {}).get(aid)
+        if account.get("plan_id") in mem.METERED_PLANS:
+            usage = _sum_usage([detail] if detail else [])
         usage_value = usage["list_usd"]
         difference = None
         if window_usd is not None and usage_value is not None:
-            difference = round(usage_value - window_usd, 6)
+            gross = detail.get("gross_usd") if detail else usage_value
+            if gross is not None:
+                difference = round(gross - window_usd, 6)
 
         blockers: list[dict[str, Any]] = []
         if monthly is None:
@@ -935,7 +949,10 @@ def build_economics_report(
         if usage["calls"] == 0 and monthly is not None and status == "ok":
             notes.append("No usage was observed for this subscription in this window.")
 
+        if detail and status == "ok" and (detail["estimated"] or detail["rate_gaps"]):
+            status = "partial"
         subscription_rows.append({
+            "metering": detail,
             "account_id": aid, "label": account.get("label") or aid,
             "family": account.get("family"), "arrangement": arrangement,
             "plan_id": account.get("plan_id"), "plan_name": (plan or {}).get("name"),
@@ -1261,9 +1278,18 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
             bucket = usage_by_month.get(month)
             if bucket is None:
                 continue
+            detail = priced.get("_gateway") or {}
             route = priced["provider"]
             entry = bucket.setdefault(route, {"list_usd": 0.0, "has_value": False, "tokens": 0,
                                               "calls": 0, "priced_tokens": 0, "unpriced_tokens": 0})
+            if detail:
+                if not detail.get("account_id"):
+                    continue
+                entry["account_id"] = detail["account_id"]
+                if priced["expenditure_usd"] is None:
+                    entry["missing_spend"] = True
+                else:
+                    entry["spend"] = entry.get("spend", 0) + priced["expenditure_usd"]
             entry["tokens"] += priced["_tokens"]
             entry["calls"] += 1
             if priced["list_usd"] is not None:
@@ -1328,11 +1354,30 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
             effective = fee.get("effective") or {}
             monthly = monthly_equivalent(effective.get("amount"), effective.get("period"))
             currency = str(effective.get("currency") or "").upper() or None
+            if fee_account.get("plan_effective_from"):
+                # This chart compares one monthly equivalent per calendar
+                # month. Weight each selected tier by its share of that month.
+                split = _split_window_expenditure(fee_account, month_plans, {}, spec["start_ts"],
+                                                  spec["end_ts"], MEAN_MONTH_DAYS)
+                monthly = split[0]
+                if monthly == 0 and currency is None:
+                    continue
+                if monthly is not None and currency is None:
+                    for rev in [*fee_account.get("plan_revisions", []),
+                                {"effective_from": fee_account["plan_effective_from"]}]:
+                        start = mem._epoch(rev["effective_from"])
+                        if spec["start_ts"] <= start < spec["end_ts"]:
+                            part = mem.resolve_fee(fee_account, month_plans, start)
+                            currency = (part.get("effective") or {}).get("currency")
+                            if currency:
+                                break
             if monthly is None or currency is None:
                 unknown_fees += 1
                 continue
             fees_by_currency[currency] = round(fees_by_currency.get(currency, 0.0) + monthly, 6)
         usage_total = 0.0
+        gateway_spend = 0.0
+        missing_spend = False
         usage_calls = 0
         priced_tokens = 0
         total_tokens = 0
@@ -1344,10 +1389,14 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
             arrangement = mstore.account_route_arrangement(account, route_store, midpoint)
             if arrangement not in SUBSCRIPTION_ARRANGEMENTS:
                 continue
+            if account.get("plan_id") in mem.METERED_PLANS:
+                routes = [key for key, item in bucket.items() if item.get("account_id") == aid]
             for route in routes:
                 entry = bucket.get(route)
                 if entry is None:
                     continue
+                gateway_spend += entry.get("spend", 0)
+                missing_spend |= bool(entry.get("missing_spend"))
                 if entry["has_value"]:
                     usage_total += entry["list_usd"]
                 if entry["unpriced_tokens"]:
@@ -1418,7 +1467,8 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
         if usage_value is None and total_tokens and not priced_tokens:
             difference_notes.append("Usage in this month has no published price.")
         if not unknown_fees and not ownership_transition and usage_value is not None and fees_usd is not None:
-            difference = round(usage_value - fees_usd, 6)
+            if not missing_spend:
+                difference = round(usage_value - gateway_spend - fees_usd, 6)
         if mixed_pricing:
             difference_notes.append(
                 f"Only {coverage * 100:.1f}% of this month's attributed usage is priced; "

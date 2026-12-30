@@ -189,6 +189,8 @@ _ADDITIVE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("call_class", "TEXT"),
     ("usage_reported", "INTEGER"),
     ("response_model", "TEXT"),
+    ("funding", "TEXT"),
+    ("debit_usd", "REAL"),
     ("project_path", "TEXT"),
     ("project_kind", "TEXT"),
 )
@@ -785,8 +787,8 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 cache_write_tokens, reasoning_tokens, prompt_tokens, total_tokens,
                 error_type, status_code, recorded_at,
                 cache_read_reported, cache_write_reported, call_class, usage_reported,
-                project_path, project_kind
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                project_path, project_kind, funding, debit_usd
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 record["event_id"], record["ts"], record.get("started_at"),
@@ -806,6 +808,7 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 _tri_value(record.get("cache_write_reported")),
                 record.get("call_class"), _tri_value(record.get("usage_reported")),
                 record.get("project_path"), record.get("project_kind"),
+                record.get("funding"), record.get("debit_usd"),
             ),
         )
         inserted = cur.rowcount > 0
@@ -829,7 +832,8 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     cache_write_tokens=?, reasoning_tokens=?, prompt_tokens=?,
                     total_tokens=?, error_type='', status_code=NULL, recorded_at=?,
                     cache_read_reported=?, cache_write_reported=?, call_class=?, usage_reported=?,
-                    project_path=COALESCE(project_path, ?), project_kind=COALESCE(project_kind, ?)
+                    project_path=COALESCE(project_path, ?), project_kind=COALESCE(project_kind, ?),
+                    funding=?, debit_usd=?
                  WHERE event_id=? AND outcome!='ok'
                 """,
                 (
@@ -849,7 +853,7 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     _tri_value(record.get("cache_write_reported")),
                     record.get("call_class"), _tri_value(record.get("usage_reported")),
                     record.get("project_path"), record.get("project_kind"),
-                    record["event_id"],
+                    record.get("funding"), record.get("debit_usd"), record["event_id"],
                 ),
             )
             conn.commit()
@@ -1056,7 +1060,11 @@ def query_calls(
         ).fetchall()
     except sqlite3.Error as exc:
         raise LedgerUnavailable(f"could not query usage calls: {exc}") from exc
-    return [dict(row) for row in rows]
+    calls = [dict(row) for row in rows]
+    if calls and __package__:
+        from .gateway import annotate
+        annotate(conn, calls, retained_since, _retention_cutoff(time.time() if now is None else now))
+    return calls
 
 
 def recording_info(conn: Optional[sqlite3.Connection], *, now: Optional[float] = None) -> dict[str, Any]:

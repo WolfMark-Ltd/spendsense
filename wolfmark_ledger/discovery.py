@@ -33,6 +33,16 @@ from . import membership as mem
 #: Provider aliases that resolve to one canonical family. Mirrors how Hermes
 #: registers `-chat` / `-claude` wire variants of the same endpoint.
 PROVIDER_ALIASES = {
+    "commandcode-inference": "commandcode-moat",
+    "https://api.commandcode.ai/inference": "commandcode-moat",
+    "https://api.commandcode.ai/inference/v1": "commandcode-moat",
+    "ai-gateway": "vercel",
+    "ai_gateway": "vercel",
+    "aigateway": "vercel",
+    "vercel-ai-gateway": "vercel",
+    "vercel-gateway": "vercel",
+    "https://ai-gateway.vercel.sh": "vercel",
+    "https://ai-gateway.vercel.sh/v1": "vercel",
     "commandcode-chat": "commandcode",
     "commandcode-claude": "commandcode-anthropic",
 }
@@ -63,7 +73,7 @@ def hermes_home(home: Optional[Path | str] = None) -> Path:
 
 def canonical_provider(name: str) -> str:
     key = str(name or "").strip().lower()
-    return PROVIDER_ALIASES.get(key, key)
+    return PROVIDER_ALIASES.get(key.rstrip("/"), key)
 
 
 class CredentialInventoryUnavailable(RuntimeError):
@@ -691,8 +701,14 @@ def discover(catalogue: Mapping[str, Any] | None, *, include_native: bool = True
         accounts.append(account)
 
     catalogued = {str(p.get("provider_family")) for p in (catalogue or {}).get("plans") or []}
+    # The same personal key can pay for GOAT and MOAT. Offer the latter
+    # separately without claiming the former's routes or adding a credential.
+    if ("commandcode-moat" in catalogued and "commandcode-moat" not in slots
+            and wanted is None and {"commandcode", "commandcode-anthropic"} & slots.keys()):
+        accounts.append(_slot_only("commandcode-moat", {}, catalogue, now=now))
     matched = {mem.PLAN_FAMILY_ALIASES.get(family, family) for family in slots}
     # Only a complete inventory can establish absence.
+    matched.update(account["family"] for account in accounts)
     absent = sorted(catalogued - matched) if complete else []
     # The probe outcome per family, without the snapshot (already in
     # ``snapshots``): a caller composing account cards needs to say *why* a

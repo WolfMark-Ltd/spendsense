@@ -248,7 +248,8 @@ def _paid_entitlement(account: Mapping[str, Any], catalogue: Mapping[str, Any] |
     plan_id = str(account.get("plan_id") or "").strip()
     custom = mem.custom_plan_view(account)
     plan = custom if custom and custom.get("id") == plan_id else mem.plan_index(catalogue).get(plan_id)
-    if plan and plan.get("billing_arrangement") == "free_tier":
+    if (account.get("plan_effective_from") or plan_id in mem.METERED_PLANS
+            or (plan and plan.get("billing_arrangement") == "free_tier")):
         return False
     # Ask what the fee was at ``at`` without letting the account's CURRENT
     # saved arrangement rewrite history: resolve_fee reports no fee for a
@@ -294,7 +295,8 @@ def paid_membership(account: Mapping[str, Any], catalogue: Mapping[str, Any] | N
     plan_id = str(account.get("plan_id") or "").strip()
     custom = mem.custom_plan_view(account)
     plan = custom if custom and custom.get("id") == plan_id else mem.plan_index(catalogue).get(plan_id)
-    if plan and plan.get("billing_arrangement") == "free_tier":
+    if (account.get("plan_effective_from") or plan_id in mem.METERED_PLANS
+            or (plan and plan.get("billing_arrangement") == "free_tier")):
         return False
     fee = mem.resolve_fee(account, catalogue, at)
     amount = (fee.get("effective") or {}).get("amount")
@@ -945,6 +947,18 @@ def save_account(account: Mapping[str, Any], path: Optional[Path | str] = None,
                 raise MembershipConflict("conflict: this membership changed since you loaded it; reload before saving")
             position = next(i for i, a in enumerate(accounts)
                             if str(a.get("id")) == str(account.get("id")))
+        # Append under the same revision lock as the account. A preview,
+        # fee edit or echoed card cannot rewrite the dates of earlier tiers.
+        prior = existing or {}
+        history = prior.get("plan_revisions", [])
+        if account.get("plan_revisions", []) != history:
+            raise ValueError("plan history is managed by the membership store")
+        start = prior.get("plan_effective_from")
+        if start and (prior.get("plan_id"), start) != (account.get("plan_id"), account.get("plan_effective_from")):
+            if (account.get("plan_effective_from") or "") < start:
+                raise ValueError("plan effective date precedes the latest selection")
+            revision = {"plan_id": prior.get("plan_id"), "effective_from": start}
+            account = {**account, "plan_revisions": [*history, revision]}
         bound_identity = (seat_entry is not None and seat_entry["identity"] in (None, "")
                           and account.get("identity") not in (None, ""))
         if bound_identity:

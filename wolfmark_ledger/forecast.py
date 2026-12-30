@@ -151,7 +151,8 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
                     and len(known) == len(cycle_rows)
                     and not any(r.get(partial_key) for r in cycle_rows))
     missing_key = 'list_price_missing' if estimated else 'expenditure_reason'
-    estimated_calls = sum(value is not None and bool(row.get(missing_key))
+    estimated_calls = sum(value is not None and (bool(row.get(missing_key))
+                          or (not estimated and bool(row.get('gateway_estimate'))))
                           for row, value in zip(cycle_rows, charges))
     measured_calls = len(known) - estimated_calls
     conversion = 1.0 if budget['currency'] == 'USD' else None
@@ -361,7 +362,7 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                     event = {}
                     if item.get('outcome') == 'ok' and _valid_counters(item):
                         event = _event_result(item, book, 'list', statuses, at=item['ts'], rate_memo=memo)
-                        if event.get('pricing_provenance') == 'provider_native':
+                        if event.get('_gateway') or event.get('pricing_provenance') == 'provider_native':
                             list_usd = event.get('effective_usd')
                             if list_usd is None:
                                 list_usd = event.get('list_usd')
@@ -385,6 +386,7 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                     rows.append({**item, 'list_usd': list_usd,
                                  'list_price_missing': event.get('_list_price_missing'),
                                  'expenditure_reason': event.get('expenditure_reason'),
+                                 'gateway_estimate': event.get('_gateway_estimate'),
                                  'list_write_basis': event.get('list_write_basis'),
                                  'spend_write_basis': write_basis,
                                  'equivalent_partial': bool(event.get('_list_price_missing')
@@ -392,7 +394,7 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                                                             or event.get('_cost_bounds')),
                                  'expenditure_usd': metered_usd,
                                  'expenditure_basis': metered_basis,
-                                 'expenditure_partial': bool(write_basis or event.get('expenditure_reason')
+                                 'expenditure_partial': bool(event.get('_gateway_estimate') or write_basis or event.get('expenditure_reason')
                                                              or metered_basis == 'range'
                                                              or (metered_basis != 'included'
                                                                  and event.get('_cost_bounds'))),
