@@ -13,6 +13,8 @@ import unittest
 from unittest import mock
 
 from wolfmark_ledger import discovery, membership as mem, nous_portal
+from wolfmark_ledger import membership_api as api
+from wolfmark_ledger import membership_store as store
 
 CREDITS_LINES = [
     "📈 Nous credits",
@@ -191,6 +193,100 @@ class NousProbeTest(unittest.TestCase):
             result = discovery.native_snapshot("nous", cache_seconds=0)
         self.assertEqual(result["state"], "unavailable")
         self.assertIsNone(result["snapshot"])
+
+    def test_a_sign_out_is_not_hidden_by_the_probe_cache(self) -> None:
+        # An explicit read after sign-out (or a same-profile account
+        # switch) must not hand back the previous account's balance.
+        views = [fake_view(CREDITS_LINES), fake_view([])]
+        with mock.patch.object(nous_portal, "_view", side_effect=lambda **kw: views.pop(0)(**kw)):
+            first = discovery.native_snapshot("nous")
+            second = discovery.native_snapshot("nous")
+        self.assertEqual(first["state"], "ok")
+        self.assertEqual(second["state"], "unavailable")
+        self.assertIsNone(second["snapshot"])
+
+    def test_an_exhausted_budget_never_reaches_the_portal(self) -> None:
+        called = []
+        def view(**kwargs):
+            called.append(kwargs)
+            return CREDITS_LINES, False
+        with mock.patch.object(nous_portal, "_view", view):
+            results = discovery.probe_providers(["nous"], budget_seconds=0)
+        self.assertEqual(results["nous"]["state"], "unavailable")
+        self.assertIn("budget exhausted", results["nous"]["reason"])
+        self.assertEqual(called, [])
+
+
+class NousCardSeparationTest(unittest.TestCase):
+    """The Portal reading is profile-level: never a membership card's."""
+
+    def setUp(self) -> None:
+        nous_portal.reset_for_tests()
+        discovery._CACHE.clear()
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        from pathlib import Path
+        self.store_path = Path(self.tmp.name) / "memberships.json"
+        self.catalogue = api.load_plans()
+
+    def tearDown(self) -> None:
+        nous_portal.reset_for_tests()
+        discovery._CACHE.clear()
+
+    def _snapshot(self):
+        with mock.patch.object(nous_portal, "_view", fake_view(CREDITS_LINES)):
+            return nous_portal.reading()["snapshot"]
+
+    def test_the_portal_balance_stays_off_an_api_key_card(self) -> None:
+        account = {
+            "id": "nous:default", "family": "nous", "label": "API key",
+            "api_only": True, "route_slugs": ["nous"], "credential_present": True,
+            "identity": None, "fee_overrides": [], "manual_exhaustions": [],
+            "advanced": {"model_mapping": {}, "rate_override": {}},
+        }
+        store.save_account(account, self.store_path)
+        payload = api.accounts_payload(path=self.store_path, catalogue=self.catalogue,
+                                       native_snapshots={"nous": self._snapshot()})
+        card = payload["accounts"][0]
+        self.assertEqual(card["effective_arrangement"], "api_only")
+        self.assertEqual(card["quota"]["provider_details"], [],
+                         "the Portal balance is not the API key's reading")
+        self.assertEqual(card["native_state"], "absent")
+        portal = payload["nous_portal"]
+        self.assertEqual(portal["state"], "live")
+        self.assertEqual(portal["details"], CREDITS_LINES)
+
+    def test_a_sign_out_transition_through_the_membership_api(self) -> None:
+        account = {
+            "id": "nous:default", "family": "nous", "label": "API key",
+            "api_only": True, "route_slugs": ["nous"], "credential_present": True,
+            "identity": None, "fee_overrides": [], "manual_exhaustions": [],
+            "advanced": {"model_mapping": {}, "rate_override": {}},
+        }
+        store.save_account(account, self.store_path)
+        views = [fake_view(CREDITS_LINES), fake_view([])]
+        with mock.patch.object(nous_portal, "_view", side_effect=lambda **kw: views.pop(0)(**kw)):
+            first = api.accounts_payload(native=True, path=self.store_path,
+                                         catalogue=self.catalogue)
+            second = api.accounts_payload(native=True, path=self.store_path,
+                                          catalogue=self.catalogue)
+        self.assertEqual(first["nous_portal"]["state"], "live")
+        self.assertIsNone(second["nous_portal"],
+                          "after sign-out the previous balance must not survive")
+
+    def test_usage_window_marker_without_attribution(self) -> None:
+        with mock.patch.object(nous_portal, "_view", fake_view(WINDOW_LINES, True)):
+            snapshot = nous_portal.reading()["snapshot"]
+        account = {
+            "id": "nous:default", "family": "nous", "label": "API key",
+            "api_only": True, "route_slugs": ["nous"], "credential_present": True,
+            "identity": None, "fee_overrides": [], "manual_exhaustions": [],
+            "advanced": {"model_mapping": {}, "rate_override": {}},
+        }
+        card = api.account_card(account, self.catalogue, snapshot)
+        self.assertTrue(card["quota"]["provider_usage_window"])
+        self.assertEqual(card["quota"]["provider_details"], [])
 
 
 if __name__ == "__main__":

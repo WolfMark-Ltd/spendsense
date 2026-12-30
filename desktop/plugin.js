@@ -10180,7 +10180,12 @@ function allowanceReadState(account, context = {}) {
   const t = context.t || needsAttentionEn
   const quota = account?.quota || {}
   const probe = account?.native_probe || null
-  const provider = String(quota.provider_state || quota.state || account?.native_state || 'absent')
+  let provider = String(quota.provider_state || quota.state || account?.native_state || 'absent')
+  // Freshness is a clock fact, not a fetch fact: a reading the pane has
+  // held past the backend's stale limit is stale even though the fetch
+  // that produced it was live. 900 s mirrors membership.NATIVE_STALE_SECONDS.
+  const heldAge = providerAgeSeconds(quota, context.readAt, context.now ?? Date.now())
+  if (provider === 'live' && heldAge !== null && heldAge > 900) provider = 'stale'
   const windows = Array.isArray(quota.windows) ? quota.windows : []
   const reported = windows.filter(window =>
     Array.isArray(window?.basis) && window.basis.includes('provider_reported'))
@@ -10258,7 +10263,7 @@ function membershipReadingStatus(rows, t = needsAttentionEn, context = null) {
     // read, a read that failed, and a read nobody has asked for yet are three
     // different situations, and none of them is zero usage.
     const read = context?.account
-      ? allowanceReadState(context.account, { native: !!context.native, t })
+      ? allowanceReadState(context.account, { native: !!context.native, t, now: context.now, readAt: context.readAt })
       : null
     // A details-only reading (Nous Portal) has no window rows but is a
     // reading all the same: the chip says so instead of "unreported".
@@ -11151,9 +11156,9 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
   const rawEntitlementDraft = useValue($membershipEntitlementDraft)
   // Why this account has or has not a provider reading travels with the rows,
   // so the row chip, the window rows and the note all say the same thing.
-  const read = allowanceReadState(account, { native: !!native, t })
+  const read = allowanceReadState(account, { native: !!native, t, now, readAt })
   const rows = quotaRows(account, now, t, { readState: read.state })
-  const readingStatus = membershipReadingStatus(rows, t, { account, native: !!native })
+  const readingStatus = membershipReadingStatus(rows, t, { account, native: !!native, now, readAt })
   // The page explains the Hermes data limitation once. A card repeats only the
   // states the reader must act on, never the normal limitation again.
   const readNoteKey = ['failed', 'stale', 'unverified'].includes(read.state) ? allowanceReadNoteKey(read.state) : ''
@@ -11577,7 +11582,7 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
       children: t(readNoteKey) }) : null,
     readAge ? jsx('p', { className: 'wm-note wm-reading-note', 'data-reading-age': 'true',
       children: readAge }) : null,
-    (account?.quota?.provider_details || []).length
+    (read.state === 'reported' && (account?.quota?.provider_details || []).length)
       ? jsxs('ul', { className: 'wm-quota wm-provider-details', 'data-provider-details': 'true',
           children: account.quota.provider_details.map((line, i) =>
             jsx('li', { children: String(line) }, `pd${i}`)) })
@@ -11617,7 +11622,12 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
             ? exhaustionForm : null
         ] }, row.rowKey)) })
       : jsxs('div', { className: 'wm-quota-empty', children: [
-          jsx('p', { className: 'wm-note', children: t('memNoWindows') }),
+          // A usage-window Portal reading does publish windows (the
+          // large-model one lives in the profile's Portal balance), so
+          // the empty text must not contradict it.
+          account?.quota?.provider_usage_window
+            ? null
+            : jsx('p', { className: 'wm-note', children: t('memNoWindows') }),
           jsx(ProductButton, { type: 'button', className: 'wm-button', 'data-action': 'exhaust-account',
             disabled: !!busy,
             'aria-expanded': exhaustionDraft?.scope_kind === 'account',
@@ -11705,6 +11715,29 @@ function membershipReadFailures(accounts) {
   return { failed: failed.length, missing: missing.length, total: list.length }
 }
 
+/** The active profile's Nous Portal balance, shown once and attributed
+ * to no membership: Hermes cannot yet say which Portal account it read. */
+function NousPortalBalance({ portal, readAt }) {
+  const t = usePluginI18n(ID)
+  const now = useValue($membershipClock)
+  const details = Array.isArray(portal?.details) ? portal.details : []
+  if (!portal || !details.length) return null
+  const age = providerAgeSeconds(portal, readAt, now)
+  const stale = portal.state !== 'live' || (age !== null && age > 900)
+  const ageText = readingAgeText({ age_seconds: age }, t)
+  return jsxs('section', { className: 'wm-nous-portal', 'data-nous-portal': 'true',
+    'data-state': stale ? 'stale' : 'reported', children: [
+      jsxs('div', { className: 'wm-quota-head', children: [
+        jsx('span', { className: 'wm-quota-label', children: membershipFriendlyProvider('nous', t) }),
+        jsx('span', { className: 'wm-chip', 'data-state': stale ? 'stale' : 'live',
+          children: stale ? t('memAllowanceStale') : t('memAllowanceReported') })
+      ] }),
+      ageText ? jsx('p', { className: 'wm-note', children: ageText }) : null,
+      stale ? null
+        : jsxs('ul', { className: 'wm-quota wm-provider-details', children:
+            details.map((line, i) => jsx('li', { children: String(line) }, `np${i}`)) })
+    ] })
+}
 function MembershipsPage() {
   // The identity is reactive. Switching gateway or profile selects another
   // cache. Re-activating the same pair keeps the list and refreshes it.
@@ -11774,7 +11807,8 @@ function MembershipsPage() {
     if (accounts.data.read !== watermark) return
     $membershipSnapshot.set({
       identity: dataId, readActivation: identity, accounts: accounts.data.accounts, at: accounts.data.at,
-      store: accounts.data.store, notes: accounts.data.notes
+      store: accounts.data.store, notes: accounts.data.notes,
+      nousPortal: accounts.data.nous_portal || null
     })
     // retainedStore: opening the store gate does not change the cached body,
     // and this copy is what the pane renders.
@@ -12189,6 +12223,9 @@ function MembershipsPage() {
                     disabled: !!busy, onClick: () => runManualRefresh(() => refreshReadings()), children: t('memRetryReadings') })
                 : null
             ] })
+        : null,
+      current?.nousPortal
+        ? jsx(NousPortalBalance, { portal: current.nousPortal, readAt: current?.at || null })
         : null,
       jsxs('details', { className: 'wm-note wm-membership-explainer', children: [
         jsx('summary', { children: t('memFeesHelp') }),
@@ -20605,7 +20642,7 @@ export const __test = {
   $membershipBusy, $membershipNative, $membershipAttentionOnly, $membershipDraft, $scopeConnection, $scopeProfile,
   fmtMoney, fmtMembershipMoney, membershipCurrencyCode, feeLabel, quotaRows, membershipReadingStatus, needsAttention, membershipSummary, feesLabel, accountPlanChoices,
   feeLineLabels, membershipSummaryCards, MembershipSummaryCard, membershipGroupOpensWithRow,
-  allowanceReadState, allowanceReadNoteKey, readingAgeText, providerAgeSeconds, membershipReadFailures,
+  allowanceReadState, allowanceReadNoteKey, readingAgeText, providerAgeSeconds, membershipReadFailures, NousPortalBalance,
   arrangementGroup, MEMBERSHIP_GROUP_META, membershipReadingHealth, readingHealthText, readingHealthParts, humaniseSlug,
   membershipAccountName, membershipFriendlyProvider, COSTS_VALUE_ANCHORS, openCostsValue, wxErrorText, ATTENTION_LIST_LIMIT,
   membershipProviderLabel, membershipIdentityLabel, membershipAccountShortcutLabel,

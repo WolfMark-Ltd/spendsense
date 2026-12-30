@@ -74,3 +74,26 @@ test('no details and no windows stays unreported, never zero', () => {
   const account = nousAccount('live', [])
   assert.equal(T.allowanceReadState(account, { native: true }).state, 'unreported')
 })
+
+test('a reading held past fifteen minutes turns stale on the clock', () => {
+  const now = Date.now()
+  const account = nousAccount('live', LINES)
+  account.quota.age_seconds = 60
+  const held = { native: true, now, readAt: now - 20 * 60_000 }
+  assert.equal(T.allowanceReadState(account, held).state, 'stale',
+    'the fetch was live; the held reading is not')
+  assert.equal(T.membershipReadingStatus([], undefined,
+    { account, native: true, now, readAt: now - 20 * 60_000 }).state, 'stale')
+})
+
+test('the profile Portal balance suppresses its figures once stale', () => {
+  const tree = portal => T.NousPortalBalance({ portal, readAt: Date.now() })
+  const fresh = tree({ state: 'live', details: LINES, age_seconds: 10 })
+  assert.equal(fresh.props['data-state'], 'reported')
+  assert.ok(JSON.stringify(fresh).includes('Top-up credits'),
+    'a fresh balance shows the provider lines')
+  const stale = tree({ state: 'live', details: LINES, age_seconds: 20 * 60 })
+  assert.equal(stale.props['data-state'], 'stale')
+  assert.ok(!JSON.stringify(stale).includes('Top-up credits'),
+    'an expired balance shows no figures')
+})
