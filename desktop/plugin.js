@@ -9878,7 +9878,7 @@ function membershipQuery(native = false, identity = membershipIdentityNow(),
       // `at` is when this answer arrived: the reading's age only stays true
       // while it is measured from the answer, not from when the server priced it.
       return { identity, generation, read, at: Date.now(), accounts, store: result.store || null,
-               notes: Array.isArray(result.notes) ? result.notes : [] }
+               notes: Array.isArray(result.notes) ? result.notes : [], nous_portal: result.nous_portal || null }
     },
     retry: false, staleTime: 5_000
   }
@@ -11915,7 +11915,7 @@ function MembershipsPage() {
           const dataId = membershipDataIdentity(captured)
           if (payload.read === (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) {
             $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
-                                      at: payload.at, store: payload.store, notes: payload.notes })
+                                      at: payload.at, store: payload.store, notes: payload.notes, nousPortal: payload.nous_portal || null })
           }
           setMembershipNotice(captured, 'good', t('memSaved'), operation, key)
         }
@@ -12064,7 +12064,7 @@ function MembershipsPage() {
       if (!membershipOperationCurrent(captured, operation)) return
       if (Array.isArray(result?.accounts)) {
         $membershipSnapshot.set({ identity: membershipDataIdentity(captured), readActivation: captured, accounts: result.accounts, at: Date.now(),
-                                  store: result.store || null, notes: result.notes || [] })
+                                  store: result.store || null, notes: result.notes || [], nousPortal: result.nous_portal || null })
       }
       const inventoryDown = result?.native_inventory === 'unavailable'
       const summary = inventoryDown ? t('memErrDiscoveryUnavailable')
@@ -12082,7 +12082,7 @@ function MembershipsPage() {
           return
         }
         $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
-                                  at: payload.at, store: payload.store, notes: payload.notes })
+                                  at: payload.at, store: payload.store, notes: payload.notes, nousPortal: payload.nous_portal || null })
         setMembershipNotice(captured, inventoryDown ? 'warn' : 'good', summary, operation)
       } catch (readError) {
         setMembershipNotice(captured, 'warn',
@@ -12117,7 +12117,7 @@ function MembershipsPage() {
           payload.read !== (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) return
       $membershipNative.set(true)
       $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
-                                at: payload.at, store: payload.store, notes: payload.notes })
+                                at: payload.at, store: payload.store, notes: payload.notes, nousPortal: payload.nous_portal || null })
       await invalidateWeatherFor(captured)
       // A refresh that could not read every account is not a clean sweep.
       const failures = membershipReadFailures(payload.accounts)

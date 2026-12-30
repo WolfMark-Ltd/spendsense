@@ -111,7 +111,7 @@ const flush = async (times = 6) => {
 }
 
 /** Render the real MembershipsPage over the shared account matrix. */
-const boot = async ({ locale = 'en', accounts = null } = {}) => {
+const boot = async ({ locale = 'en', accounts = null, portal = undefined } = {}) => {
   queryClient.clear()
   T.$membershipSnapshot.set(null)
   T.$membershipDraft.set(null)
@@ -124,7 +124,8 @@ const boot = async ({ locale = 'en', accounts = null } = {}) => {
   T.$ledgerTab.set('memberships')
   // An accounts override renders a focused matrix for states the shared
   // clarity matrix does not cover; the shared fixtures stay untouched.
-  respond = accounts ? () => ({ ...clarityResponse(), accounts }) : () => clarityResponse()
+  respond = () => ({ ...clarityResponse(), ...(accounts ? { accounts } : {}),
+                     ...(portal !== undefined ? { nous_portal: portal } : {}) })
   i18nBackend.t = translator(locale)
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -482,6 +483,22 @@ test('backend messages stay behind the technical details, in both languages', as
     assert.deepEqual(carriers, [],
       `${locale}: no raw provider error is rendered outside the technical details`)
   }
+})
+
+test('the Portal reading survives the query pipeline onto the page (#248)', async () => {
+  // The whole path, not the component alone: backend body -> queryFn ->
+  // snapshot -> page. A field dropped anywhere in that chain leaves the
+  // panel silently absent.
+  const portal = { state: 'live', details: ['Top-up credits: $4.63', 'Total usable: $4.63'],
+                   age_seconds: 5, usage_window: false }
+  const withPortal = await boot({ portal })
+  const panel = withPortal.querySelector('[data-nous-portal]')
+  assert.ok(panel, 'a successful Portal reading renders its own panel')
+  assert.equal(panel.getAttribute('data-state'), 'reported')
+  assert.match(panel.textContent, /Top-up credits: \$4\.63/)
+  const without = await boot({ portal: null })
+  assert.equal(without.querySelector('[data-nous-portal]'), null,
+    'no Portal reading, no panel')
 })
 
 test('the memberships stylesheet carries the disclosure and highlight contracts', async () => {
