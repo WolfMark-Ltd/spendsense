@@ -865,6 +865,8 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
         "_usage_tokens": usage_tokens,
         "_tier_applied": tier_applied,
         "_tier_selected": bool(tier_selected),
+        "_list_price_missing": bool(effective and (effective.cache_read_defaulted
+                                                    or effective.cache_write_defaulted)),
         "_cost_bounds": tuple(sorted(cost_bounds)),
         "_cost_causes": tuple(sorted(cost_causes)),
         "_cost_high": cost_high,

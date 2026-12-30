@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spendsense'
-const PLUGIN_VERSION = '0.7.8'
+const PLUGIN_VERSION = '0.7.9'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 5
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -2850,11 +2850,13 @@ function useLive() {
   const billing = Array.isArray(v.billing) ? v.billing : []
   const amount = finiteValue(v.api_expenditure_usd)
   const equivalent = finiteValue(v.api_equivalent_usd)
-  const spend = amount != null && (billing.includes('charged') ||
-    (!billing.includes('included') && equivalent == null))
-  const cost = spend ? amount : equivalent
+  const spend = amount != null && (billing.includes('charged') || equivalent == null)
+  const effective = !spend && equivalent == null && !billing.includes('included')
+    ? finiteValue(v.provider_effective_usd) : null
+  const cost = spend ? amount : equivalent ?? effective
   const high = finiteValue(spend ? v.api_expenditure_usd_high : v.api_equivalent_usd_high)
-  const basis = spend && v.api_expenditure_basis === 'exact' && high != null && high > amount
+  const basis = effective != null ? v.provider_effective_basis
+    : spend && v.api_expenditure_basis === 'exact' && high != null && high > amount
     ? 'range' : spend ? v.api_expenditure_basis : v.api_equivalent_basis
   const shares = compositionShares(bucket)
   const readKnown = ['reported', 'partial', 'estimated'].includes(state.evidence.read)
@@ -2882,12 +2884,14 @@ function useLive() {
     cacheHitRateBasis: 'all_calls',
     cost, costBasis: basis, costSource: cost == null ? 'none' : 'backend_summary',
     costHigh: high,
-    costKind: spend ? (billing.includes('charged') && !billing.includes('unknown')
+    costKind: spend && v.api_expenditure_reported === true && basis === 'exact' ? 'actualCost'
+      : effective != null ? 'estimatedActualCost'
+      : spend ? (billing.includes('charged') && !billing.includes('unknown')
       ? 'estimatedActualCost' : 'estimatedUsage') : 'apiEquivalent',
     costPartial: !['exact', 'range', 'estimated'].includes(basis) ||
       (spend && (state.evidence.read !== 'reported' || state.evidence.write !== 'reported')),
-    costReason: spend ? v.api_expenditure_reason : v.api_equivalent_bound_reason,
-    included: billing.includes('included'), apiEquivalent: !spend,
+    costReason: effective != null ? v.provider_effective_reason : spend ? v.api_expenditure_reason : v.api_equivalent_bound_reason,
+    included: billing.includes('included'), apiEquivalent: !spend && effective == null,
     readBenefit: readBenefitState(v, state.totalCalls),
     savedCoverage: state.coverage ?? null, savedReason: state.reason,
     savedEvidence: state.evidence, excludedCalls: state.excludedCalls ?? 0,
@@ -6125,12 +6129,19 @@ function sessionBudgetStatus(live, configured, stale = false) {
 function budgetMetric(t, measurement) {
   return t(measurement === 'api_equivalent' ? 'budgetEstimated' : 'budgetActual')
 }
+function budgetLevelLabel(row, level, t) {
+  if (row?.coverage?.estimated_calls > 0) {
+    if (level === 'exceeded') return t('budgetEstimatedLimit')
+    return [t('budgetLevel_' + level), t('estimatedLabel')].join(' · ')
+  }
+  return t('budgetLevel_' + level)
+}
 function budgetTooltip(row, t) {
   const b = row.budget
   const amount = row.spend == null ? '—' : fmtMoney(row.spend, b.currency)
   const percent = row.percentage == null ? '—' : `${Math.round(row.percentage)}%`
-  return [`${b.label} · ${budgetMetric(t, b.measurement)} · ${amount} / ${fmtMoney(b.amount, b.currency)} (${percent}) · ${t('budgetLevel_' + row.level)}`,
-    row.partial && row.spend != null ? t('sidebarCostPartial') : null,
+  return [`${b.label} · ${budgetMetric(t, b.measurement)} · ${amount} / ${fmtMoney(b.amount, b.currency)} (${percent}) · ${budgetLevelLabel(row, row.level, t)}`,
+    (row.partial || row.complete === false) && row.spend != null ? t('budgetPartial') : null,
     row.stale ? t('budgetStale') : null,
     writePricingNote(row, t)].filter(Boolean).join(' · ')
 }
@@ -6238,7 +6249,7 @@ function BudgetPanel({ manage = false, forecasts = false }) {
           session?.stale ? jsx('span', { children: t('meterUpdating') }) : null,
           session?.partial && session.spend != null ? jsx('span', { children: t('sidebarCostPartial') }) : null,
           jsx('span', { className: 'wm-certainty', children: budgetMetric(t, budget.measurement) }),
-          jsx('span', { style: { color: budgetColour(level) }, children: `${level === 'warning' ? '▲ ' : level === 'exceeded' ? '■ ' : ''}${t('budgetLevel_' + level)}` })
+          jsx('span', { style: { color: budgetColour(level) }, children: `${level === 'warning' ? '▲ ' : level === 'exceeded' ? '■ ' : ''}${budgetLevelLabel(row, level, t)}` })
         ] }),
         jsx('small', { children: budget.scope === 'session' ? t('budgetSessionHelp') : `${t('budgetOption_' + budget.scope)}${budget.provider ? ' · ' + budget.provider : ''}${budget.model ? ' × ' + budget.model : ''} · ${budget.timezone} · ${row?.cycle?.start?.slice(0, 10) || '—'} → ${row?.cycle?.end?.slice(0, 10) || '—'}` }),
         jsx('div', { className: 'wm-budget-amount', title: row ? budgetTooltip(row, t) : t('budgetSessionHelp'), children:
@@ -10378,7 +10389,8 @@ function wxWindowRow(t, window) {
 
 /** One line for a cost-rule pool: rule-basis figures with their caveats. */
 function wxRuleRow(t, rule) {
-  const used = fmtMoney(rule.used_usd, 'USD')
+  const amount = fmtMoney(rule.used_usd, 'USD')
+  const used = rule.estimated && amount ? [amount, t('estimatedLabel')].join(' · ') : amount
   if (rule.limit_usd === null || rule.limit_usd === undefined) {
     return `${rule.label}: ${t('wxObservedSpend', used || '—')}`
   }
@@ -16701,11 +16713,12 @@ const I18N = {
     budgetViewAll: count => `View all ${count} limits`,
     budgetTitle: 'Budget guardrails', budgetShort: 'Budget', budgetAdd: 'Add limit', budgetManage: 'Manage limits',
     budgetEstimated: 'Estimated usage value · not billed', budgetActual: 'API expenditure',
-    budgetHelp: 'Advisory limits only. Estimated usage value uses catalogue prices, including subscription usage; it is not a bill. API expenditure limits count only estimated actual spend outside a paid membership and need timestamped charge evidence. Fees and allowances are never added. Partial amounts are known subtotals (+), not complete spending. Forecasts need at least three active days, full sample pricing and a fully observed cycle.',
+    budgetHelp: 'Advisory limits only. Estimated usage value uses catalogue prices, including subscription usage; it is not a bill. API expenditure limits count only estimated actual spend outside a paid membership and need timestamped charge evidence. Fees and allowances are never added. Forecasts need at least three active days, full sample pricing and a fully observed cycle.',
     budgetSessionHelp: 'Session limits use the recorded session’s API-equivalent value. Incomplete evidence cannot confirm that you are within budget.',
     budgetEmpty: 'Choose a monthly spending or estimated usage-value limit, or a session estimate limit.',
     budgetLoading: 'Reading local limits…', budgetFailed: 'Budget data is unavailable. Retry before editing.',
     budgetStale: 'Budget snapshot is stale. Warning colours are paused until a successful refresh.', budgetRetry: 'Retry',
+    budgetEstimatedLimit: 'Estimate at or above limit',
     budgetLevel_normal: 'Within limit', budgetLevel_info: 'Informational threshold', budgetLevel_warning: 'Warning threshold',
     budgetLevel_exceeded: 'Limit reached', budgetLevel_unavailable: 'Unavailable / incomplete', budgetLevel_disabled: 'Disabled',
     budgetName: 'Name', budgetAmount: 'Limit amount', budgetScope: 'Scope', budgetMeasurement: 'Measurement',
@@ -16718,7 +16731,7 @@ const I18N = {
     budgetUncertain: 'The budget may have been saved, but the write could not be confirmed. Reload budget settings before trying again.',
     budgetOption_total: 'All usage', budgetOption_provider: 'Provider route', budgetOption_model_route: 'Model × route', budgetOption_session: 'Session / conversation',
     budgetOption_api_equivalent: 'Estimated usage value (catalogue)', budgetOption_actual_metered: 'API expenditure',
-    budgetComplete: 'complete recorded coverage', budgetPartial: 'partial coverage · known subtotal only',
+    budgetComplete: 'complete recorded coverage', budgetPartial: 'incomplete coverage',
     budgetCoverage: (calls, covered, completeness) => `${covered}/${calls} calls measured · ${completeness}`,
     budgetProjection: (projected, remaining, days, breach) => `Cycle-end projection ${projected} · remaining ${remaining} · runway ${days} days · breach ${breach}`,
     budgetNoBreach: 'not projected this cycle', budgetBurn: (seven, thirty, trend, days, calls) => `7-day ${seven}/day · 30-day ${thirty}/day · ${trend} · ${days} active days / ${calls} calls`,
@@ -16796,9 +16809,9 @@ const I18N = {
     meterCoverageScope: 'this session',
     meterUnavailable: 'Session figures unavailable',
     estimatedUsage: 'Estimated usage value',
-    unpricedWrites: 'Excludes cache writes',
-    unpricedReads: 'Excludes cache reads',
-    unpricedCache: 'Excludes cache charges',
+    unpricedWrites: 'Estimated cache writes',
+    unpricedReads: 'Estimated cache reads',
+    unpricedCache: 'Estimated cache charges',
     meterIncluded: 'Included',
     meterIncludesPlan: 'Includes plan usage',
     nativeWriteAssumption: 'We assume the cache write price includes input.',
@@ -18271,7 +18284,7 @@ const I18N = {
     aboutFaqEquivalentA: 'API Equivalent is a comparison price: what your recorded tokens would cost at published pay-as-you-go API rates. It includes subscription-covered usage, so it answers “what would this have cost without the plan?” — handy when judging whether a membership is worth keeping. It is never money you spent and never a provider bill.',
     aboutFaqExpenditureQ: 'What does API Expenditure mean?',
     aboutFaqExpenditureA: 'API Expenditure is SpendSense’s estimate of actual spend: recorded provider debits first, otherwise the provider’s own rates, then the catalogue rate. Usage a paid membership already covers carries no expenditure — its value stays in the API Equivalent figure. Calls with no spend evidence are left out rather than guessed.',
-    aboutFaqExpenditureA2: 'The basis varies by call. A provider-reported debit is a confirmed per-call charge. Amounts priced from the provider’s own rates or the catalogue are rate-based valuations: promotional credits, prepaid balances, discounts and other unrecorded billing terms can make cash paid differ. Subscription fees are saved declarations of what you recorded paying, not confirmed payments.',
+    aboutFaqExpenditureA2: 'The basis varies by call. A provider-reported debit is a confirmed per-call charge. Amounts priced from the provider’s own rates or the catalogue are rate-based valuations: promotional credits, prepaid balances, discounts and other unrecorded billing terms can make cash paid differ. When a cache price is missing, SpendSense estimates that component at the input rate. Subscription fees are saved declarations of what you recorded paying, not confirmed payments.',
     aboutFaqBenefitQ: 'What is the difference between cache-read benefit and savings?',
     aboutFaqBenefitA: 'Cache-read benefit is the API-equivalent difference between full input pricing and cache-read pricing for recorded reads, before write costs. Theoretical net savings subtracts the cache-write premiums too, but only where the evidence — write counts and write rates — allows the calculation.',
     aboutFaqCodexWritesQ: 'Why do my Codex subscription calls show cache reads but no cache writes?',
@@ -18598,11 +18611,12 @@ const I18N = {
     budgetViewAll: count => `查看全部 ${count} 个限额`,
     budgetTitle: '预算护栏', budgetShort: '预算', budgetAdd: '添加限额', budgetManage: '管理限额',
     budgetEstimated: '估算用量价值 · 非账单', budgetActual: 'API 支出',
-    budgetHelp: '仅提供建议，不阻止调用。估算用量价值按目录价格计算，包括订阅用量，并非账单。API 支出限额仅统计未被付费会员覆盖的估计实际支出，需要带时间戳的费用证据。会员费和额度不会相加。部分金额为已知小计（+），不是完整支出。预测需要至少三个活跃日、样本定价完整且完整观察当前周期。',
+    budgetHelp: '仅提供建议，不阻止调用。估算用量价值按目录价格计算，包括订阅用量，并非账单。API 支出限额仅统计未被付费会员覆盖的估计实际支出，需要带时间戳的费用证据。会员费和额度不会相加。预测需要至少三个活跃日、样本定价完整且完整观察当前周期。',
     budgetSessionHelp: '会话限额使用已记录会话的 API 等值。证据不完整时无法确认是否在预算内。',
     budgetEmpty: '设置月度支出或估算用量价值限额，也可设置会话估算限额。',
     budgetLoading: '正在读取本地限额…', budgetFailed: '预算数据不可用。编辑前请重试。',
     budgetStale: '预算快照已过期。成功刷新前暂停警告着色。', budgetRetry: '重试',
+    budgetEstimatedLimit: '估算值已达或超过限额',
     budgetLevel_normal: '限额内', budgetLevel_info: '提示阈值', budgetLevel_warning: '警告阈值',
     budgetLevel_exceeded: '已达限额', budgetLevel_unavailable: '不可用／不完整', budgetLevel_disabled: '已禁用',
     budgetName: '名称', budgetAmount: '限额金额', budgetScope: '范围', budgetMeasurement: '计量类型',
@@ -18615,7 +18629,7 @@ const I18N = {
     budgetUncertain: '预算可能已保存，但无法确认写入是否完成。请先重新加载预算设置，再重试。',
     budgetOption_total: '全部用量', budgetOption_provider: '供应商线路', budgetOption_model_route: '模型 × 线路', budgetOption_session: '运行／会话',
     budgetOption_api_equivalent: '估算用量价值（目录）', budgetOption_actual_metered: 'API 支出',
-    budgetComplete: '记录覆盖完整', budgetPartial: '部分覆盖 · 仅已知小计',
+    budgetComplete: '记录覆盖完整', budgetPartial: '覆盖不完整',
     budgetCoverage: (calls, covered, completeness) => `${covered}/${calls} 次调用已计量 · ${completeness}`,
     budgetProjection: (projected, remaining, days, breach) => `周期末预测 ${projected} · 剩余 ${remaining} · 预计可用 ${days} 天 · 达限日期 ${breach}`,
     budgetNoBreach: '本周期预计不达限', budgetBurn: (seven, thirty, trend, days, calls) => `7 日 ${seven}/天 · 30 日 ${thirty}/天 · ${trend} · ${days} 个活跃日／${calls} 次调用`,
@@ -18693,9 +18707,9 @@ const I18N = {
     meterCoverageScope: '当前会话',
     meterUnavailable: '暂无可用的会话数据',
     estimatedUsage: '估算用量价值',
-    unpricedWrites: '未计缓存写入',
-    unpricedReads: '未计缓存读取',
-    unpricedCache: '未计缓存费用',
+    unpricedWrites: '缓存写入费用估算',
+    unpricedReads: '缓存读取费用估算',
+    unpricedCache: '缓存费用估算',
     meterIncluded: '套餐内',
     meterIncludesPlan: '含套餐内用量',
     nativeWriteAssumption: '估算假设缓存写入价格已包含输入费用。',
@@ -20162,7 +20176,7 @@ const I18N = {
     aboutFaqEquivalentA: 'API 等值是一个比价：您已记录的 token 按已发布的按量付费 API 单价计算会是多少。它包含订阅覆盖的用量，回答的是“如果没有这个套餐要花多少？”——适合用来判断某个会员是否值得保留。它从来不是您实际花的钱，也不是服务商账单。',
     aboutFaqExpenditureQ: 'API 支出是什么意思？',
     aboutFaqExpenditureA: 'API 支出是 SpendSense 对实际支出的估计：优先采用已记录的服务商扣费，其次服务商自身费率，再次为目录价。付费会员已覆盖的用量不产生支出，其价值保留在 API 等值中。没有支出证据的调用会被略去，而不会猜测。',
-    aboutFaqExpenditureA2: '不同调用的计价依据不同。服务商报告的扣费是已确认的逐次费用。按服务商自身费率或目录价计算的金额是基于费率的估值：促销额度、预付余额、折扣及其他未记录的计费条款可能使实际支付的现金不同。订阅费用是您记录的应付金额声明，并非已确认付款。',
+    aboutFaqExpenditureA2: '不同调用的计价依据不同。服务商报告的扣费是已确认的逐次费用。按服务商自身费率或目录价计算的金额是基于费率的估值：促销额度、预付余额、折扣及其他未记录的计费条款可能使实际支付的现金不同。如缺少缓存价格，SpendSense 会按输入费率估算该部分费用。订阅费用是您记录的应付金额声明，并非已确认付款。',
     aboutFaqBenefitQ: '缓存读取收益和节省有什么区别？',
     aboutFaqBenefitA: '缓存读取收益是已记录读取按全价输入与缓存读取价格计算的 API 等值差额，尚未扣除写入成本。理论净节省会进一步减去缓存写入溢价，但仅在证据（写入计数与写入单价）允许计算时才会展示。',
     aboutFaqCodexWritesQ: '为什么我的 Codex 订阅调用只有缓存读取、没有缓存写入？',

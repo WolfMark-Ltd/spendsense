@@ -365,11 +365,15 @@ class AccountingEvidence(unittest.TestCase):
         with patch.dict(RATES[QWEN], {"input_cache_write": None}):
             partial = self.summary(now=now)["valuation"]
             self.assertEqual(partial["api_expenditure_basis"], "incomplete")
-            self.assertEqual(self.monthly(now=now)["actual_metered"]["spend"], 0.043655)
+            # Add 134,741 writes at $0.15/M to the supported subtotal.
+            status = self.monthly(now=now)["actual_metered"]
+            self.assertEqual(status["spend"], 0.063866)
+            self.assertFalse(status["complete"])
+            self.assertFalse(status["forecast"]["available"])
             self.assertEqual(partial["expenditure_tokens"], 1_701_203 - 134_741)
             self.assertEqual(partial["provider_effective_tokens"], 1_701_203 - 134_741)
             self.assertEqual(partial["api_expenditure_reason"], "write_rate_missing")
-            self.assertEqual(partial["api_expenditure_usd"], 0.043655)
+            self.assertEqual(partial["api_expenditure_usd"], 0.063866)
             self.assertEqual(partial["read_benefit_usd"], 0.204409)
         collector._post_auxiliary_call(session_id="fixture", api_request_id="timeout",
                                        aux_task="cache_warm", provider="nous", model=QWEN,

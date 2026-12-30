@@ -173,6 +173,7 @@ def _pool_consumption(rows: list[dict[str, Any]], profile: Mapping[str, Any],
     result = billing.classify(copies, solo)
     return {
         "used_usd": result.get("metered_usd", 0.0) or 0.0,
+        "estimated": result["metered_price_missing"],
         "unvalued_tokens": result.get("unclassified_tokens", 0),
         "unvalued_calls": result.get("unclassified_calls", 0),
         "unattributed_calls": unattributed,
@@ -190,6 +191,9 @@ def _forecast(pool: dict[str, Any], *, baseline_at: Optional[float],
     if limit is None:
         return {"pace_usd_per_day": None, "projected_exhaustion": None,
                 "forecast_status": "not_applicable", "notes": notes}
+    if pool.get("estimated"):
+        return {"pace_usd_per_day": None, "projected_exhaustion": None,
+                "forecast_status": "unavailable", "notes": notes}
     if not pool.get("valued_complete"):
         notes.append("Some usage in this cycle has no value under this rule "
                      "(unvalued or unattributed), so the consumed figure is a "
@@ -251,7 +255,8 @@ def _pool_row(*, profile: Mapping[str, Any], scope: str, pool: str, label: str,
     # Unattributed route calls are consumption this pool cannot value under
     # its own scope: like unvalued rows they make the figure a lower bound,
     # so no reassuring verdict or exact remaining figure survives them.
-    complete = (not consumption["unvalued_tokens"] and not consumption["unvalued_calls"]
+    estimated = consumption["estimated"]
+    complete = (not estimated and not consumption["unvalued_tokens"] and not consumption["unvalued_calls"]
                 and not consumption["unattributed_calls"])
     # Pricing every recorded call does not account for missing calls: a pool
     # is only reliable when recording also covered the whole cycle cleanly.
@@ -287,7 +292,8 @@ def _pool_row(*, profile: Mapping[str, Any], scope: str, pool: str, label: str,
         "calls": consumption["calls"],
         "unattributed_calls": consumption["unattributed_calls"],
         "valued_complete": complete,
-        "lower_bound": not reliable,
+        "estimated": estimated,
+        "lower_bound": not reliable and not estimated,
         "coverage": {
             "baseline_at": mem._iso(baseline_at),
             "baseline_covers_cycle": (baseline_at is not None
@@ -310,6 +316,9 @@ def _pool_row(*, profile: Mapping[str, Any], scope: str, pool: str, label: str,
         entry["verdict_basis"] = "none"
         notes.append("Prepaid wallet: observed spend only — the wallet balance is "
                      "unknown because top-ups are not tracked.")
+    elif estimated:
+        entry["verdict"] = "unknown"
+        entry["verdict_basis"] = "estimated"
     else:
         entry["verdict"] = verdict(consumed_fraction, span["elapsed_fraction"],
                                    lower_bound=not reliable)

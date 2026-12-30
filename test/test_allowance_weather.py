@@ -252,6 +252,23 @@ class PoolWeatherTests(WeatherCase):
         self.assertEqual(pools["shared"]["used_usd"], 6.0)
         self.assertEqual(pools["shared"]["consumed_fraction"], 0.3)
 
+    def test_missing_write_price_retains_estimate_without_forecast(self):
+        self.book = Catalogue({"test": {"m": Rate(2, 4, .5)}}, "fixture", "test", "", "1")
+        self.write_store([account("test:default", "test", plan_id="test.plus")])
+        self.write_profiles([{"id": "cap", "provider": "test", "kind": "api",
+                              "allowance_usd": 10.0, "billing_cycle": {"day": 1}}])
+        self.create_events([{"input_tokens": 1_000_000, "cache_write_tokens": 500_000,
+                             "cache_read_reported": 1}], baseline_at=NOW - 40 * 86400)
+        self.create_state(1_500_000)
+        pool = self.account_entry(self.report())["rules"][0]
+        self.assertEqual(pool["used_usd"], 3.0)
+        self.assertFalse(pool["valued_complete"])
+        self.assertTrue(pool["estimated"])
+        self.assertFalse(pool["lower_bound"])
+        self.assertIsNone(pool["remaining_usd"])
+        self.assertEqual(pool["verdict"], "unknown")
+        self.assertEqual(pool["forecast_status"], "unavailable")
+
     def test_unpriced_rows_make_consumption_a_lower_bound(self):
         self.write_store([account("test:default", "test", plan_id="test.plus")])
         self.write_profiles([{"id": "cap", "provider": "test", "kind": "api",
