@@ -686,7 +686,9 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
             if metered_evidence is not None:
                 confirmed_total += metered_evidence
                 confirmed_calls += 1
-            else:
+            elif not gateway.get("assumed"):
+                # Only evidence-backed included classifications are known
+                # zeros; wallet-inferred coverage stays an estimate.
                 included_known_calls += 1
             metered_row, incremental_row, credit_row = 0.0, 0.0, api_arith
             if gateway:

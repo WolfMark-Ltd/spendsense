@@ -92,9 +92,13 @@ def _basis_amount(mode: str, billed: Optional[float], kind: str, list_usd: Optio
     if mode == "list":
         return list_usd, "list" if list_usd is not None else "unpriced"
     # hybrid: real charges stay real; subscription-included and unknown routes
-    # are valued at list price so membership usage is visible.
+    # are valued at list price so membership usage is visible. A charge class
+    # without a recorded amount (a gateway PAYG call with no debit) falls
+    # back to its list price rather than dropping out of the total.
     if kind in ("actual", "estimated"):
-        return billed, kind
+        if billed is not None:
+            return billed, kind
+        return list_usd, "list" if list_usd is not None else "unpriced"
     if list_usd is not None:
         return list_usd, "list"
     return None, "unpriced"

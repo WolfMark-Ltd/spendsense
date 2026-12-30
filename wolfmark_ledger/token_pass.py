@@ -130,7 +130,13 @@ class TokenPass:
                 for w in windows:
                     if w["used"] is not None:
                         w["used"] = round(w["used"] + amount, 12)
-                return self._result("included", amount)
+                result = self._result("included", amount)
+                if not included:
+                    # Coverage inferred from the locally replayed wallet is
+                    # an assumption, not provider-confirmed included use:
+                    # unobserved team usage may have exhausted the wallet.
+                    result["assumed"] = True
+                return result
         # A partial call, unknown price or ambiguous crossing invalidates
         # remaining-balance inference until reset. Never manufacture an overage.
         for w in windows:

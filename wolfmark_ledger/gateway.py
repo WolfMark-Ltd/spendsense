@@ -70,7 +70,8 @@ def resolve(row, accounts, meters):
         if key[1] not in token_pass.PLANS:
             route = "payg" if row.get("debit_usd") is not None else funding
             return {"route": route if route in ("payg", "included") else "unknown",
-                    "account_id": key[0], "plan_id": key[1]}
+                    "account_id": key[0], "plan_id": key[1],
+                    "plan_effective_from": key[2]}
         # The applicable cycle is re-evaluated as replay advances: a dated
         # override that changes the anchor day transitions the meter at its
         # effective boundary instead of leaving the first row's cycle cached.
@@ -79,9 +80,26 @@ def resolve(row, accounts, meters):
         override = membership.active_override(plan, row["ts"]) or {}
         anchor = (override.get("billing_cycle") or {}).get("anchor_day") or anchor
         if key not in meters or meters[key].anchor != anchor:
-            meters[key] = token_pass.TokenPass(key[1], start, anchor_day=anchor, upgraded=upgraded)
+            meter = token_pass.TokenPass(key[1], start, anchor_day=anchor, upgraded=upgraded)
+            meters[key] = meter
+            override_from = membership._epoch(override.get("effective_from"))
+            if override_from is not None:
+                cycle_start = membership._epoch(
+                    membership.cycle_bounds({"billing_cycle": {"anchor_day": anchor}},
+                                            at=row["ts"])["start"])
+                if cycle_start is not None and cycle_start < override_from:
+                    # The new cycle began before the override took effect,
+                    # so usage already replayed inside it under the old
+                    # anchor cannot be reconstructed: the balance is
+                    # unknown, never a fresh wallet. Real cycle boundaries
+                    # still reset normally on later calls.
+                    meter._roll(row["ts"])
+                    if meter.month is not None:
+                        meter.month["used"] = None
+                    meter.short = None
         result = meters[key].consume(row["model"], row["ts"], row, None)
-        return {**result, "account_id": key[0], "plan_id": key[1]}
+        return {**result, "account_id": key[0], "plan_id": key[1],
+                "plan_effective_from": key[2]}
     dedicated = family == "commandcode-moat"
     if not dedicated and family not in ("commandcode", "commandcode-anthropic"):
         return None
@@ -151,17 +169,20 @@ def annotate(conn, calls, since, cutoff, *, session=False):
         for item in sorted(history, key=request_time):
             result = resolve(item, accounts, meters)
             if result.get("account_id"):
-                latest[(result["account_id"], result.get("plan_id"))] = result.get("windows", [])
+                latest[(result["account_id"], result.get("plan_id"),
+                        result.get("plan_effective_from"))] = result.get("windows", [])
             if item["event_id"] in targets:
                 targets[item["event_id"]]["_gateway"] = result
         # Filters select expenditure and calls, never an earlier team balance.
         # Windows stay with the plan generation that produced them: a later
-        # plan's limits never relabel an earlier plan's calls.
+        # plan's limits never relabel an earlier plan's calls, and a later
+        # generation of the same plan keeps its own snapshot.
         for row in targets.values():
             detail = row.get("_gateway") or {}
             if detail.get("account_id"):
                 detail["windows"] = latest.get(
-                    (detail["account_id"], detail.get("plan_id")), detail.get("windows", []))
+                    (detail["account_id"], detail.get("plan_id"),
+                     detail.get("plan_effective_from")), detail.get("windows", []))
     for row in calls:
         if "_gateway" not in row:
             result = resolve(row, accounts, meters)

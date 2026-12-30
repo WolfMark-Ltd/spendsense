@@ -210,6 +210,24 @@ class GatewayAccounting(unittest.TestCase):
         covered = reported["calls"] + reported["included_calls"]
         self.assertEqual(covered, report["totals"]["calls"])
 
+    def test_hybrid_period_keeps_list_price_without_a_debit(self):
+        self.select("vercel", "vercel.token-pass-basic")
+        self.select("commandcode-moat", "commandcode.moat-monthly")
+        self.add("payg", "vercel", "zai/glm-5.3", funding="payg")
+        self.add("moat")
+        period = aggregate.build_event_period(self.db, now=NOW)
+        self.assertGreater(period["totals"]["list_usd"], 0)
+        self.assertEqual(period["totals"]["basis_usd"], period["totals"]["list_usd"])
+
+    def test_wallet_inferred_included_is_not_known_coverage(self):
+        self.select("vercel", "vercel.token-pass-basic")
+        self.add("paid", "vercel", "zai/glm-5.3", funding="payg", debit_usd=1)
+        self.add("untagged", "vercel", "zai/glm-5.3")
+        reported = self.report()["billing"]["evidence"]["provider_reported"]
+        self.assertEqual(reported["usd"], 1)
+        self.assertEqual(reported["calls"], 1)
+        self.assertEqual(reported["included_calls"], 0)
+
     def test_hybrid_period_prices_a_debit_without_a_catalogue_price(self):
         self.add("actual", "openrouter", "example", debit_usd=.12)
         period = aggregate.build_event_period(self.db, now=NOW)
@@ -248,6 +266,40 @@ class GatewayAccounting(unittest.TestCase):
         self.assertEqual(report["totals"]["api_expenditure_usd"], 0)
         detail = next(iter(report["billing"]["memberships"].values()))
         self.assertEqual(detail["spend_usd"], 0)
+
+    def test_mid_cycle_anchor_edit_marks_the_balance_unknown(self):
+        plan = {"family": "vercel", "id": "team", "plan_id": "vercel.token-pass-basic",
+                "plan_effective_from": "2026-12-01", "billing_arrangement": "subscription",
+                "fee_overrides": [{"id": "o1", "effective_from": "2026-12-30",
+                                   "billing_cycle": {"anchor_day": 15}}]}
+        meters = {}
+        row = dict(provider="vercel", model="amazon/ergo-1.0", input_tokens=1_000_000)
+        for day in ("2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28"):
+            result = gateway.resolve(dict(row, ts=membership._epoch(day)), [plan], meters)
+            self.assertEqual(result["route"], "included")
+        moved = gateway.resolve(dict(row, ts=membership._epoch("2026-12-30")), [plan], meters)
+        self.assertEqual(moved["route"], "unknown")
+        self.assertIsNone(moved["windows"][0]["used"])
+        self.assertEqual(moved["windows"][0]["reset_at"], membership._epoch("2027-01-15"))
+
+    def test_same_plan_generations_keep_their_own_windows(self):
+        import json
+        self.select("vercel", "vercel.token-pass-basic")
+        saved = json.loads(self.path.read_text())
+        account = next(a for a in saved["accounts"] if a["family"] == "vercel")
+        account.update(plan_id="vercel.token-pass-basic", plan_effective_from="2026-12-29",
+                       plan_revisions=[{"effective_from": "2026-12-20",
+                                        "plan_id": "vercel.token-pass-basic"},
+                                       {"effective_from": "2026-12-25",
+                                        "plan_id": "vercel.token-pass-plus"}])
+        self.path.write_text(json.dumps(saved))
+        self.add("gen1", "vercel", "zai/glm-5.3", ts=membership._epoch("2026-12-21"))
+        self.add("plus-era", "vercel", "zai/glm-5.3-flash", ts=membership._epoch("2026-12-26"))
+        self.add("gen2", "vercel", "zai/glm-5.4", ts=membership._epoch("2026-12-29"))
+        detail = next(iter(self.report(model="zai/glm-5.3")["billing"]["memberships"].values()))
+        self.assertEqual(detail["windows"][0]["limit"], 5)
+        self.assertEqual(detail["windows"][0]["reset_at"], membership._epoch("2027-01-20"))
+        self.assertAlmostEqual(detail["windows"][0]["used"], .07)
 
     def test_dated_cycle_override_transitions_the_meter(self):
         plan = {"family": "vercel", "id": "team", "plan_id": "vercel.token-pass-basic",
