@@ -948,7 +948,7 @@ def reconcile_auxiliary_match(
                 SELECT session_id, task_id, turn_id, model, provider, aux_task, outcome,
                        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
                        reasoning_tokens, prompt_tokens, total_tokens,
-                       cache_read_reported, cache_write_reported
+                       cache_read_reported, cache_write_reported, funding, debit_usd
                   FROM calls WHERE event_id=?
                 """,
                 (summary_id,),
@@ -970,6 +970,16 @@ def reconcile_auxiliary_match(
                 if not valid_saved:
                     conn.rollback()
                     return False
+
+            # Billing precedence is the current summary, then its saved row,
+            # then any value already on the physical row (the COALESCE in
+            # the update below). The summary row is deleted after this
+            # update, so its evidence must move to the surviving row first.
+            billing_values = {
+                field: summary.get(field) if summary.get(field) is not None else
+                (saved[field] if saved is not None else None)
+                for field in ("funding", "debit_usd")
+            }
 
             known_values: dict[str, int | None] = {}
             for field in ("cache_read_reported", "cache_write_reported"):
@@ -1010,12 +1020,14 @@ def reconcile_auxiliary_match(
 
             updated = conn.execute(
                 f"""
-                UPDATE calls SET cache_read_reported=?, cache_write_reported=?
+                UPDATE calls SET cache_read_reported=?, cache_write_reported=?,
+                    funding=COALESCE(?, funding), debit_usd=COALESCE(?, debit_usd)
                  WHERE event_id=? AND session_id=? AND task_id=? AND turn_id=?
                    AND aux_task=? AND outcome='ok' AND ({plain_exact})
                 """,
                 (
                     known_values["cache_read_reported"], known_values["cache_write_reported"],
+                    billing_values["funding"], billing_values["debit_usd"],
                     physical_id, *scope, aux_task, *usage,
                 ),
             )

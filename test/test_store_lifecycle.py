@@ -144,6 +144,63 @@ class EraseTests(StoreLifecycleCase):
                 ["after-erase"],
             )
 
+    def test_auxiliary_match_preserves_saved_summary_billing_evidence(self) -> None:
+        now = time.time()
+        physical = _record("aux:billing-match", now, tokens=120)
+        physical.update(
+            model="served-model", provider="served-provider", aux_task="moa_aggregator",
+            input_tokens=100, output_tokens=20, prompt_tokens=100, total_tokens=120,
+        )
+        summary = _record("main:billing-match", now, tokens=120)
+        summary.update(
+            model="moa-preset", provider="moa", input_tokens=100,
+            output_tokens=20, prompt_tokens=100, total_tokens=120,
+            funding="credits", debit_usd=0.12,
+        )
+        store.record(physical, path=self.db)
+        store.record(summary, path=self.db)
+        summary_argument = dict(summary)
+        summary_argument.pop("funding")
+        summary_argument.pop("debit_usd")
+
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], summary_argument, "moa_aggregator", path=self.db,
+        ))
+
+        with closing(sqlite3.connect(self.db)) as conn:
+            rows = conn.execute(
+                "SELECT event_id, funding, debit_usd, total_tokens FROM calls"
+            ).fetchall()
+        self.assertEqual(rows, [(physical["event_id"], "credits", 0.12, 120)])
+
+    def test_auxiliary_match_current_summary_billing_precedes_saved_summary(self) -> None:
+        now = time.time()
+        physical = _record("aux:billing-precedence", now, tokens=120)
+        physical.update(
+            model="served-model", provider="served-provider", aux_task="moa_aggregator",
+            input_tokens=100, output_tokens=20, prompt_tokens=100, total_tokens=120,
+        )
+        summary = _record("main:billing-precedence", now, tokens=120)
+        summary.update(
+            model="moa-preset", provider="moa", input_tokens=100,
+            output_tokens=20, prompt_tokens=100, total_tokens=120,
+            funding="credits", debit_usd=0.12,
+        )
+        store.record(physical, path=self.db)
+        store.record(summary, path=self.db)
+        current_summary = dict(summary, funding="payg", debit_usd=0.34)
+
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], current_summary, "moa_aggregator", path=self.db,
+        ))
+
+        with closing(sqlite3.connect(self.db)) as conn:
+            row = conn.execute(
+                "SELECT funding, debit_usd FROM calls WHERE event_id=?",
+                (physical["event_id"],),
+            ).fetchone()
+        self.assertEqual(row, ("payg", 0.34))
+
     @unittest.skipIf(os.name == "nt", "symlink creation needs privilege on Windows")
     def test_symlinked_store_erasure_fails_closed(self) -> None:
         target = self.dir / "actual.db"
