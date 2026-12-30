@@ -248,6 +248,11 @@ def _project_snapshot(session_id: str) -> tuple[str | None, str | None]:
 def _billing_metadata(kwargs):
     # Persist only route classifications, never hosts, paths, headers or keys.
     provider = _text(kwargs.get("provider"), 80)
+    if __package__:
+        from .discovery import canonical_provider
+        family = canonical_provider(provider)
+    else:
+        family = provider.lower()
     try:
         url = urlsplit(str(kwargs.get("billing_base_url") or kwargs.get("base_url") or provider))
         if url.scheme == "https" and url.netloc.lower() == "api.commandcode.ai" and (
@@ -255,14 +260,16 @@ def _billing_metadata(kwargs):
                 or url.path.startswith("/inference/v1/")):
             provider = "commandcode-moat"
         elif url.scheme == "https" and url.netloc.lower() == "ai-gateway.vercel.sh":
-            provider = "vercel"
+            if family != "vercel" or "://" in provider:
+                provider = "ai-gateway"
+            family = "vercel"
     except ValueError:
         pass
     if "://" in provider and any(c in provider for c in ("@", "?", "#")):
         provider = ""
     funding = kwargs.get("funding")
     served = kwargs.get("serving_provider")
-    if provider.lower() in ("vercel", "ai-gateway", "vercel-ai-gateway", "ai_gateway", "aigateway"):
+    if family == "vercel":
         if isinstance(served, str) and served.strip():
             funding = "included" if served == "token-pass" else "payg"
     if kwargs.get("billing_scope") in ("organization", "organisation"):

@@ -651,7 +651,7 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
     usage_reported = _tri(row.get("usage_reported"))
     gateway = row.get("_gateway") or {}
     route = gateway.get("route")
-    debit = row.get("debit_usd") if gateway else None
+    debit = row.get("debit_usd")
     if route == "moat":
         provider = "commandcode-moat"
     price_provider = provider
@@ -671,7 +671,15 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
     if price_provider == "vercel" and gateway:
         from .token_pass import MODELS, PLANS, _peak
         from .pricing import Lookup, Rate
-        if model in MODELS and gateway.get("plan_id") in PLANS:
+        # The public native feed uses Hermes' wire slug. Keep PAYG on its
+        # resolved rate even when the account also holds a Token Pass.
+        if lookup is None or lookup.provenance in ("approximate", "third_party"):
+            hit, observed = (rate_memo.resolve("ai-gateway", model, at=at)
+                             if rate_memo else resolve_rate(catalogue, "ai-gateway", model, at=at))
+            if hit is not None:
+                lookup, native = hit, observed
+        if (model in MODELS and gateway.get("plan_id") in PLANS
+                and (route == "included" or lookup is None)):
             fresh, cached, output = MODELS[model][:3]
             factor = 2 if model.startswith("deepseek/") and _peak(row["ts"]) else 1
             lookup = Lookup("vercel", provider, model, Rate(fresh * factor, output * factor,
@@ -680,11 +688,12 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
     # One native lookup per call, shared by the list fallback and the
     # expenditure leg below.
     from . import provider_native as _pn
+    native_provider = "ai-gateway" if price_provider == "vercel" else provider
     if rate_memo is None:
-        _native_fallback = (_pn.lookup(provider, model, allow_fetch=True)
+        _native_fallback = (_pn.lookup(native_provider, model, allow_fetch=True)
                             if not failure and not missing else None)
     else:
-        _native_fallback = (rate_memo.native(provider, model, allow_fetch=True)
+        _native_fallback = (rate_memo.native(native_provider, model, allow_fetch=True)
                             if not failure and not missing else None)
     _native_row = native if native is not None else _native_fallback
     priced = (
@@ -796,6 +805,8 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
             native_effective_reason = None
         elif route == "unknown":
             native_effective_usd = catalogue_price = None
+    if debit is not None and (debit > 0 or billing_class != "included"):
+        billing_class = "actual"
     expenditure_usd, expenditure_basis = call_expenditure(
         reported_usd=debit, billing_class=billing_class, native_effective_usd=native_effective_usd,
         catalogue_usd=catalogue_price, failed=failure, tokens=usage_tokens,

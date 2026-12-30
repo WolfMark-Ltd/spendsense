@@ -53,10 +53,16 @@ def _plan(accounts, family, row):
     return None
 
 
+def request_time(row):
+    started = row.get("started_at")
+    return started if isinstance(started, (float, int)) and 0 < started <= row["ts"] else row["ts"]
+
+
 def resolve(row, accounts, meters):
     family = canonical_provider(row["provider"])
     funding = row.get("funding")
     if family == "vercel":
+        row = {**row, "ts": request_time(row)}
         plan = _plan(accounts, family, row)
         if not plan:
             return {"route": "included" if funding == "included" and not row.get("debit_usd") else "payg"}
@@ -109,18 +115,31 @@ def annotate(conn, calls, since, cutoff, *, session=False):
     accounts = saved.get("accounts", [])
     meters = {}
     if "vercel" in families and any(a.get("family") == "vercel" for a in accounts):
-        end = calls[-1]["ts"]
-        targets = {r["event_id"]: r for r in calls} if session else {}
+        targets = {r["event_id"]: r for r in calls if canonical_provider(r["provider"]) == "vercel"}
         aliases = ["vercel", *(k for k, v in PROVIDER_ALIASES.items() if v == "vercel")]
         placeholders = ",".join("?" for _ in aliases)
-        for item in conn.execute(
-                "SELECT * FROM calls WHERE ts >= ? AND ts < ? "
-                f"AND lower(rtrim(trim(provider), '/')) IN ({placeholders}) ORDER BY ts, rowid",
-                (max(cutoff, since - 32 * 86400), end + 1 if session else since, *aliases)):
-            if canonical_provider(item["provider"]) == "vercel":
-                result = resolve(dict(item), accounts, meters)
-                if item["event_id"] in targets:
-                    targets[item["event_id"]]["_gateway"] = result
+        # The report is completion-scoped, but overlapping streams consume
+        # windows in request order. Include other sessions in the same replay.
+        start = min(request_time(r) for r in targets.values())
+        end = calls[-1]["ts"] if session else since
+        history = [dict(item) for item in conn.execute(
+            "SELECT * FROM calls WHERE ts >= ? AND ts " + ("<= ?" if session else "< ?") +
+            f" AND lower(rtrim(trim(provider), '/')) IN ({placeholders}) ORDER BY ts, rowid",
+            (max(cutoff, start - 32 * 86400), end, *aliases))]
+        if not session:
+            history.extend(targets.values())
+        latest = {}
+        for item in sorted(history, key=request_time):
+            result = resolve(item, accounts, meters)
+            if result.get("account_id"):
+                latest[result["account_id"]] = result.get("windows", [])
+            if item["event_id"] in targets:
+                targets[item["event_id"]]["_gateway"] = result
+        # Filters select expenditure and calls, never an earlier team balance.
+        for row in targets.values():
+            detail = row.get("_gateway") or {}
+            if detail.get("account_id"):
+                detail["windows"] = latest[detail["account_id"]]
     for row in calls:
         if "_gateway" not in row:
             result = resolve(row, accounts, meters)

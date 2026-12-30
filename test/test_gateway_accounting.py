@@ -4,7 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from wolfmark_ledger import analytics, collector, digest, economics, gateway, membership, membership_api, store
+from wolfmark_ledger import (aggregate, analytics, billing, collector, digest, economics,
+                             gateway, membership, membership_api, provider_native, store)
+from wolfmark_ledger.pricing import Catalogue, load_catalogue
 
 NOW = membership._epoch("2026-12-30T12:00:00Z")
 FLASH = "z-ai/glm-5.3-flash"
@@ -22,6 +24,13 @@ class GatewayAccounting(unittest.TestCase):
         with patch("wolfmark_ledger.discovery._slot_counts", return_value={"commandcode": 1, "vercel": 1}):
             result = membership_api.discover_payload(path=self.path)
         self.cards = {c["family"]: c for c in result["accounts"]}
+
+    def tearDown(self):
+        # Windows keeps the database locked until the shared writer closes.
+        with store._WRITE_LOCK:
+            if store._WRITER_PATH == str(self.db) and store._WRITER is not None:
+                store._WRITER.close()
+                store._WRITER = store._WRITER_PATH = store._WRITER_GENERATION = None
 
     def select(self, family, plan):
         card = self.cards[family]
@@ -101,12 +110,12 @@ class GatewayAccounting(unittest.TestCase):
                  output_tokens=10_000_000, total_tokens=10_000_000)
         self.add("second", "vercel", "zai/glm-5.3", cache_read_tokens=1_000_000)
         report = self.report()
-        self.assertEqual(report["billing"]["metered_usd"], 1.66)
+        self.assertEqual(report["billing"]["metered_usd"], 1.54)
         self.assertEqual(report["billing"]["credits_consumed_usd"], 1)
-        self.assertEqual(self.report(model="zai/glm-5.3")["totals"]["api_expenditure_usd"], 1.66)
+        self.assertEqual(self.report(model="zai/glm-5.3")["totals"]["api_expenditure_usd"], 1.54)
         session = analytics.build_session_summary(self.db, session_id="second", now=NOW,
                                                    state_db_path=self.root / "absent.db")
-        self.assertEqual(session["valuation"]["api_expenditure_usd"], 1.66)
+        self.assertEqual(session["valuation"]["api_expenditure_usd"], 1.54)
         section = digest._spending_section(digest.STRINGS["en"], "Today", report["billing"], True, 2)
         self.assertIn("Token Pass · 5h", str(section))
 
@@ -126,3 +135,43 @@ class GatewayAccounting(unittest.TestCase):
         self.add("legacy", "ai-gateway", "zai/glm-5.3")
         self.assertIsNone(self.report(provider="ai-gateway")["totals"]["api_expenditure_usd"])
         self.assertEqual(self.report(provider="aigateway")["totals"]["api_expenditure_usd"], 1.4)
+
+    def test_serving_evidence_and_native_gateway_lookup(self):
+        for alias in ("ai-gateway", "vercel-gateway", "aigateway", "ai_gateway", "vercel"):
+            metadata = collector._billing_metadata({"provider": alias, "serving_provider": "zai"})
+            self.assertEqual(metadata["funding"], "payg")
+        metadata = collector._billing_metadata({"provider": "ai-gateway",
+                                                "base_url": "https://ai-gateway.vercel.sh/v1"})
+        self.assertEqual(metadata["provider"], "ai-gateway")
+        self.add("native", "ai-gateway", "new/model")
+        native = provider_native.NativeRate("ai-gateway", "new/model", 3, 7, 1)
+        with patch.object(provider_native, "lookup", side_effect=lambda route, *args, **kw:
+                          native if route == "ai-gateway" else None):
+            report = self.report(catalogue=Catalogue({}, "test", "test", "", "1"))
+        self.assertEqual(report["totals"]["list_usd"], 3)
+        self.assertEqual(report["billing"]["metered_usd"], 3)
+
+    def test_actual_outside_gateway_and_ordinary_custom_payg(self):
+        self.add("actual", "openrouter", "example", debit_usd=.12)
+        report = self.report()
+        self.assertEqual(report["totals"]["api_expenditure_usd"], .12)
+        self.assertEqual(report["billing"]["provider_reported_usd"], .12)
+        period = aggregate.build_event_period(self.db, basis="billed", now=NOW)
+        self.assertEqual(period["totals"]["billed_usd"], .12)
+        custom = {"id": "contract", "kind": "custom", "provider": "vercel",
+                  "rate_override": {"input": 7, "output": 10}}
+        row = {"provider": "vercel", "model": "zai/glm-5.3", "input_tokens": 1_000_000,
+               "ts": NOW, "_gateway": {"route": "payg"}}
+        priced = aggregate._event_result(row, load_catalogue(), "list", {})
+        result = billing.classify([priced], {"loaded": True, "profiles": [custom]})
+        self.assertEqual(result["metered_usd"], 7)
+
+    def test_team_windows_ignore_model_filter_and_start_on_request(self):
+        self.select("vercel", "vercel.token-pass-basic")
+        self.add("a", "vercel", "zai/glm-5.3", ts=NOW-900, started_at=NOW-1800)
+        self.add("b", "vercel", "zai/glm-5.3-flash", ts=NOW-30)
+        detail = next(iter(self.report(model="zai/glm-5.3")["billing"]["memberships"].values()))
+        self.assertEqual(detail["calls"], 1)
+        self.assertAlmostEqual(detail["allowance_usd"], .07)
+        self.assertEqual(detail["windows"][1]["reset_at"], NOW-1800+5*3600)
+        self.assertAlmostEqual(detail["windows"][1]["used"], .10)

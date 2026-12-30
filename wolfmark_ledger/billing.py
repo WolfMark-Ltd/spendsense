@@ -522,7 +522,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         if gateway:
             gateway_estimate |= bool(row.get("_gateway_estimate"))
             evidence_configured = True
-            profile, source = None, "gateway"
+            if gateway["route"] != "payg":
+                profile, source = None, "gateway"
         if profile and profile.get("billing_cycle") is not None:
             bounds = cycle_bounds(profile, None)  # the current cycle, not the row's own month
             if bounds is None:
@@ -581,6 +582,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         if gateway:
             route_included = gateway["route"] == "included"
             route_kind = "unknown" if gateway["route"] == "unknown" else "api"
+        if provider_cost is not None and provider_cost > 0:
+            route_included = False
         zero_usage = zero_usage_row(row)
         # A native effective rate is pricing evidence in its own right: a call
         # the catalogue cannot price at list is still metered at the
