@@ -1048,9 +1048,12 @@ def reconcile_auxiliary_match(
                     relation[f"prior_{key}"] if already is not None
                     else physical[field])
             if relation is None:
+                # OR IGNORE: another summary may already own this physical
+                # call (physical_event_id is unique); the ownership check
+                # below then returns False instead of raising here.
                 conn.execute(
                     """
-                    INSERT INTO auxiliary_call_matches (
+                    INSERT OR IGNORE INTO auxiliary_call_matches (
                         summary_event_id, physical_event_id, aux_task, matched_at,
                         transferred_funding, transferred_debit_usd,
                         prior_funding, prior_debit_usd

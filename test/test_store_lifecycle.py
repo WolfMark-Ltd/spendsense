@@ -203,6 +203,26 @@ class EraseTests(StoreLifecycleCase):
         self.assertEqual(rows[summary["event_id"]], 0.12)
         self.assertAlmostEqual(total, 0.17)
 
+    def test_second_summary_claiming_a_matched_physical_returns_false(self) -> None:
+        now = time.time()
+        physical = _record("aux:owned", now, tokens=100)
+        physical.update(model="served-model", provider="served-provider",
+                        aux_task="moa_aggregator")
+        first = _record("main:first", now, tokens=100)
+        first.update(model="moa-preset", provider="moa")
+        second = _record("main:second", now, tokens=100)
+        second.update(model="moa-preset", provider="moa")
+        store.record(physical, path=self.db)
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], first, "moa_aggregator", path=self.db))
+        self.assertFalse(store.reconcile_auxiliary_match(
+            physical["event_id"], second, "moa_aggregator", path=self.db))
+        with closing(sqlite3.connect(self.db)) as conn:
+            owner = conn.execute(
+                "SELECT summary_event_id FROM auxiliary_call_matches "
+                "WHERE physical_event_id=?", (physical["event_id"],)).fetchone()
+        self.assertEqual(owner, (first["event_id"],))
+
     def test_repeated_match_refreshes_transfer_metadata_before_reopen(self) -> None:
         now = time.time()
         physical = _record("aux:repeat", now, tokens=100)
