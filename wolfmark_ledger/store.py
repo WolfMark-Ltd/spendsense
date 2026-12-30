@@ -800,12 +800,37 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                         ) if value is not None
                     }
                     merged_flags[field] = next(iter(known_values)) if len(known_values) == 1 else None
+                # A repeated callback can also carry late billing evidence
+                # (the collector reaches this branch when its auxiliary
+                # lookup failed): merge it into the physical row and refresh
+                # the match's transfer metadata, keeping the priors from
+                # before the first transfer so a reopen stays correct.
+                transferred_values: dict[str, Any] = {}
+                prior_values: dict[str, Any] = {}
+                for field in ("funding", "debit_usd"):
+                    already = matched[f"transferred_{field}"]
+                    incoming = record.get(field)
+                    transferred_values[field] = incoming if incoming is not None else already
+                    prior_values[field] = (
+                        matched[f"prior_{field}"] if already is not None else matched[field])
                 conn.execute(
-                    "UPDATE calls SET cache_read_reported=?, cache_write_reported=? "
+                    "UPDATE calls SET cache_read_reported=?, cache_write_reported=?, "
+                    "funding=COALESCE(?, funding), debit_usd=COALESCE(?, debit_usd) "
                     "WHERE event_id=?",
                     (
                         merged_flags["cache_read_reported"], merged_flags["cache_write_reported"],
+                        record.get("funding"), record.get("debit_usd"),
                         matched["physical_event_id"],
+                    ),
+                )
+                conn.execute(
+                    "UPDATE auxiliary_call_matches SET transferred_funding=?, "
+                    "transferred_debit_usd=?, prior_funding=?, prior_debit_usd=? "
+                    "WHERE summary_event_id=? AND physical_event_id=?",
+                    (
+                        transferred_values["funding"], transferred_values["debit_usd"],
+                        prior_values["funding"], prior_values["debit_usd"],
+                        str(record.get("event_id") or ""), matched["physical_event_id"],
                     ),
                 )
                 conn.commit()
