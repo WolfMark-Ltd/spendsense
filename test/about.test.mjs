@@ -337,7 +337,7 @@ test('the FAQ answers the cache-hit question with the shared formula, in both la
     const container = await boot({ locale })
     const dict = T.I18N[locale]
     const entries = [...container.querySelectorAll('.wm-about-faq-section .wm-about-faq')]
-    assert.equal(entries.length, 12, `${locale}: the twelve help answers`)
+    assert.equal(entries.length, 13, `${locale}: the thirteen help answers`)
     const cache = entries[5]
     assert.equal(cache.id, 'about-faq-cache')
     assert.equal(cache.open, false, `${locale}: the cache entry starts collapsed`)
@@ -350,7 +350,7 @@ test('the FAQ answers the cache-hit question with the shared formula, in both la
 test('every FAQ entry starts collapsed with a non-empty question, in both languages', async () => {
   const ids = ['about-faq', 'about-faq-connection', 'about-faq-equivalent', 'about-faq-expenditure',
     'about-faq-projects', 'about-faq-cache', 'about-faq-benefit', 'about-faq-codex-writes',
-    'about-faq-appserver', 'about-faq-auxiliary', 'about-faq-pricing', 'about-faq-storage']
+    'about-faq-appserver', 'about-faq-auxiliary', 'about-faq-pricing', 'about-faq-nous', 'about-faq-storage']
   for (const locale of ['en', 'zh']) {
     const container = await boot({ locale })
     const entries = [...container.querySelectorAll('.wm-about-faq-section .wm-about-faq')]

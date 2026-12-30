@@ -8723,6 +8723,10 @@ function AboutPage() {
           jsx('summary', { children: t('aboutFaqPricingQ') }),
           jsx('p', { children: t('aboutFaqPricingA') })
         ] }),
+        jsxs('details', { id: 'about-faq-nous', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqNousQ') }),
+          jsx('p', { children: t('aboutFaqNousA') })
+        ] }),
         jsxs('details', { id: 'about-faq-storage', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqStorageQ') }),
           jsx('p', { children: t('aboutFaqStorageA1') }),
@@ -10180,7 +10184,10 @@ function allowanceReadState(account, context = {}) {
   const windows = Array.isArray(quota.windows) ? quota.windows : []
   const reported = windows.filter(window =>
     Array.isArray(window?.basis) && window.basis.includes('provider_reported'))
-  if (reported.length) {
+  // A details-only reading (Nous Portal's bounded view publishes rendered
+  // lines, no windows) is still a reading Hermes gave: reported, not absent.
+  const details = Array.isArray(quota.provider_details) ? quota.provider_details : []
+  if (reported.length || (details.length && (provider === 'live' || provider === 'stale'))) {
     const stale = provider === 'stale' || reported.some(window => window.state === 'stale')
     return { state: stale ? 'stale' : 'reported', provider }
   }
@@ -10253,6 +10260,13 @@ function membershipReadingStatus(rows, t = needsAttentionEn, context = null) {
     const read = context?.account
       ? allowanceReadState(context.account, { native: !!context.native, t })
       : null
+    // A details-only reading (Nous Portal) has no window rows but is a
+    // reading all the same: the chip says so instead of "unreported".
+    if (read && (read.state === 'reported' || read.state === 'stale')) {
+      return read.state === 'stale'
+        ? { state: 'stale', label: t('memAllowanceStale') }
+        : { state: 'reported', label: t('memAllowanceReported') }
+    }
     // Only a read Hermes could not do, or one that failed, changes the chip.
     // "Nothing asked for yet" and "asked, nothing reported" keep the existing
     // Unreported vocabulary; the group note says which it was.
@@ -11563,6 +11577,11 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
       children: t(readNoteKey) }) : null,
     readAge ? jsx('p', { className: 'wm-note wm-reading-note', 'data-reading-age': 'true',
       children: readAge }) : null,
+    (account?.quota?.provider_details || []).length
+      ? jsxs('ul', { className: 'wm-quota wm-provider-details', 'data-provider-details': 'true',
+          children: account.quota.provider_details.map((line, i) =>
+            jsx('li', { children: String(line) }, `pd${i}`)) })
+      : null,
     rows.length
       ? jsxs('ul', { className: 'wm-quota', children: rows.map(row => jsxs('li', { 'data-window': row.id, 'data-state': row.state, children: [
           jsxs('div', { className: 'wm-quota-head', children: [
@@ -18258,6 +18277,8 @@ const I18N = {
     aboutFaqAuxiliaryA: 'Captured titling, compression, delegated subagent work and other auxiliary calls are included alongside main calls. Filters let you view main, auxiliary or combined totals. Where a call’s classification was never recorded, it stays unclassified rather than being assumed main.',
     aboutFaqPricingQ: 'Why is some usage unpriced, and how do I fix it?',
     aboutFaqPricingA: 'Usage stays unpriced when no catalogue rate matches its model and route — usually a new model the catalogue has not picked up yet. Refreshing the Hermes models data in Settings pulls the latest rates; anything still unmatched stays reported as unpriced, never silently priced at zero or a guessed rate.',
+    aboutFaqNousQ: 'What does the Nous Portal reading show?',
+    aboutFaqNousA: 'Memberships shows the Portal balance exactly as Hermes reports it for the Portal account this profile is signed in to, with the time it was read. Hermes does not publish the underlying figures in a form SpendSense can account from, so the reading is shown as reported rather than split into separate balances, and an expired sign-in or a failed read shows as no reading — never as zero. On usage-window plans the large-model allowance is one allowance among several: using it up does not mean the account itself is exhausted, and paused included usage is shown as a status, not as spend.',
     aboutFaqStorageQ: 'Where is my data kept, and can I delete it?',
     aboutFaqStorageA1: 'The backend usage ledger, memberships and budgets live in your Hermes profile; Desktop keeps a separate ledger in its local storage. These stores do not sync and need separate backups. Captured usage includes accounting metadata and, when available, the session workspace or repository path. Project details and report exports can include those paths. It never stores prompts, responses or credentials, and optional network features stay off until you enable them.',
     aboutFaqStorageA2: 'The collector retains backend call rows for 180 days. SpendSense prunes expired backend call rows at startup and when new calls arrive. Hosts with Hermes idle maintenance also prune every six hours while idle; hosts without that API can retain expired rows until startup or the next call. Settings can erase the captured backend usage ledger at any time, which also resets the reconciliation baseline. The separate Desktop ledger is not erased by this action.',
@@ -20128,6 +20149,8 @@ const I18N = {
     aboutFaqAuxiliaryA: '已采集的标题生成、压缩、委派子代理工作及其他辅助调用会与主调用一并计入。筛选器可分别查看主调用、辅助调用或合并统计。凡未记录分类的调用会保持未分类，而不会被假定为主调用。',
     aboutFaqPricingQ: '为什么有些用量没有定价？如何解决？',
     aboutFaqPricingA: '当目录中没有与模型和路由匹配的单价时（通常是目录尚未收录的新模型），用量会保持未定价。在“设置”中刷新 Hermes 模型数据可获取最新单价；仍无法匹配的会继续报告为未定价，绝不会悄悄按零或猜测的价格计价。',
+    aboutFaqNousQ: 'Nous Portal 读数显示什么？',
+    aboutFaqNousA: '“会员”页面会原样显示 Hermes 为当前配置文件所登录的 Portal 账户报告的余额，并标注读取时间。Hermes 未以 SpendSense 可据以记账的形式发布底层数字，因此读数按报告原样显示，不拆分为独立余额；登录过期或读取失败时显示为无读数，绝不会显示为零。在用量窗口套餐上，大模型额度只是多个额度之一：用完它并不表示账户本身已耗尽，暂停的包含用量会显示为状态，而不是支出。',
     aboutFaqStorageQ: '我的数据存放在哪里？可以删除吗？',
     aboutFaqStorageA1: '后端用量账本、会员和预算保存在您的 Hermes 配置文件中；Desktop 在本地存储中保留独立的账本。两处存储不会同步，需要分别备份。采集的用量包含记账元数据，以及可用时的会话工作区或代码库路径；项目详情和报告导出可能包含这些路径。SpendSense 不存储提示词、回复或凭证；可选的联网功能在您开启之前保持关闭。',
     aboutFaqStorageA2: '采集器将后端调用记录保留 180 天。SpendSense 会在启动和收到新调用时清理过期的后端调用记录。Hermes 提供闲置维护接口时，也会在宿主闲置期间每六小时清理一次；没有该接口的宿主在闲置时可能保留过期记录，直到启动或收到下一次调用。您随时可以在“设置”中清除已采集的后端用量账本，同时重置对账基线。此操作不会清除独立的 Desktop 账本。',
