@@ -173,6 +173,36 @@ class EraseTests(StoreLifecycleCase):
             ).fetchall()
         self.assertEqual(rows, [(physical["event_id"], "credits", 0.12, 120)])
 
+    def test_reopened_match_restores_prior_billing_and_keeps_one_debit(self) -> None:
+        now = time.time()
+        physical = _record("aux:reopen", now, tokens=100)
+        physical.update(model="served-model", provider="served-provider",
+                        aux_task="moa_aggregator", debit_usd=0.05)
+        summary = _record("main:reopen", now, tokens=100)
+        summary.update(model="moa-preset", provider="moa",
+                       funding="payg", debit_usd=0.12)
+        store.record(physical, path=self.db)
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], summary, "moa_aggregator", path=self.db))
+        with closing(sqlite3.connect(self.db)) as conn:
+            row = conn.execute("SELECT funding, debit_usd FROM calls").fetchone()
+        self.assertEqual(row, ("payg", 0.12))
+
+        corrected = _record("main:reopen", now, tokens=110)
+        corrected.update(model="moa-preset", provider="moa")
+        self.assertTrue(store.record(corrected, path=self.db))
+
+        with closing(sqlite3.connect(self.db)) as conn:
+            rows = dict(conn.execute(
+                "SELECT event_id, debit_usd FROM calls").fetchall())
+            total = conn.execute(
+                "SELECT SUM(debit_usd) FROM calls").fetchone()[0]
+        # The physical row's independent $0.05 is restored, the transferred
+        # $0.12 moves to the corrected summary, and nothing is double counted.
+        self.assertEqual(rows[physical["event_id"]], 0.05)
+        self.assertEqual(rows[summary["event_id"]], 0.12)
+        self.assertAlmostEqual(total, 0.17)
+
     def test_auxiliary_match_current_summary_billing_precedes_saved_summary(self) -> None:
         now = time.time()
         physical = _record("aux:billing-precedence", now, tokens=120)

@@ -89,7 +89,11 @@ CREATE TABLE IF NOT EXISTS auxiliary_call_matches (
     summary_event_id  TEXT PRIMARY KEY NOT NULL,
     physical_event_id TEXT NOT NULL UNIQUE,
     aux_task          TEXT NOT NULL CHECK (aux_task IN ('moa_reference', 'moa_aggregator')),
-    matched_at        REAL NOT NULL
+    matched_at        REAL NOT NULL,
+    transferred_funding    TEXT,
+    transferred_debit_usd  REAL,
+    prior_funding          TEXT,
+    prior_debit_usd        REAL
 );
 """
 
@@ -211,6 +215,14 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         if statement.strip():
             raise sqlite3.OperationalError("incomplete usage store schema")
         _add_missing_columns(conn)
+        match_columns = {row[1] for row in conn.execute(
+            'PRAGMA table_info("auxiliary_call_matches")').fetchall()}
+        for name, decl in (("transferred_funding", "TEXT"),
+                           ("transferred_debit_usd", "REAL"),
+                           ("prior_funding", "TEXT"),
+                           ("prior_debit_usd", "REAL")):
+            if name not in match_columns:
+                conn.execute(f'ALTER TABLE auxiliary_call_matches ADD COLUMN "{name}" {decl}')
         conn.execute("CREATE INDEX IF NOT EXISTS calls_class ON calls(session_id, call_class)")
         conn.execute("CREATE TABLE IF NOT EXISTS retention_reconciliation "
                      "(id INTEGER PRIMARY KEY CHECK(id=1), history_complete INTEGER NOT NULL, "
@@ -730,7 +742,9 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 """
                 SELECT m.physical_event_id, p.cache_read_reported, p.cache_write_reported,
                        p.input_tokens, p.output_tokens, p.cache_read_tokens,
-                       p.cache_write_tokens, p.reasoning_tokens, p.prompt_tokens, p.total_tokens
+                       p.cache_write_tokens, p.reasoning_tokens, p.prompt_tokens, p.total_tokens,
+                       m.transferred_funding, m.transferred_debit_usd,
+                       m.prior_funding, m.prior_debit_usd, p.funding, p.debit_usd
                   FROM auxiliary_call_matches AS m
                   JOIN calls AS p ON p.event_id=m.physical_event_id
                  WHERE m.summary_event_id=? AND p.session_id=? AND p.task_id=? AND p.turn_id=?
@@ -752,6 +766,25 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 )
                 saved_usage = tuple(int(matched[field] or 0) for field in _MATCH_USAGE_FIELDS)
                 if saved_usage != match_usage:
+                    # Reopening undoes the billing transfer the match made:
+                    # restore the physical row's prior values for the fields
+                    # it transferred (never nulling independently recorded
+                    # evidence), and hand the transferred values to the
+                    # corrected summary when it carries none, so the debit
+                    # stays on exactly one row.
+                    restored: dict[str, Any] = {}
+                    for field, transferred, prior in (
+                        ("funding", matched["transferred_funding"], matched["prior_funding"]),
+                        ("debit_usd", matched["transferred_debit_usd"], matched["prior_debit_usd"]),
+                    ):
+                        restored[field] = prior if transferred is not None else matched[field]
+                        if record.get(field) is None and transferred is not None:
+                            record[field] = transferred
+                    conn.execute(
+                        "UPDATE calls SET funding=?, debit_usd=? WHERE event_id=?",
+                        (restored["funding"], restored["debit_usd"],
+                         matched["physical_event_id"]),
+                    )
                     conn.execute(
                         "DELETE FROM auxiliary_call_matches "
                         "WHERE summary_event_id=? AND physical_event_id=?",
@@ -932,7 +965,7 @@ def reconcile_auxiliary_match(
         try:
             physical = conn.execute(
                 f"""
-                SELECT cache_read_reported, cache_write_reported
+                SELECT cache_read_reported, cache_write_reported, funding, debit_usd
                   FROM calls
                  WHERE event_id=? AND session_id=? AND task_id=? AND turn_id=?
                    AND aux_task=? AND outcome='ok' AND ({plain_exact})
@@ -1004,10 +1037,14 @@ def reconcile_auxiliary_match(
             conn.execute(
                 """
                 INSERT OR IGNORE INTO auxiliary_call_matches (
-                    summary_event_id, physical_event_id, aux_task, matched_at
-                ) VALUES (?, ?, ?, ?)
+                    summary_event_id, physical_event_id, aux_task, matched_at,
+                    transferred_funding, transferred_debit_usd,
+                    prior_funding, prior_debit_usd
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (summary_id, physical_id, aux_task, time.time()),
+                (summary_id, physical_id, aux_task, time.time(),
+                 billing_values["funding"], billing_values["debit_usd"],
+                 physical["funding"], physical["debit_usd"]),
             )
             relation = conn.execute(
                 "SELECT summary_event_id, aux_task FROM auxiliary_call_matches "
