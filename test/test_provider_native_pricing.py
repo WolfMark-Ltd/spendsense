@@ -737,6 +737,28 @@ class ChargedProviderEstimateTests(NativePricingFixture):
         self.assertEqual(v["read_benefit_bases"], ["billed", "list"])
         self.assertEqual(v["read_benefit_usd"], .0588)
 
+    def test_unproven_list_read_preserves_direction_and_sources(self):
+        self.inject({"nous": {"q": dict(self.QWEN_ROW)}})
+        self.add_call(model="q", cache_read=100_000, cache_write_reported=1)
+        self.add_call(provider="commandcode", model="deepseek/deepseek-v4.1-flash",
+                      cache_read_reported=0, cache_write_reported=1)
+        v = self.summary(population="all")["valuation"]
+        self.assertEqual(v["read_benefit_basis"], "lower_bound")
+        self.assertEqual(v["read_benefit_bases"], ["billed", "list"])
+        self.assertEqual(v["read_benefit_usd"], .0134)
+
+    def test_cache_price_estimate_is_not_an_expenditure_floor(self):
+        self.inject({"nous": {"q": {"prompt": "0.000002", "completion": "0.000001"}}})
+        self.add_call(model="q", fresh=0, cache_read=1_000_000, output=10,
+                      cache_read_reported=1, cache_write_reported=0)
+        totals = analytics.build_analytics_report(
+            self.events, state_db_path=self.state, catalogue=load_catalogue(), days=2, now=NOW,
+            profiles_path=self.events.parent / "profiles.json")["totals"]
+        self.assertEqual(totals["api_expenditure_usd"], 2.00001)
+        self.assertEqual(totals["api_expenditure_basis"], "incomplete")
+        self.assertEqual(totals["api_expenditure_reason"], "read_rate_missing")
+        self.assertFalse(totals["api_expenditure_lower"])
+
     def test_mixed_billed_and_list_benefit_is_labelled_mixed(self):
         # A billed-basis benefit combined with a list-basis benefit in one
         # total must not publish as plain "exact".

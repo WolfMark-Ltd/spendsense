@@ -423,24 +423,20 @@ class _AnalyticsAcc:
         self.write_prov.add(row.get("_cache_write_reported"), row["_cache_write"])
         self.known_write_tokens += row["_cache_write"]
         economics = row["_economics"]
+        # A rate source can determine the direction of a bound even when
+        # only the other source contributes a measured read benefit.
+        if economics is not None:
+            benefit = economics.get("read_benefit")
+            direction = economics.get("read_benefit_direction")
+            if benefit is not None or direction in ("lower", "upper"):
+                self.read_benefit_bases.add(economics.get("read_benefit_basis") or "list")
+            if benefit is None:
+                self.read_benefit_directions.add(direction or "unknown")
+            else:
+                self.read_benefit_usd += benefit
+                self.read_benefit_calls += 1
+                self.read_benefit_tokens += row["_cache_read"]
         if economics is None or economics.get("uncached") is None:
-            # A partially priced call: the net comparison is impossible (the
-            # gap below records why), but a proven read keeps its discount.
-            if economics is not None:
-                benefit = economics.get("read_benefit")
-                if benefit is None:
-                    # Keep the rate source that determines the bound, even
-                    # when only the other source contributes a measured value.
-                    if economics.get("read_benefit_direction") in ("lower", "upper"):
-                        self.read_benefit_bases.add(economics.get("read_benefit_basis") or "list")
-                    self.read_benefit_directions.add(
-                        economics.get("read_benefit_direction") or "unknown")
-                else:
-                    self.read_benefit_usd += benefit
-                    self.read_benefit_calls += 1
-                    self.read_benefit_tokens += row["_cache_read"]
-                    self.read_benefit_bases.add(
-                        economics.get("read_benefit_basis") or "list")
             self.economics_gaps[row["_economics_gap"]] += 1
             self.excluded_tokens += prompt
         else:
@@ -457,16 +453,6 @@ class _AnalyticsAcc:
                 self.bound_causes.setdefault(direction, set()).add(cause)
             if economics["premium"] is not None:
                 self.premiums.add(economics["premium"])
-            benefit = economics.get("read_benefit")
-            if benefit is None:
-                self.read_benefit_directions.add(
-                    economics.get("read_benefit_direction") or "unknown")
-            else:
-                self.read_benefit_usd += benefit
-                self.read_benefit_calls += 1
-                self.read_benefit_tokens += row["_cache_read"]
-                self.read_benefit_bases.add(
-                    economics.get("read_benefit_basis") or "list")
         # Cost completeness covers every priced call, including those excluded
         # from the savings comparison above.
         for bound in row.get("_cost_bounds") or ():
@@ -589,7 +575,9 @@ class _AnalyticsAcc:
             base["api_expenditure_usd_high"] = round(self.expenditure_high_usd, 6)
         else:
             base["api_expenditure_usd_high"] = None
-        base["api_expenditure_lower"] = bool(exp_covered and write_state != "reported")
+        # An input-rate estimate can be above or below the missing price.
+        base["api_expenditure_lower"] = bool(
+            exp_covered and write_state != "reported" and not self.expenditure_reasons)
         basis, bound_reason, premium = _savings_basis(
             self.bounds, self.premiums, self.bound_causes, self.covered_calls)
         low = round(self.savings_low_usd, 6) if self.covered_calls else None
