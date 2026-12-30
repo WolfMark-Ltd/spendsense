@@ -166,6 +166,135 @@ class GatewayAccounting(unittest.TestCase):
         result = billing.classify([priced], {"loaded": True, "profiles": [custom]})
         self.assertEqual(result["metered_usd"], 7)
 
+    def test_successful_callback_keeps_recorded_debit(self):
+        base = dict(event_id="upgrade", session_id="upgrade", ts=NOW - 60,
+                    provider="openrouter", model="example", outcome="missing_usage",
+                    input_tokens=0, total_tokens=0, usage_reported=False,
+                    cache_read_reported=True, cache_write_reported=True,
+                    funding="payg", debit_usd=.12)
+        with patch("wolfmark_ledger.store.time.time", return_value=NOW):
+            self.assertTrue(store.record(base, path=self.db,
+                                         state_db_path=self.root / "absent.db"))
+            upgraded = dict(base, outcome="ok", input_tokens=1_000_000,
+                            total_tokens=1_000_000, usage_reported=True)
+            upgraded.pop("funding")
+            upgraded.pop("debit_usd")
+            self.assertFalse(store.record(upgraded, path=self.db,
+                                          state_db_path=self.root / "absent.db"))
+        conn = store.connect_reader(self.db)
+        try:
+            row = conn.execute(
+                "SELECT debit_usd, funding FROM calls WHERE event_id='upgrade'").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["debit_usd"], .12)
+        self.assertEqual(row["funding"], "payg")
+
+    def test_included_zero_debit_is_confirmed_evidence(self):
+        self.select("vercel", "vercel.token-pass-basic")
+        self.add("included", "vercel", "zai/glm-5.3", funding="included", debit_usd=0)
+        reported = self.report()["billing"]["evidence"]["provider_reported"]
+        self.assertEqual(reported["usd"], 0)
+        self.assertEqual(reported["calls"], 1)
+        self.assertEqual(reported["basis"], "confirmed")
+
+    def test_debit_plus_included_call_keeps_charge_coverage(self):
+        self.select("vercel", "vercel.token-pass-basic")
+        self.add("paid", "vercel", "zai/glm-5.3", funding="payg", debit_usd=1)
+        self.add("included", "vercel", "zai/glm-5.3", funding="included")
+        report = self.report()
+        reported = report["billing"]["evidence"]["provider_reported"]
+        self.assertEqual(reported["usd"], 1)
+        self.assertEqual(reported["calls"], 1)
+        self.assertEqual(reported["included_calls"], 1)
+        covered = reported["calls"] + reported["included_calls"]
+        self.assertEqual(covered, report["totals"]["calls"])
+
+    def test_hybrid_period_prices_a_debit_without_a_catalogue_price(self):
+        self.add("actual", "openrouter", "example", debit_usd=.12)
+        period = aggregate.build_event_period(self.db, now=NOW)
+        self.assertEqual(period["totals"]["basis_usd"], .12)
+        self.assertEqual(period["totals"]["billed_usd"], .12)
+
+    def test_included_and_payg_legs_share_one_list_price(self):
+        self.select("vercel", "vercel.token-pass-basic")
+        self.add("included", "vercel", "zai/glm-5.3", funding="included",
+                 cache_read_tokens=1_000_000)
+        self.add("payg", "vercel", "zai/glm-5.3", funding="payg",
+                 cache_read_tokens=1_000_000)
+        report = self.report()
+        model = next(m for m in report["by_model"] if m["model"] == "zai/glm-5.3")
+        self.assertAlmostEqual(model["list_usd"], 2 * 1.54, places=6)
+
+    def test_basic_windows_survive_a_later_plus_plan(self):
+        import json
+        self.select("vercel", "vercel.token-pass-basic")
+        saved = json.loads(self.path.read_text())
+        account = next(a for a in saved["accounts"] if a["family"] == "vercel")
+        account.update(plan_id="vercel.token-pass-plus", plan_effective_from="2026-12-25",
+                       plan_revisions=[{"effective_from": "2026-12-20",
+                                        "plan_id": "vercel.token-pass-basic"}])
+        self.path.write_text(json.dumps(saved))
+        self.add("basic-call", "vercel", "zai/glm-5.3", ts=membership._epoch("2026-12-21"))
+        self.add("plus-call", "vercel", "zai/glm-5.3-flash", ts=membership._epoch("2026-12-29"))
+        detail = next(iter(self.report(model="zai/glm-5.3")["billing"]["memberships"].values()))
+        self.assertEqual(detail["plan_id"], "vercel.token-pass-basic")
+        self.assertEqual(detail["windows"][0]["limit"], 5)
+
+    def test_dedicated_included_evidence_is_not_wholesale_spend(self):
+        self.select("commandcode-moat", "commandcode.moat-monthly")
+        self.add("included", funding="included")
+        report = self.report()
+        self.assertEqual(report["totals"]["api_expenditure_usd"], 0)
+        detail = next(iter(report["billing"]["memberships"].values()))
+        self.assertEqual(detail["spend_usd"], 0)
+
+    def test_dated_cycle_override_transitions_the_meter(self):
+        plan = {"family": "vercel", "id": "team", "plan_id": "vercel.token-pass-basic",
+                "plan_effective_from": "2026-12-20", "billing_arrangement": "subscription",
+                "fee_overrides": [{"id": "o1", "effective_from": "2026-12-27",
+                                   "billing_cycle": {"anchor_day": 27}}]}
+        meters = {}
+        row = dict(provider="vercel", model="zai/glm-5.3", input_tokens=1_000_000)
+        first = gateway.resolve(dict(row, ts=membership._epoch("2026-12-21")), [plan], meters)
+        self.assertEqual(first["windows"][0]["reset_at"], membership._epoch("2027-01-20"))
+        later = gateway.resolve(dict(row, ts=membership._epoch("2026-12-30")), [plan], meters)
+        self.assertEqual(later["windows"][0]["reset_at"], membership._epoch("2027-01-27"))
+
+    def test_session_replay_uses_request_time_dependencies(self):
+        self.select("vercel", "vercel.token-pass-basic")
+        start = NOW - 10_000
+        for index in range(5):
+            self.add(f"a{index}", "vercel", "amazon/ergo-1.0", ts=start + 7200,
+                     started_at=start)
+        self.add("b", "vercel", "zai/glm-5.3", ts=start + 1200, started_at=start + 600)
+        self.assertEqual(self.report()["totals"]["api_expenditure_usd"], 1.4)
+        session = analytics.build_session_summary(self.db, session_id="b", now=NOW,
+                                                  state_db_path=self.root / "absent.db")
+        self.assertEqual(session["valuation"]["api_expenditure_usd"], 1.4)
+
+    def test_two_moat_accounts_keep_their_trend_and_leave_nothing_unattributed(self):
+        import json
+        self.select("commandcode-moat", "commandcode.moat-monthly")
+        saved = json.loads(self.path.read_text())
+        first = next(a for a in saved["accounts"] if a["family"] == "commandcode-moat")
+        first["route_slugs"] = ["commandcode-inference"]
+        second = dict(first, id=first["id"] + "-b", label="MOAT B",
+                      route_slugs=["https://api.commandcode.ai/inference"])
+        saved["accounts"] = [*saved["accounts"], second]
+        self.path.write_text(json.dumps(saved))
+        self.add("a-call", "commandcode-inference", funding="credits")
+        self.add("b-call", "https://api.commandcode.ai/inference", funding="credits")
+        econ = economics.build_economics_report(
+            **self.options, membership_path=self.path,
+            data_dir=self.root, fx_file=self.root / "fx.json")
+        moat_rows = [a for a in econ["accounts"] if a["family"] == "commandcode-moat"]
+        self.assertEqual([row["usage"]["calls"] for row in moat_rows], [1, 1])
+        self.assertEqual(econ["unattributed"]["usage"]["calls"], 0)
+        december = next(m for m in econ["trend"]["months"] if m["month"] == "2026-12")
+        self.assertEqual(december["usage_calls"], 2)
+        self.assertGreater(december["usage_usd"], 0)
+
     def test_team_windows_ignore_model_filter_and_start_on_request(self):
         self.select("vercel", "vercel.token-pass-basic")
         self.add("a", "vercel", "zai/glm-5.3", ts=NOW-900, started_at=NOW-1800)

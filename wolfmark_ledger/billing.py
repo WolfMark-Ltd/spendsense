@@ -484,6 +484,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     write_bases: set[str] = set()
     confirmed_total = 0.0
     confirmed_calls = 0
+    included_known_calls = 0
     api_priced = 0
     api_priced_tokens = 0
     api_unpriced_tokens = 0
@@ -677,7 +678,16 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
                                 else row.get("usage_reported")))
         if route_included or kind == "subscription_included" or exp_basis == "included":
             # Included usage: no additional expenditure; the allowance value
-            # consumed stays visible as the credits figure only.
+            # consumed stays visible as the credits figure only. Charge
+            # evidence is accumulated independently of that accounting: a
+            # recorded zero debit is confirmed evidence, not missing
+            # evidence, and an included classification without a debit is
+            # a known zero either way.
+            if metered_evidence is not None:
+                confirmed_total += metered_evidence
+                confirmed_calls += 1
+            else:
+                included_known_calls += 1
             metered_row, incremental_row, credit_row = 0.0, 0.0, api_arith
             if gateway:
                 credit_row = gateway.get("allowance_usd")
@@ -833,6 +843,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
             "provider_reported": {"usd": round(confirmed_total, 6) if confirmed_calls else None,
                                   "basis": "confirmed" if confirmed_calls else "none",
                                   "calls": confirmed_calls,
+                                  "included_calls": included_known_calls,
                                   "source": "provider request history" if confirmed_calls
                                             else "no provider-reported charge recorded for these calls"},
             "api_equivalent": {"usd": final_api,

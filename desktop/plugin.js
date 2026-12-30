@@ -7866,7 +7866,11 @@ function OverviewPage() {
   // names the basis — an estimate is never labelled an actual charge.
   const billingReport = analyticsCurrent ? analytics.data?.billing || {} : {}
   const reported = billingReport?.evidence?.provider_reported
-  const chargesRecorded = reported?.calls != null && reported.calls < result.calls
+  // Known included calls are covered at zero: they need no debit evidence
+  // to keep the recorded-charge label. Only calls with neither count
+  // against coverage and fall back to the estimate.
+  const coveredCalls = (Number(reported?.calls) || 0) + (Number(reported?.included_calls) || 0)
+  const chargesRecorded = reported?.calls != null && coveredCalls < result.calls
     ? null : finiteValue(reported?.usd)
   // A metered estimate is evidence only when rows actually carry one: a
   // zero total with zero coverage is "no estimate", never a measured $0.00.

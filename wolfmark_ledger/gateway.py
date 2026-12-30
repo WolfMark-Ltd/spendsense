@@ -71,11 +71,14 @@ def resolve(row, accounts, meters):
             route = "payg" if row.get("debit_usd") is not None else funding
             return {"route": route if route in ("payg", "included") else "unknown",
                     "account_id": key[0], "plan_id": key[1]}
-        if key not in meters:
-            start = membership._epoch(key[2])
-            anchor, upgraded = membership.metered_anchor(plan)
-            override = membership.active_override(plan, row["ts"]) or {}
-            anchor = (override.get("billing_cycle") or {}).get("anchor_day") or anchor
+        # The applicable cycle is re-evaluated as replay advances: a dated
+        # override that changes the anchor day transitions the meter at its
+        # effective boundary instead of leaving the first row's cycle cached.
+        start = membership._epoch(key[2])
+        anchor, upgraded = membership.metered_anchor(plan)
+        override = membership.active_override(plan, row["ts"]) or {}
+        anchor = (override.get("billing_cycle") or {}).get("anchor_day") or anchor
+        if key not in meters or meters[key].anchor != anchor:
             meters[key] = token_pass.TokenPass(key[1], start, anchor_day=anchor, upgraded=upgraded)
         result = meters[key].consume(row["model"], row["ts"], row, None)
         return {**result, "account_id": key[0], "plan_id": key[1]}
@@ -95,6 +98,10 @@ def resolve(row, accounts, meters):
         return None
     if not plan or (not dedicated and funding not in ("credits", "personal")):
         return {"route": "payg"}
+    if dedicated and funding == "included" and not (row.get("debit_usd") or 0) > 0:
+        # Explicit included evidence on the dedicated route is not wholesale
+        # spend: only a positive recorded debit contradicts it.
+        return {"route": "included", "account_id": plan["id"], "plan_id": plan["plan_id"]}
     return {"route": "moat", "account_id": plan["id"], "plan_id": plan["plan_id"],
             **wholesale(row)}
 
@@ -121,25 +128,40 @@ def annotate(conn, calls, since, cutoff, *, session=False):
         # The report is completion-scoped, but overlapping streams consume
         # windows in request order. Include other sessions in the same replay.
         start = min(request_time(r) for r in targets.values())
-        end = calls[-1]["ts"] if session else since
-        history = [dict(item) for item in conn.execute(
-            "SELECT * FROM calls WHERE ts >= ? AND ts " + ("<= ?" if session else "< ?") +
-            f" AND lower(rtrim(trim(provider), '/')) IN ({placeholders}) ORDER BY ts, rowid",
-            (max(cutoff, start - 32 * 86400), end, *aliases))]
+        if session:
+            # Dependencies are selected by request time, not completion: an
+            # overlapping request that started earlier and consumed the
+            # window must replay before the target even if it completed
+            # later, or the session prices the same call differently from
+            # the analytics report.
+            end = max(request_time(r) for r in targets.values())
+            history = [dict(item) for item in conn.execute(
+                "SELECT * FROM calls WHERE ts >= ? AND (CASE WHEN started_at > 0 "
+                "AND started_at <= ts THEN started_at ELSE ts END) <= ?"
+                f" AND lower(rtrim(trim(provider), '/')) IN ({placeholders}) ORDER BY ts, rowid",
+                (max(cutoff, start - 32 * 86400), end, *aliases))]
+        else:
+            history = [dict(item) for item in conn.execute(
+                "SELECT * FROM calls WHERE ts >= ? AND ts < ?"
+                f" AND lower(rtrim(trim(provider), '/')) IN ({placeholders}) ORDER BY ts, rowid",
+                (max(cutoff, start - 32 * 86400), since, *aliases))]
         if not session:
             history.extend(targets.values())
         latest = {}
         for item in sorted(history, key=request_time):
             result = resolve(item, accounts, meters)
             if result.get("account_id"):
-                latest[result["account_id"]] = result.get("windows", [])
+                latest[(result["account_id"], result.get("plan_id"))] = result.get("windows", [])
             if item["event_id"] in targets:
                 targets[item["event_id"]]["_gateway"] = result
         # Filters select expenditure and calls, never an earlier team balance.
+        # Windows stay with the plan generation that produced them: a later
+        # plan's limits never relabel an earlier plan's calls.
         for row in targets.values():
             detail = row.get("_gateway") or {}
             if detail.get("account_id"):
-                detail["windows"] = latest[detail["account_id"]]
+                detail["windows"] = latest.get(
+                    (detail["account_id"], detail.get("plan_id")), detail.get("windows", []))
     for row in calls:
         if "_gateway" not in row:
             result = resolve(row, accounts, meters)
@@ -164,8 +186,23 @@ def summary(rows, now):
         debits = [r["_provider_cost_usd"] for r in calls if r["_provider_cost_usd"] is not None]
         total = sum(amounts) if None not in amounts else None
         gross = sum(values) - total if total is not None and None not in values else None
+        route_usage: dict[str, dict[str, Any]] = {}
+        for r in calls:
+            route_entry = route_usage.setdefault(str(r.get("provider") or ""), {
+                "calls": 0, "tokens": 0, "priced_tokens": 0, "unpriced_tokens": 0,
+                "priced_calls": 0, "unpriced_calls": 0, "list_usd": None})
+            route_entry["calls"] += 1
+            route_entry["tokens"] += r["_tokens"]
+            if r["list_usd"] is not None:
+                route_entry["priced_tokens"] += r["_tokens"]
+                route_entry["priced_calls"] += 1
+                route_entry["list_usd"] = (route_entry["list_usd"] or 0) + r["list_usd"]
+            else:
+                route_entry["unpriced_tokens"] += r["_tokens"]
+                route_entry["unpriced_calls"] += 1
         out[account] = {
             "plan_id": latest["plan_id"],
+            "route_usage": route_usage,
             "calls": len(calls), "tokens": sum(r["_tokens"] for r in calls),
             "priced_calls": sum(v is not None for v in values),
             "unpriced_calls": values.count(None),

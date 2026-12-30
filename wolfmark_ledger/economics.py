@@ -656,6 +656,13 @@ def _renewal_for(account: Mapping[str, Any], fee: Mapping[str, Any],
     period = str(effective.get("period") or "")
     cycle = effective.get("billing_cycle") or {}
     anchor = cycle.get("anchor_day")
+    if anchor is None:
+        # A fee-only override drops the cycle: fall back to the membership's
+        # dated cycle (its own, then the published plan's) rather than the
+        # month-start anniversary a monthly fee does not have.
+        anchor = ((account.get("billing_cycle") or {}).get("anchor_day")
+                  or ((fee.get("published") or {}).get("billing_cycle") or {}).get("anchor_day")
+                  or ((plan or {}).get("billing_cycle") or {}).get("anchor_day"))
     override = fee.get("override") or {}
     anniversary = override.get("effective_from") or mem.plan_at(account, at).get("plan_effective_from")
     if anniversary is None and plan and plan.get("source") == "user_defined":
@@ -790,6 +797,7 @@ def build_economics_report(
 
     subscription_rows: list[dict[str, Any]] = []
     other_rows: list[dict[str, Any]] = []
+    gateway_claimed: dict[str, list[dict[str, Any]]] = {}
     for account in accounts:
         aid = str(account.get("id") or "")
         plan = _plan_for(mem.plan_at(account, moment), plans)
@@ -864,6 +872,12 @@ def build_economics_report(
         detail = (analytics.get("billing") or {}).get("memberships", {}).get(aid)
         if account.get("plan_id") in mem.METERED_PLANS:
             usage = _sum_usage([detail] if detail else [])
+            if detail:
+                # Exact gateway identity has already claimed these routes:
+                # reconcile them out of the unmatched subtotals below so
+                # the same calls are not counted twice.
+                for route, route_detail in (detail.get("route_usage") or {}).items():
+                    gateway_claimed.setdefault(str(route).strip().lower(), []).append(route_detail)
         usage_value = usage["list_usd"]
         difference = None
         if window_usd is not None and usage_value is not None:
@@ -1071,8 +1085,30 @@ def build_economics_report(
 
     # Unattributed and ambiguous usage is computed before the headline: it is
     # the concrete incomplete-coverage signal behind the F116 verdict rule.
-    unattributed_usage = _sum_usage([by_route[r] for r in mapping["unattributed"] if r in by_route])
-    ambiguous_usage = _sum_usage([by_route[r] for r in mapping["ambiguous"] if r in by_route])
+    def _reconciled(routes):
+        entries, kept = [], []
+        for route in routes:
+            entry = by_route.get(route)
+            if entry is None:
+                kept.append(route)
+                continue
+            entry = dict(entry)
+            for claimed in gateway_claimed.get(str(route).strip().lower(), []):
+                for field in ("tokens", "calls", "priced_tokens", "unpriced_tokens",
+                              "priced_calls", "unpriced_calls"):
+                    entry[field] = max(0, int(entry.get(field) or 0) - int(claimed.get(field) or 0))
+                if entry.get("list_usd") is not None and claimed.get("list_usd") is not None:
+                    entry["list_usd"] = round(entry["list_usd"] - claimed["list_usd"], 6)
+            if entry.get("calls") or entry.get("tokens"):
+                entries.append(entry)
+                kept.append(route)
+        return entries, kept
+
+    unattributed_entries, mapping["unattributed"] = _reconciled(mapping["unattributed"])
+    unattributed_usage = _sum_usage(unattributed_entries)
+    ambiguous_entries, kept_ambiguous = _reconciled(list(mapping["ambiguous"]))
+    mapping["ambiguous"] = {route: mapping["ambiguous"][route] for route in kept_ambiguous}
+    ambiguous_usage = _sum_usage(ambiguous_entries)
     attributed_tokens = sum(r["usage"]["tokens"] for r in subscription_rows + other_rows)
     total_tokens = (analytics.get("totals") or {}).get("tokens") or 0
 
@@ -1280,11 +1316,15 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
                 continue
             detail = priced.get("_gateway") or {}
             route = priced["provider"]
-            entry = bucket.setdefault(route, {"list_usd": 0.0, "has_value": False, "tokens": 0,
-                                              "calls": 0, "priced_tokens": 0, "unpriced_tokens": 0})
+            if detail and not detail.get("account_id"):
+                continue
+            # Gateway buckets are keyed by account as well as route: distinct
+            # accounts can share one normalised route, and a route-only key
+            # would collapse them into whichever account wrote last.
+            entry = bucket.setdefault((route, detail.get("account_id") or ""), {
+                "list_usd": 0.0, "has_value": False, "tokens": 0,
+                "calls": 0, "priced_tokens": 0, "unpriced_tokens": 0})
             if detail:
-                if not detail.get("account_id"):
-                    continue
                 entry["account_id"] = detail["account_id"]
                 if priced["expenditure_usd"] is None:
                     entry["missing_spend"] = True
@@ -1317,7 +1357,7 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
         in_progress = spec["start_ts"] <= moment < spec["end_ts"]
         month_plans = plans if in_progress else (history_plans or plans)
         bucket = usage_by_month.get(spec["month"], {})
-        month_routes = sorted(bucket)
+        month_routes = sorted({route for route, _account in bucket})
         month_relationships = mstore.resolve_route_entitlements(
             accounts, route_store, month_plans, spec["start_ts"])
         month_mapping, pending_shared_routes = _move_included_routes(
@@ -1382,7 +1422,14 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
         priced_tokens = 0
         total_tokens = 0
         has_unpriced = False
-        for aid, routes in account_routes.items():
+        # Gateway-attributed accounts are processed even when route-only
+        # attribution cannot identify an owner: their exact account_id is
+        # the stronger evidence.
+        trend_aids = dict(account_routes)
+        for _route, gateway_aid in bucket:
+            if gateway_aid and gateway_aid not in trend_aids:
+                trend_aids[gateway_aid] = []
+        for aid, routes in trend_aids.items():
             account = next((a for a in accounts if str(a.get("id")) == aid), None)
             if account is None:
                 continue
@@ -1390,11 +1437,14 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
             if arrangement not in SUBSCRIPTION_ARRANGEMENTS:
                 continue
             if account.get("plan_id") in mem.METERED_PLANS:
-                routes = [key for key, item in bucket.items() if item.get("account_id") == aid]
-            for route in routes:
-                entry = bucket.get(route)
-                if entry is None:
-                    continue
+                account_entries = [item for _key, item in bucket.items()
+                                   if item.get("account_id") == aid]
+            else:
+                # Exact gateway identity outranks route attribution: entries
+                # a gateway assigned to another account are not this one's.
+                account_entries = [item for (route, entry_aid), item in bucket.items()
+                                   if route in routes and entry_aid in ("", aid)]
+            for entry in account_entries:
                 gateway_spend += entry.get("spend", 0)
                 missing_spend |= bool(entry.get("missing_spend"))
                 if entry["has_value"]:
@@ -1405,7 +1455,7 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
                 priced_tokens += entry["priced_tokens"]
                 total_tokens += entry["tokens"]
         unattributed_usage_calls = sum(
-            usage.get("calls", 0) for route, usage in bucket.items()
+            usage.get("calls", 0) for (route, _aid), usage in bucket.items()
             if str(route).strip().lower() in ownership_partial_routes)
         coverage = round(priced_tokens / total_tokens, 6) if total_tokens else None
         if total_tokens and not priced_tokens:

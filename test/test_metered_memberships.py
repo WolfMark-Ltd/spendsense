@@ -55,6 +55,20 @@ class MeteredMemberships(unittest.TestCase):
         legacy = self.select(vercel, "vercel.token-pass-legacy", "2026-12-05")
         self.assertIsNone(mem.resolve_fee(legacy, self.book, "2026-12-30")["effective"]["amount"])
 
+    def test_fee_only_override_keeps_dated_renewal_anchor(self):
+        account = self.discover("vercel")["vercel"]
+        basic = self.select(account, "vercel.token-pass-basic", "2026-12-20")
+        override = {"id": "o1", "amount": 7, "currency": "USD", "period": "month",
+                    "effective_from": "2026-12-20"}
+        now = mem._epoch("2026-12-30")
+        fee = mem.resolve_fee({**basic, "fee_overrides": [override]}, self.book, now)
+        self.assertEqual(fee["effective"]["amount"], 7)
+        card_plan = api.account_card(basic, self.book, at=now)["plan"]
+        renewal = economics._renewal_for({**basic, "fee_overrides": [override]},
+                                         fee, card_plan, now)
+        self.assertEqual(renewal["anchor_day"], 20)
+        self.assertEqual(renewal["date"], "2027-01-20T00:00:00Z")
+
     def test_dated_selection_preserves_prior_fees_and_rejects_history_rewrite(self):
         account = self.discover("vercel")["vercel"]
         for date in ("", "2026-02-29", "2026-12-01T12:00:00Z"):

@@ -669,8 +669,6 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
             price_provider, model, at=at, allow_third_party=allow_third_party,
             allow_approximate=allow_approximate)
     if price_provider == "vercel" and gateway:
-        from .token_pass import MODELS, PLANS, _peak
-        from .pricing import Lookup, Rate
         # The public native feed uses Hermes' wire slug. Keep PAYG on its
         # resolved rate even when the account also holds a Token Pass.
         if lookup is None or lookup.provenance in ("approximate", "third_party"):
@@ -678,12 +676,11 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
                              if rate_memo else resolve_rate(catalogue, "ai-gateway", model, at=at))
             if hit is not None:
                 lookup, native = hit, observed
-        if (model in MODELS and gateway.get("plan_id") in PLANS
-                and (route == "included" or lookup is None)):
-            fresh, cached, output = MODELS[model][:3]
-            factor = 2 if model.startswith("deepseek/") and _peak(row["ts"]) else 1
-            lookup = Lookup("vercel", provider, model, Rate(fresh * factor, output * factor,
-                            cached * factor), False, "bundled", "Token Pass", "official_verified")
+        # One list-price source for both legs of the pass: the catalogue (or
+        # the ai-gateway fallback above) prices included and PAYG calls
+        # alike. The Token Pass table meters allowance only; substituting
+        # it here would move the comparison baseline when the wallet runs
+        # out.
     provenance = getattr(lookup, "provenance", "provider_catalogue") if lookup else "unpriced"
     # One native lookup per call, shared by the list fallback and the
     # expenditure leg below.
@@ -813,11 +810,10 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
         usage_reported=usage_reported)
     expenditure_usd_high = None
     billed_usd = 0.0 if billing_class == "included" else debit
-    if mode == "billed":
-        basis_usd = billed_usd
-    else:
-        basis_usd = list_usd
-    basis_kind = ("billed" if mode == "billed" else "list") if basis_usd is not None else "unpriced"
+    # The same hybrid rule the session rows use: a recorded charge stays a
+    # charge in every mode except an explicit list valuation, so a call
+    # with a debit and no catalogue price is never left unpriced.
+    basis_usd, basis_kind = _basis_amount(mode, billed_usd, billing_class, list_usd)
     tier_applied = bool(priced and priced.tier_possible and list_usd is not None)
     write_known = _reported(cache_write_reported, cache_write)
     read_known = _reported(cache_read_reported, cache_read)

@@ -821,7 +821,10 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
             # carry no usage (verified against the installed dispatcher), so
             # the replaced row held zero tokens. If Hermes ever reports
             # partial usage on errors, revisit: error tokens would need
-            # adding, not replacing.
+            # adding, not replacing. Billing fields merge the other way:
+            # an earlier row may already hold a recorded debit, so a
+            # successful callback that omits them keeps the stored values
+            # (COALESCE below); only non-null incoming evidence replaces.
             conn.execute(
                 """
                 UPDATE calls SET
@@ -833,7 +836,7 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     total_tokens=?, error_type='', status_code=NULL, recorded_at=?,
                     cache_read_reported=?, cache_write_reported=?, call_class=?, usage_reported=?,
                     project_path=COALESCE(project_path, ?), project_kind=COALESCE(project_kind, ?),
-                    funding=?, debit_usd=?
+                    funding=COALESCE(?, funding), debit_usd=COALESCE(?, debit_usd)
                  WHERE event_id=? AND outcome!='ok'
                 """,
                 (

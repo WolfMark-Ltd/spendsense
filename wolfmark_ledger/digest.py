@@ -555,16 +555,19 @@ def _spending_section(S: Mapping[str, str], window_label: str,
     evidence = billing.get("evidence") or {}
     provider_reported = evidence.get("provider_reported") or {}
     confirmed_calls = provider_reported.get("calls") or 0
+    # Included calls are known zeros: they cover the charge figure without
+    # debit evidence, exactly as the desktop coverage check counts them.
+    covered_calls = confirmed_calls + (provider_reported.get("included_calls") or 0)
     provider_charge = (provider_reported.get("usd")
                        if provider_reported.get("basis") == "confirmed"
                        and confirmed_calls > 0 else None)
     provider_charge_value = _money(provider_charge) or S["unknown"]
-    if provider_charge is not None and (confirmed_calls < calls or not covers):
+    if provider_charge is not None and (covered_calls < calls or not covers):
         provider_charge_value += " " + S["provider_charge_coverage"].format(
-            confirmed=confirmed_calls, calls=calls)
+            confirmed=covered_calls, calls=calls)
     provider_line = {"label": S["label_provider_charges"],
                      "value": provider_charge_value}
-    if calls == 0 or confirmed_calls < calls or not covers:
+    if calls == 0 or covered_calls < calls or not covers:
         notes.append(S["note_actual_not_recorded"])
     excluded = billing.get("excluded_out_of_cycle") or 0
     scope = S["spending_cycle"] if excluded else window_label
