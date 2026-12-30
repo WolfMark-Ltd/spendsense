@@ -5043,9 +5043,8 @@ function billingEvidence(billing, t = needsAttentionEn) {
     ['subscription_fee', t('billEvFeeLabel'), t('billEvFeeExplain'), t('billEvFeeEmpty')]
   ]
   return rows.map(([key, label, explanation, empty]) => ({
-    key, label, explanation, empty,
+    key, label, explanation, empty: ev[key]?.partial ? '—' : empty,
     usd: ev[key]?.usd ?? null,
-    partial: !!ev[key]?.partial,
     basis: ev[key]?.basis || 'none',
     source: ev[key]?.source || '',
     billingBasis: ev[key]?.billing_basis ?? null,
@@ -6831,6 +6830,8 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
       value: expenditureUsd == null ? '—' : fmtUsd(expenditureUsd),
       children: jsxs('div', { children: [
         jsx('p', { children: t('costsExpenditureDetail') }),
+        ...[...new Set(Object.values(billing?.memberships || {}).flatMap(entry => entry.rate_gaps || []))]
+          .map(gap => jsx('p', { children: t(gap === 'stale' ? 'gatewayStale' : 'gatewayMissing') }, gap)),
         writePricingNote(billing, t) && jsx('p', { children: writePricingNote(billing, t) }),
         jsx('p', { children: t('costsExpenditureRows', exactTokens(meteredCalls),
           exactTokens(countedCalls ?? meteredCalls)) })
@@ -6848,7 +6849,7 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
       value: allowances === null ? t('costsEvidenceUnavailable') : t('costsAllowanceCount', allowances),
       children: jsx('p', { children: t('costsAllowancesDetails') }) }, 'allowances'),
     ...additional.map(row => jsx(CostsEvidenceDetail, { label: row.label,
-      value: row.usd == null ? row.empty : (row.partial ? '≥ ' : '') + fmtUsd(row.usd),
+      value: row.usd == null ? row.empty : fmtUsd(row.usd),
       children: jsxs('div', { children: [jsx('p', { children: row.explanation }),
         jsx('p', { children: `${t('costsBasisLabel')}: ${row.basis}` }),
         row.source ? jsx('p', { children: `${t('costsSourceLabel')}: ${row.source}` }) : null
@@ -6927,21 +6928,17 @@ function GatewayFigures({ entry, t }) {
   if (entry.generations?.length) return jsx('div', { children: entry.generations.map(generation =>
     jsx(GatewayFigures, { entry: generation, t }, generation.effective_from + generation.plan_id)) })
   const moat = entry.plan_id.startsWith('commandcode.')
-  const amount = value => finiteValue(value) == null ? t('costsEvidenceUnavailable') : analyticMoney(value)
-  const prefix = entry.estimated && entry.spend_usd != null ? t('estimatedLabel') + ' ' : ''
+  const amount = value => finiteValue(value) == null ? '—' : analyticMoney(value)
   const parts = [
     moat ? 'MOAT' : entry.plan_id.endsWith('legacy') ? 'Token Pass Legacy'
       : entry.plan_id.endsWith('plus') ? 'Token Pass Plus' : 'Token Pass Basic',
     entry.effective_from,
-    t('gatewaySpend') + ' ' + prefix + amount(entry.spend_usd),
-    'API ' + t('estimatedLabel') + ' ' + amount(entry.list_usd),
-    entry.allowance_usd != null ? t('gatewayUsed') + ' ' + t('estimatedLabel') + ' ' +
-      (entry.allowance_partial ? '≥ ' : '') + amount(entry.allowance_usd)
-      : entry.allowance_partial ? t('gatewayUsed') + ' ' + amount(null) : null,
-    moat && entry.gross_usd != null ? t('gatewayGross') + ' ' + t('estimatedLabel') + ' ' + amount(entry.gross_usd) : null,
-    ...(entry.rate_gaps || []).map(gap => t(gap === 'stale' ? 'gatewayStale' : 'gatewayMissing')),
+    t('gatewaySpend') + ' ' + amount(entry.spend_usd),
+    t('apiEquivalent') + ' ' + amount(entry.list_usd),
+    entry.allowance_usd != null ? t('gatewayUsed') + ' ' + amount(entry.allowance_usd) : null,
+    moat && entry.gross_usd != null ? t('gatewayGross') + ' ' + amount(entry.gross_usd) : null,
     ...(entry.windows || []).map(w => (w.label === 'Monthly' ? t('gatewayMonthly') : w.label) +
-      ' ' + t('estimatedLabel') + ' ' + amount(w.used) + ' / ' + amount(w.limit) + ' ↻ ' + new Date(w.reset_at * 1000).toLocaleString())
+      ' ' + amount(w.used ?? w.known_used) + ' / ' + amount(w.limit) + ' ↻ ' + new Date(w.reset_at * 1000).toLocaleString())
   ]
   return jsx('div', { className: 'wm-method', children: parts.filter(Boolean).join(' · ') })
 }
@@ -7079,11 +7076,11 @@ function EconomicsAccountRow({ row, t, onOpenFx }) {
       routes ? jsx('div', { className: 'wm-econ-dim', children: routes }) : null
     ].filter(Boolean) }),
     jsx('td', { className: cn('wm-econ-num', difference != null && (difference < 0 ? 'wm-econ-negative' : 'wm-econ-positive')),
-      children: difference == null ? econStatusLabel(t, row.status)
-        : row.metering ? t('gatewayNet') + ' ' + t('estimatedLabel') + ' ' + analyticMoney(difference) : analyticMoney(difference) }),
+      children: difference == null ? (row.metering ? '—' : econStatusLabel(t, row.status))
+        : row.metering ? t('gatewayNet') + ' ' + analyticMoney(difference) : analyticMoney(difference) }),
     jsxs('td', { children: [
       jsx('div', { children: econCoverageLabel(t, usage) }),
-      jsx('div', { className: 'wm-econ-dim', children: econStatusLabel(t, row.status) })
+      row.metering ? null : jsx('div', { className: 'wm-econ-dim', children: econStatusLabel(t, row.status) })
     ] })
   ] })
 }
@@ -18344,7 +18341,7 @@ const I18N = {
     gatewaySpend: 'Expenditure', gatewayUsed: 'Allowance used', gatewayGross: 'Gross saving',
     gatewayNet: 'Net', gatewayStale: 'Stale member rate', gatewayMissing: 'Member rate unavailable',
     gatewayMonthly: 'Monthly',
-    aboutFaqGateways: 'MOAT charges personal credits. A reported debit takes priority over member rates. Missing rates fall back to a catalogue estimate where available. Gross saving compares the catalogue value with credit use. Net saving also deducts the fee allocated to the period. Top-ups are never added again. Token Pass usage is shown in shared allowance dollars, weighted by model. Basic resets five hours after first use. DeepSeek consumes off-peak value even at peak times. Estimates cover recorded calls only and may miss other team usage, surcharges or fallback to paid credits.',
+    aboutFaqGateways: 'MOAT charges personal credits. A reported debit takes priority over member rates. Missing rates fall back to a catalogue estimate where available. MOAT estimates use the request start time when available. Gross saving compares catalogue value with credit use for calls with both figures. Net saving also deducts the fee allocated to the period. Top-ups are never added again. Token Pass usage is shown in shared allowance dollars, weighted by model. Basic resets five hours after first use. DeepSeek consumes off-peak value even at peak times. Totals include the calls we can price. An unpriced call can affect the remaining allowance. Other team usage, surcharges and paid fallback may be missing.',
     aboutFaqExpenditureA2: 'The basis varies by call. A provider-reported debit is a confirmed per-call charge. Amounts priced from the provider’s own rates or the catalogue are rate-based valuations: promotional credits, prepaid balances, discounts and other unrecorded billing terms can make cash paid differ. When a cache price is missing, SpendSense estimates that component at the input rate. Subscription fees are saved declarations of what you recorded paying, not confirmed payments.',
     aboutFaqBenefitQ: 'What is the difference between cache-read benefit and savings?',
     aboutFaqBenefitA: 'Cache-read benefit is the API-equivalent difference between full input pricing and cache-read pricing for recorded reads, before write costs. Theoretical net savings subtracts the cache-write premiums too, but only where the evidence — write counts and write rates — allows the calculation.',
@@ -20241,7 +20238,7 @@ const I18N = {
     gatewaySpend: '支出', gatewayUsed: '已用额度', gatewayGross: '节省总额',
     gatewayNet: '净额', gatewayStale: '会员费率已过期', gatewayMissing: '缺少会员费率',
     gatewayMonthly: '每月',
-    aboutFaqGateways: 'MOAT 使用个人余额。优先采用服务商报告的扣款，其次是会员费率，缺失时尽可能按目录价估算。节省总额为目录价值减去余额消耗，净额另扣本期会员费，充值不会重复计费。Token Pass 按模型折算共享额度。基础版自首次使用起五小时重置。DeepSeek 始终按非高峰价消耗额度。估算仅涵盖已记录的调用，可能遗漏团队其他用量、附加费或付费回退。',
+    aboutFaqGateways: 'MOAT 使用个人余额。优先采用服务商报告的扣款，其次是会员费率，缺失时尽可能按目录价估算。MOAT 估算优先使用请求开始时间。节省总额按同时有目录价值和余额消耗的调用计算，净额另扣本期会员费，充值不会重复计费。Token Pass 按模型折算共享额度。基础版自首次使用起五小时重置。DeepSeek 始终按非高峰价消耗额度。合计涵盖可计价的调用。无法计价的调用也可能消耗额度。团队其他用量、附加费或付费回退可能未记录。',
     aboutFaqExpenditureA2: '不同调用的计价依据不同。服务商报告的扣费是已确认的逐次费用。按服务商自身费率或目录价计算的金额是基于费率的估值：促销额度、预付余额、折扣及其他未记录的计费条款可能使实际支付的现金不同。如缺少缓存价格，SpendSense 会按输入费率估算该部分费用。订阅费用是您记录的应付金额声明，并非已确认付款。',
     aboutFaqBenefitQ: '缓存读取收益和节省有什么区别？',
     aboutFaqBenefitA: '缓存读取收益是已记录读取按全价输入与缓存读取价格计算的 API 等值差额，尚未扣除写入成本。理论净节省会进一步减去缓存写入溢价，但仅在证据（写入计数与写入单价）允许计算时才会展示。',

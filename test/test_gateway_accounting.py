@@ -104,17 +104,31 @@ class GatewayAccounting(unittest.TestCase):
                 self.assertEqual(gateway.resolve(row, accounts, meters)["route"],
                                  route if day in (21, 23) else "payg")
 
-    def test_partial_allowance_is_a_lower_bound(self):
+    def test_incomplete_allowance_keeps_known_amount_separate(self):
         self.select("vercel", "vercel.token-pass-basic")
         self.add("known", "vercel", "zai/glm-5.3", funding="included")
         self.add("unknown", "vercel", "zai/glm-5.3", funding="included", cache_write_tokens=10)
         bill = self.report()["billing"]
         detail = next(iter(bill["memberships"].values()))
         self.assertAlmostEqual(detail["allowance_usd"], .07)
+        self.assertAlmostEqual(bill["credits_consumed_usd"], .07)
+        self.assertIsNone(detail["windows"][0]["used"])
+        self.assertAlmostEqual(detail["windows"][0]["known_used"], .07)
         self.assertTrue(detail["allowance_partial"])
         self.assertTrue(bill["evidence"]["credits_consumed"]["partial"])
         section = digest._spending_section(digest.STRINGS["en"], "Today", bill, True, 2)
-        self.assertIn("≥", section["lines"][2]["value"])
+        self.assertEqual(section["lines"][2]["value"], "$0.07")
+
+    def test_unpriced_call_keeps_known_spend_and_comparable_savings(self):
+        self.select("commandcode-moat", "commandcode.moat-monthly")
+        self.add("known", debit_usd=.05)
+        self.add("unknown", model="not-in-catalogue")
+        self.add("charge-only", model="not-in-catalogue", debit_usd=.03)
+        detail = next(iter(self.report()["billing"]["memberships"].values()))
+        self.assertAlmostEqual(detail["spend_usd"], .08)
+        self.assertAlmostEqual(detail["gross_usd"], .10)
+        self.assertTrue(detail["spend_partial"])
+        self.assertTrue(detail["gross_partial"])
 
     def test_endpoint_evidence_only(self):
         for path in ("inference", "inference/v1", "inference/v1/chat/completions"):

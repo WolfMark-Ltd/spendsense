@@ -245,9 +245,14 @@ def summary(rows, now):
         values = [r["list_usd"] for r in calls]
         allowances = [r["_gateway"]["allowance_usd"] for r in calls
                       if r["_gateway"].get("allowance_usd") is not None]
+        incomplete = any(r["_gateway"].get("allowance_unknown") for r in calls)
         debits = [r["_provider_cost_usd"] for r in calls if r["_provider_cost_usd"] is not None]
-        total = sum(amounts) if None not in amounts else None
-        gross = sum(values) - total if total is not None and None not in values else None
+        known = [amount for amount in amounts if amount is not None]
+        total = sum(known) if known else None
+        # Compare only matched pairs. Missing spend is never free usage.
+        savings = [value - amount for value, amount in zip(values, amounts)
+                   if value is not None and amount is not None]
+        gross = sum(savings) if savings else None
         route_usage: dict[str, dict[str, Any]] = {}
         for r in calls:
             route_entry = route_usage.setdefault(str(r.get("provider") or ""), {
@@ -273,8 +278,10 @@ def summary(rows, now):
             "list_usd": sum(v for v in values if v is not None) if any(v is not None for v in values) else None,
             "spend_usd": total, "reported_usd": sum(debits) if debits else None,
             "estimated": any(r["_gateway_estimate"] for r in calls),
+            "spend_partial": len(known) != len(calls),
+            "gross_partial": len(savings) != len(calls),
             "allowance_usd": sum(allowances) if allowances else None,
-            "allowance_partial": any(r["_gateway"].get("allowance_unknown") for r in calls),
+            "allowance_partial": incomplete,
             "gross_usd": gross,
             "rate_gaps": sorted({r["_gateway"]["rate_status"] for r in calls
                                  if r["_gateway"].get("rate_status") in ("missing", "stale")}),

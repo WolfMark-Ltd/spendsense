@@ -103,7 +103,7 @@ test('Overview labels recorded charges only when coverage is known', async () =>
   assert.equal(card.figure, T.fmtUsd(1))
 })
 
-test('Gateway figures separate dated plans and mark partial allowance use', async () => {
+test('Gateway figures separate dated plans and show available usage without qualifiers', async () => {
   const container = document.createElement('div')
   const root = ReactDOMClient.createRoot(container)
   roots.push(root)
@@ -116,7 +116,8 @@ test('Gateway figures separate dated plans and mark partial allowance use', asyn
   })))
   const rows = [...container.querySelectorAll('.wm-method')].map(row => flat(row.textContent))
   assert.equal(rows.length, 2)
-  assert.match(rows[0], /Basic.*2026-12-01.*≥ \$0\.35/)
+  assert.match(rows[0], /Basic.*2026-12-01/)
+  assert.match(rows[0], /\$0\.35/)
   assert.match(rows[1], /Plus.*2026-12-25/)
-  assert.doesNotMatch(rows[1], /≥/)
+  assert.doesNotMatch(rows.join(" "), /Partial|Unknown|Not recorded|estimated|≥|≈/i)
 })
