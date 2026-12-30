@@ -967,13 +967,10 @@ test('every English string has a Chinese translation', () => {
 })
 
 test('every economics string exists in English and Chinese', () => {
-  const keys = ['econTitle', 'econIntro', 'econMonthlySubs', 'econSubsSmall', 'econUsageLabel',
-    'econNoPricedUsage', 'econTheoreticalPrice', 'econDiffLabel', 'econDiffHint', 'econGroupsTitle',
+  const keys = ['econTitle', 'econMonthlySubs', 'econSubsSmall', 'econUsageLabel',
+    'econDiffLabel', 'econDiffHint', 'econGroupsTitle',
     'econNoComparison', 'econGroupWindowFees', 'econGroupUsage', 'econGroupDifference', 'econGroupSeeAttention',
-    'econGroupFeeScope', 'econVerdictPartialBoth', 'econVerdictPartialFees', 'econVerdictPartialUsage',
-    'econVerdictSeeAttention', 'econVerdictTheoretical', 'econVerdictIndicative',
-    'econVerdictUnattributed',
-    'econWorthAhead', 'econWorthBehind', 'econWorthEven',
+    'econGroupFeeScope',
     'econBlockCallFailed', 'econBlockGenericShort', 'econBlockerLogTitle', 'econBlockerLogIntro',
     'econAccountsTitle', 'econColAccount', 'econColMembership',
     'econColMonthly', 'econColDifference', 'econColCoverage', 'econTrendTitle', 'econTrendMoreTitle', 'econOthersTitle',
@@ -984,10 +981,10 @@ test('every economics string exists in English and Chinese', () => {
     'econPerMonth', 'econApiUsage', 'econFeesInWindow', 'econConvertedAt', 'econNoFee',
     'econPeriodAbbr', 'econFeeDeclared', 'econFeeCustom', 'econFeeCatalogue', 'econDue',
     'econRenewalUnknown', 'econUsageDetail', 'econNoPlan', 'econInWindow', 'econTrendEmpty',
-    'econFlagProgress', 'econFlagRecording', 'econFlagPricing', 'econFlagAttribution', 'econNoFees', 'econTrendUsage',
+    'econFlagProgress', 'econNoFees', 'econTrendUsage',
     'econTrendAria', 'econTrendFeeTitle', 'econTrendUsageTitle', 'econOverviewLabel',
     'econOverviewError', 'econOverviewReading', 'econOverviewNone', 'econOverviewSmall',
-    'econOverviewTheoretical', 'econOverviewIndicative', 'econOverviewSeeCosts',
+    'econOverviewSeeCosts',
     'fxReading', 'fxRetry', 'fxRateLine', 'fxRemove', 'fxEmpty', 'fxCurrency', 'fxUsdPlaceholder',
     'fxUsdUnit', 'fxRateDate', 'fxSourcePlaceholder', 'fxRateSource', 'fxAdd', 'fxSave', 'fxSaving',
     'fxStaged', 'fxSaved', 'fxReadError', 'fxErrConflict', 'fxErrSession', 'fxErrUnavailable',
@@ -999,7 +996,7 @@ test('every economics string exists in English and Chinese', () => {
   }
   // The English composites keep their exact pre-localisation wording.
   assert.equal(en.econSubsSmall('$38.77', 'in the last 30 days', 2, 'Complete'),
-    '$38.77 in the last 30 days · 2 subscription(s) · Complete')
+    '$38.77 in the last 30 days · 2 subscription(s)')
   assert.equal(en.econGroupWindowFees('USD 19.37'), 'USD 19.37 fees in window')
   assert.equal(en.econGroupUsage('$2.00'), '$2.00 usage')
   assert.equal(en.econGroupDifference('−$17.37'), '−$17.37 difference')
@@ -1009,26 +1006,13 @@ test('every economics string exists in English and Chinese', () => {
     'Known window fees from 1 of 4 subscriptions · 2 fees unknown, 1 lacks fee history')
   assert.equal(en.econGroupFeeScope(2, 3, 1, 0), 'Known window fees from 2 of 3 subscriptions · 1 fee unknown')
   assert.equal(en.econGroupFeeScope(2, 3, 0, 1), 'Known window fees from 2 of 3 subscriptions · 1 lacks fee history')
-  assert.equal(en.econVerdictPartialBoth('USD 19.37', '$5.00'),
-    'Partial evidence: USD 19.37 in known fees vs $5.00 of attributed usage — the full comparison is unavailable.')
-  assert.equal(en.econVerdictPartialFees('GBP 20.00'),
-    'Partial evidence: GBP 20.00 in known fees — the full comparison is unavailable.')
-  assert.equal(en.econVerdictPartialUsage('$5.00'),
-    'Partial evidence: $5.00 of attributed usage — the full comparison is unavailable.')
-  assert.equal(en.econWorthAhead('$23.00', 'USD 19.37'),
-    '$23.00 of API-equivalent usage attributed to memberships, against USD 19.37 in fees — the comparison favours membership this window. Estimated value, not cash saved.')
-  assert.equal(en.econWorthBehind('$2.00', 'USD 19.37', '$17.37'),
-    '$2.00 of API-equivalent usage attributed to memberships, against USD 19.37 in fees — fees exceed usage value by $17.37 this window. Estimated value, not cash saved.')
-  assert.equal(en.econWorthEven('$20.00', 'USD 20.00'),
-    '$20.00 of API-equivalent usage attributed to memberships, against USD 20.00 in fees — usage value matches fees this window. Estimated value, not cash saved.')
   assert.equal(en.econSpanDays(1), 'in the last 1 day')
   assert.equal(en.econSpanDays(30), 'in the last 30 days')
   assert.equal(en.econPeriodAbbr('month'), 'mo')
   assert.equal(en.econPeriodAbbr('year'), 'yr')
   assert.equal(en.econPeriodAbbr(undefined), undefined)
   assert.equal(en.econUnattributedLine('—', 'mystery', 'note.'), 'Unattributed: — on mystery. note.')
-  assert.match(en.econIntro, /not cash saved/)
-  assert.match(en.econDiffHint, /Not cash saved/)
+  assert.equal(en.econDiffHint, 'API value − usage spend − membership fees')
   // The Chinese composites interpolate every argument.
   assert.match(zh.econSubsSmall('$38.77', '过去 30 天内', 2, '完成'), /2 个订阅/)
   assert.match(zh.econGroupWindowFees('USD 19.37'), /窗口内费用/)
@@ -1037,16 +1021,10 @@ test('every economics string exists in English and Chinese', () => {
   assert.match(zh.econGroupSeeAttention(2), /见上文/)
   assert.equal(zh.econGroupFeeScope(2, 3, 1, 0), '3 个订阅中窗口内费用已知 2 个 · 1 项费用未知')
   assert.equal(zh.econGroupFeeScope(1, 4, 2, 1), '4 个订阅中窗口内费用已知 1 个 · 2 项费用未知，1 项缺费用历史')
-  assert.match(zh.econVerdictPartialBoth('USD 19.37', '$5.00'), /完整比较不可用/)
-  assert.match(zh.econVerdictPartialFees('GBP 20.00'), /已知费用 GBP 20\.00/)
-  assert.match(zh.econVerdictPartialUsage('$5.00'), /归属用量 \$5\.00/)
-  assert.match(zh.econWorthAhead('$23.00', 'USD 19.37'), /对会员有利/)
-  assert.match(zh.econWorthBehind('$2.00', 'USD 19.37', '$17.37'), /费用超出用量价值 \$17\.37/)
-  assert.match(zh.econWorthEven('$20.00', 'USD 20.00'), /用量价值与费用持平/)
   assert.equal(zh.econSpanDays(30), '过去 30 天内')
   assert.equal(zh.econPerMonth('$20.00'), '$20.00/月')
   assert.match(zh.econTrendAria('2026-10', '$20.00', '$2.00', '−$18.00'), /差值/)
-  assert.match(zh.econIntro, /不是实际节省的现金/)
+  assert.match(zh.econDiffHint, /用量支出/)
 })
 
 test('every allowance-weather string exists in English and Chinese', () => {

@@ -197,7 +197,7 @@ test('economics notes render backend-identical English from codes', () => {
     [[{ code: 'econ_head_no_fees', params: {} }],
      ['No subscription has a known fee; declare fees in Memberships.']],
     [[{ code: 'econ_head_unpriced', params: { count: 2 } }],
-     ['2 subscription(s) have no fee; the headline cannot be compared.']],
+     ['2 subscription(s) have no fee.']],
     [[{ code: 'econ_head_incomparable', params: {} }],
      ['At least one subscription cannot be compared (missing price, coverage or FX rate); see the rows.']],
     [[{ code: 'econ_head_partial', params: {} }],
@@ -208,7 +208,7 @@ test('economics notes render backend-identical English from codes', () => {
      ['FX rates could not be read (boom); no conversion applied.']],
     [[{ code: 'econ_group_unknown_currency', params: {} }], ['Fee currency is unknown.']],
     [[{ code: 'econ_group_unpriced', params: { count: 1 } }],
-     ['1 subscription(s) have no fee; the group cannot be compared.']],
+     ['1 subscription(s) have no fee.']],
     [[{ code: 'econ_group_no_fx', params: { currency: 'EUR' } }],
      ['Fees are in EUR with no FX rate; add a dated rate to compare against USD-valued usage.']],
     [[{ code: 'econ_group_missing', params: {} }], ['Usage or fees are missing for this group.']],
@@ -415,110 +415,16 @@ test('econGroupFeeScope counts window coverage for incomplete groups', () => {
     { known: 0, total: 0, unknown: 0, unallocated: 0 })
 })
 
-test('econVerdict explains the membership comparison without claiming cash savings', () => {
-  const headline = (over = {}) => ({ status: 'ok', usage_usd: 5, difference_usd: -15,
-    fees_window_by_currency: [{ currency: 'USD', amount: 20 }], ...over })
-  const lines = ['USD 20.00']
-  const ahead = S.econVerdict({ ...headline(), difference_usd: 3, usage_usd: 23 }, lines, en)
-  assert.equal(ahead.tone, 'ahead')
-  assert.match(ahead.text, /\$23\.00/)
-  assert.match(ahead.text, /USD 20\.00/)
-  assert.match(ahead.text, /attributed to memberships/)
-  assert.match(ahead.text, /not cash saved/)
-  assert.doesNotMatch(ahead.text, /saved \$|you saved/i,
-    'hypothetical avoided cost is never labelled real cash savings')
-  const behind = S.econVerdict(headline(), lines, en)
-  assert.equal(behind.tone, 'behind')
-  assert.match(behind.text, /exceed .* by \$15\.00/,
-    'the gap is the absolute difference, never a negative restatement')
-  const partial = S.econVerdict({ ...headline(), status: 'partial', difference_usd: 3, usage_usd: 23 }, lines, en)
-  assert.equal(partial.tone, 'partial',
-    'a partial headline compares against a lower bound, so direction stays unstated')
-  assert.match(partial.text, /USD 20\.00/)
-  assert.match(partial.text, /\$23\.00/)
-  assert.doesNotMatch(partial.text, /favours|exceed/)
-  const even = S.econVerdict({ ...headline(), difference_usd: 0, usage_usd: 20 }, lines, en)
-  assert.equal(even.tone, 'even')
-  assert.match(even.text, /matches fees/)
-  assert.doesNotMatch(even.text, /favours/)
-  const both = S.econVerdict({ ...headline(), status: 'unavailable', difference_usd: null }, lines, en)
-  assert.equal(both.tone, 'partial')
-  assert.match(both.text, /USD 20\.00/)
-  assert.match(both.text, /\$5\.00/)
-  assert.match(both.text, /unavailable/)
-  const feesOnly = S.econVerdict({ ...headline(), status: 'unavailable',
-    difference_usd: null, usage_usd: null }, lines, en)
-  assert.match(feesOnly.text, /USD 20\.00/)
-  assert.doesNotMatch(feesOnly.text, /usage/)
-  const usageOnly = S.econVerdict({ ...headline(), status: 'unavailable', difference_usd: null }, ['—'], en)
-  assert.equal(usageOnly.text, en('econVerdictPartialUsage', '$5.00'),
-    'an unknown fee component is omitted, never printed as a dash')
-  assert.equal(S.econVerdict({ status: 'unavailable', usage_usd: null, difference_usd: null,
-    fees_window_by_currency: [] }, ['—'], en), null)
-  assert.equal(S.econVerdict(null, [], en), null)
-  assert.equal(S.econVerdict({ ...headline(), usage_usd: 0, difference_usd: 0,
-    fees_window_by_currency: [{ currency: 'USD', amount: 0 }] }, ['USD 0.00'], en), null,
-    'no spend and no usage carry no worth-it story')
-  assert.equal(S.econVerdict({ ...headline(), usage_usd: null, difference_usd: 5 }, lines, en), null,
-    'a difference without attributed usage is inconsistent and stays unnarrated')
-  const mixed = S.econVerdict({ ...headline(), difference_usd: null, status: 'unavailable' },
-    ['USD 20.00', 'GBP 4.25'], en)
-  assert.match(mixed.text, /USD 20\.00 · GBP 4\.25/,
-    'mixed currencies stay separate, never summed')
-  const zhAhead = S.econVerdict({ ...headline(), difference_usd: 3, usage_usd: 23 }, lines, zh)
-  assert.equal(zhAhead.tone, 'ahead')
-  assert.match(zhAhead.text, /不是实际节省的现金/)
-  const zhBoth = S.econVerdict({ ...headline(), status: 'unavailable', difference_usd: null }, lines, zh)
-  assert.match(zhBoth.text, /完整比较不可用/)
+test('comparison amounts use matched calls and never substitute zero', () => {
+  assert.equal(S.econComparisonAmounts({ value_usd: 12, spend_usd: 9, fees_usd: 5 }), '$12.00 − $9.00 − $5.00')
+  assert.equal(S.econComparisonAmounts({ value_usd: 12, spend_usd: 0, fees_usd: 5 }), '$12.00 − $0.00 − $5.00')
 })
 
-test('econVerdict withholds a definitive verdict for theoretical and indicative headlines', () => {
-  const headline = (over = {}) => ({ status: 'ok', usage_usd: 5, difference_usd: -15,
-    fees_window_by_currency: [{ currency: 'USD', amount: 20 }],
-    verdict: 'theoretical', theoretical: true, fx_aged: false, ...over })
-  const lines = ['USD 20.00']
-  // F116: a negative theoretical comparison is never narrated as a loss.
-  const theoretical = S.econVerdict(headline(), lines, en)
-  assert.equal(theoretical.tone, 'partial')
-  assert.match(theoretical.text, /Theoretical comparison on observed usage/)
-  assert.match(theoretical.text, /USD 20\.00/)
-  assert.match(theoretical.text, /\$5\.00/)
-  assert.doesNotMatch(theoretical.text, /exceed|favours|matches fees/)
-  // F117: an aged FX rate alone reads as indicative, not theoretical.
-  const indicative = S.econVerdict(headline({ theoretical: false, fx_aged: true }), lines, en)
-  assert.equal(indicative.tone, 'partial')
-  assert.match(indicative.text, /Indicative comparison/)
-  assert.match(indicative.text, /over 30 days old/)
-  assert.doesNotMatch(indicative.text, /exceed|favours/)
-  // Theoretical wins when both apply; the headline notes carry the FX detail.
-  const both = S.econVerdict(headline({ fx_aged: true }), lines, en)
-  assert.match(both.text, /Theoretical comparison/)
-  // F116 audit: unattributed usage without a quiet subscription names the
-  // unattributed gap, never a quiet account; indicative still wins over it.
-  const unattributed = S.econVerdict(
-    headline({ theoretical: false, fx_aged: false, unattributed_gap: true }), lines, en)
-  assert.equal(unattributed.tone, 'partial')
-  assert.match(unattributed.text, /unattributed usage is not counted/)
-  assert.doesNotMatch(unattributed.text, /quiet subscription|exceed|favours/)
-  const fxOverUnattributed = S.econVerdict(
-    headline({ theoretical: false, fx_aged: true, unattributed_gap: true }), lines, en)
-  assert.match(fxOverUnattributed.text, /Indicative comparison/)
-  // An explicit definitive verdict and a missing flag both narrate normally.
-  const definitive = S.econVerdict(headline({ verdict: 'definitive', theoretical: false }), lines, en)
-  assert.equal(definitive.tone, 'behind')
-  const legacy = S.econVerdict({ status: 'ok', usage_usd: 5, difference_usd: -15,
-    fees_window_by_currency: [{ currency: 'USD', amount: 20 }] }, lines, en)
-  assert.equal(legacy.tone, 'behind',
-    'an older backend without verdict flags keeps the previous behaviour')
-  const zhTheoretical = S.econVerdict(headline(), lines, zh)
-  assert.match(zhTheoretical.text, /理论比较/)
-  assert.doesNotMatch(zhTheoretical.text, /有利|超出/)
-  const zhIndicative = S.econVerdict(headline({ theoretical: false, fx_aged: true }), lines, zh)
-  assert.match(zhIndicative.text, /参考性比较/)
-  const zhUnattributed = S.econVerdict(
-    headline({ theoretical: false, fx_aged: false, unattributed_gap: true }), lines, zh)
-  assert.match(zhUnattributed.text, /未归属用量未计入/)
+test('missing comparison inputs cannot become free usage', () => {
+  assert.equal(S.econComparisonAmounts({ value_usd: 12, spend_usd: null, fees_usd: 5 }), null)
+  assert.equal(S.econComparisonAmounts(null), null)
 })
+
 
 test('a failed provider call is explained neutrally and kept out of attention', () => {
   // F110: the sentence names the failure, the counted usage and the

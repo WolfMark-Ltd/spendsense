@@ -66,6 +66,18 @@ class GatewayAccounting(unittest.TestCase):
                                                        billing_scope="organization"))
             self.assertEqual(result["funding"], expected)
 
+    def test_pass_payg_net_uses_the_recorded_charge(self):
+        self.select("vercel", "vercel.token-pass-basic")
+        self.add("fallback", "vercel", "zai/glm-5.3", funding="payg", debit_usd=1.25)
+        econ = economics.build_economics_report(**self.options, membership_path=self.path,
+                                               data_dir=self.root, fx_file=self.root / "fx.json")
+        head = econ["headline"]
+        self.assertEqual(head["comparison"]["spend_usd"], 1.25)
+        self.assertAlmostEqual(head["difference_usd"], 1.4 - 1.25 - head["comparison"]["fees_usd"])
+        section = digest._fees_section(digest.STRINGS["en"], "Today", head, True, 1, False)
+        self.assertIn("$1.40 − $1.25", str(section["lines"]))
+        self.assertNotIn("partial", str(section["notes"]))
+
     def test_arrangement_history_survives_api_only(self):
         from wolfmark_ledger import membership_store as ms
         self.select("vercel", "vercel.token-pass-basic")
@@ -81,6 +93,13 @@ class GatewayAccounting(unittest.TestCase):
                                                data_dir=self.root, fx_file=self.root / "fx.json")
         team = next(a for a in econ["non_subscription_accounts"] if a["family"] == "vercel")
         self.assertEqual(team["metering"]["calls"], 1)
+        self.assertEqual(team["usage"]["calls"], 1)
+        head = econ["headline"]
+        self.assertEqual(head["fees_monthly_by_currency"], [])
+        fee = head["fees_window_by_currency"][0]["amount"]
+        self.assertAlmostEqual(fee, economics.allocate_to_window(5, 10.5 - 600 / 86400), places=6)
+        self.assertAlmostEqual(head["difference_usd"], 1.4 - fee, places=6)
+        self.assertEqual(head["usage_usd"], 1.4)
         december = next(m for m in econ["trend"]["months"] if m["month"] == "2026-12")
         self.assertEqual(december["usage_calls"], 1)
 
@@ -103,6 +122,16 @@ class GatewayAccounting(unittest.TestCase):
                            model=model, input_tokens=100)
                 self.assertEqual(gateway.resolve(row, accounts, meters)["route"],
                                  route if day in (21, 23) else "payg")
+
+            book = membership_api.load_plans()
+            fee_account = dict(account, api_only=False, billing_arrangement="subscription")
+            start, end = (membership._epoch(f"2026-12-{day}") for day in (20, 25))
+            native, usd, _, gap = economics._split_window_expenditure(
+                fee_account, book, {}, start, end, 5, accounts[0]["_route_store"])
+            monthly = membership.resolve_fee(fee_account, book, start)["effective"]["amount"]
+            self.assertFalse(gap)
+            self.assertEqual(native, usd)
+            self.assertAlmostEqual(usd, economics.allocate_to_window(monthly, 2), places=6)
 
     def test_incomplete_allowance_keeps_known_amount_separate(self):
         self.select("vercel", "vercel.token-pass-basic")
@@ -135,6 +164,10 @@ class GatewayAccounting(unittest.TestCase):
                                                data_dir=self.root, fx_file=self.root / "fx.json")
         month = next(m for m in econ["trend"]["months"] if m["month"] == "2026-12")
         self.assertAlmostEqual(month["difference_usd"] + month["fees_usd"], .10)
+        matched = econ["headline"]["comparison"]
+        self.assertEqual(matched["value_usd"], .15)
+        self.assertEqual(matched["spend_usd"], .05)
+        self.assertAlmostEqual(matched["difference_usd"], .10 - matched["fees_usd"])
 
     def test_first_subscription_setup_honours_earlier_start(self):
         from wolfmark_ledger import membership_store as ms
@@ -169,6 +202,41 @@ class GatewayAccounting(unittest.TestCase):
             if expiry == "2026-12-30":
                 self.assertEqual(request(expiry)["route"], "unknown")
             self.assertEqual(request("2027-01-01")["route"], "included")
+
+    def test_success_duplicate_compatible_optional_scope(self):
+        for reverse in (False, True):
+            key = f"main:r{reverse}"
+            scope = dict(task_id="t", turn_id="u")
+            self.add(key, outcome="ok", session_id="s", **(scope if reverse else {}))
+            event = dict(event_id=key, ts=NOW-60, session_id="s", outcome="ok",
+                         model=FLASH, provider="commandcode-moat", input_tokens=10,
+                         total_tokens=10, funding="credits", debit_usd=.12)
+            with patch("wolfmark_ledger.store.time.time", return_value=NOW):
+                self.assertFalse(store.record({**event, **({} if reverse else scope)}, path=self.db))
+                for field in ("session_id", "task_id", "turn_id"):
+                    store.record({**event, field: "other", "debit_usd": .99}, path=self.db)
+            conn = store.connect_reader(self.db)
+            try:
+                rows = conn.execute("SELECT task_id,turn_id,total_tokens,funding,debit_usd "
+                                    "FROM calls WHERE event_id=?", (key,)).fetchall()
+                self.assertEqual([tuple(r) for r in rows], [("t", "u", 1000000, "credits", .12)])
+            finally:
+                conn.close()
+
+    def test_api_only_owner_cannot_use_sibling_membership(self):
+        for family, plan, routes, model in (
+                ("vercel", "vercel.token-pass-basic", ["vercel", "ai-gateway"], "zai/glm-5.3"),
+                ("commandcode-moat", "commandcode.moat-monthly",
+                 ["commandcode-moat", "commandcode-inference"], FLASH)):
+            for owner, sibling in (routes, routes[::-1]):
+                a = dict(id="A", family=family, route_slugs=[owner], plan_id=plan,
+                         plan_effective_from="2026-12-20", billing_arrangement="subscription")
+                b = dict(a, id="B", route_slugs=[sibling], api_only=True, billing_arrangement="api_only")
+                row = dict(provider=sibling, model=model, input_tokens=1000000, ts=NOW)
+                meters = {}
+                self.assertEqual(gateway.resolve(row, [a, b], meters)["route"], "payg")
+                self.assertFalse(meters)
+                self.assertEqual(gateway.resolve(dict(row, provider=owner), [b, a], meters)["account_id"], "A")
 
     def test_upgrade_enriches_scope_and_billing_together(self):
         self.add("upgrade-scope", outcome="error", session_id="", input_tokens=0, total_tokens=0)

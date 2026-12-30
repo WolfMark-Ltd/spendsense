@@ -757,7 +757,9 @@ def _late_billing(conn, record):
                m.transferred_funding, m.transferred_debit_usd,
                m.prior_funding, m.prior_debit_usd
           FROM calls p LEFT JOIN auxiliary_call_matches m ON m.physical_event_id=p.event_id
-         WHERE p.event_id=? AND p.session_id=? AND p.task_id=? AND p.turn_id=?
+         WHERE p.event_id=?1 AND p.session_id=?2
+           AND (p.task_id=?3 OR p.task_id='' OR ?3='')
+           AND (p.turn_id=?4 OR p.turn_id='' OR ?4='')
     """, (record["event_id"], record.get("session_id", ""), record.get("task_id", ""),
           record.get("turn_id", ""))).fetchone()
     if row is None:
@@ -769,8 +771,14 @@ def _late_billing(conn, record):
                      (prior["funding"], prior["debit_usd"], row["summary_event_id"]))
     else:
         merged = _merge_billing(row, record)
-    conn.execute("UPDATE calls SET funding=?, debit_usd=? WHERE event_id=?",
-                 (merged["funding"], merged["debit_usd"], record["event_id"]))
+    # Retain newly learned scope so a later conflicting callback cannot
+    # reuse the same empty fields. Never replace an established identity.
+    conn.execute("""UPDATE calls SET funding=?, debit_usd=?,
+                    task_id=CASE WHEN task_id='' THEN ? ELSE task_id END,
+                    turn_id=CASE WHEN turn_id='' THEN ? ELSE turn_id END
+                    WHERE event_id=?""",
+                 (merged["funding"], merged["debit_usd"], record.get("task_id") or "",
+                  record.get("turn_id") or "", record["event_id"]))
 
 
 def record(record: dict[str, Any], path: Optional[Path | str] = None,

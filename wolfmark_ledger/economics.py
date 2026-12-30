@@ -94,7 +94,7 @@ def allocate_to_window(monthly: Any, window_days: Any) -> Optional[float]:
 def _split_window_expenditure(account: Mapping[str, Any], plans: Mapping[str, Any],
                               fx_by_currency: Mapping[str, Mapping[str, Any]],
                               window_since: float, window_until: float,
-                              window_days: float, route_store=None) -> tuple | None:
+                              window_days: float, route_store=None, *, interval=None) -> tuple | None:
     """Allocate spending across a window that spans a fee revision.
 
     Splits the window at override/custom-plan effective dates and allocates
@@ -150,6 +150,8 @@ def _split_window_expenditure(account: Mapping[str, Any], plans: Mapping[str, An
         fee_period = effective.get("period")
         monthly = monthly_equivalent(effective.get("amount"), fee_period)
         currency = str(fee_currency or "").upper() or None
+        if interval is not None:
+            interval.update(currency=currency, plan_id=mem.plan_at(account, midpoint).get("plan_id"))
         if monthly is None or currency is None:
             return None, None, ["The fee changed within the window and one part has "
                                 "no known fee, so spending cannot be allocated."], True
@@ -717,6 +719,24 @@ def _month_bounds(now_dt: datetime, back: int) -> tuple[datetime, datetime]:
     return start, datetime(end_year, end_month, 1, tzinfo=timezone.utc)
 
 
+def _comparison(rows):
+    """Keep both sides of the difference on the same accounts and calls."""
+    matched = [r for r in rows if r["difference_usd"] is not None]
+    if not matched:
+        return None
+    value = spend = 0.0
+    for row in matched:
+        detail = row["metering"]
+        if detail:
+            value += detail["comparison_value_usd"]
+            spend += detail["comparison_spend_usd"]
+        else:
+            value += row["usage"]["list_usd"]
+    fees = sum(r["window_expenditure_usd"] for r in matched)
+    return {"value_usd": round(value, 6), "spend_usd": round(spend, 6),
+            "fees_usd": round(fees, 6), "difference_usd": round(value - spend - fees, 6)}
+
+
 def build_economics_report(
     *, days: int = 30, trend_months: int = 6, now: float | None = None,
     current_record: bool | None = None,
@@ -820,7 +840,21 @@ def build_economics_report(
         usage = _sum_usage([by_route[item["route"]] for item in routes["routes"]
                             if item["route"] in by_route])
         detail = (analytics.get("billing") or {}).get("memberships", {}).get(aid)
-        if arrangement not in SUBSCRIPTION_ARRANGEMENTS:
+        # A cancelled pass can still have a paid interval in this window.
+        # Its window expense survives, without creating a current monthly fee.
+        historical = False
+        interval = {}
+        split = None
+        dated = account.get("plan_effective_from")
+        active = arrangement in SUBSCRIPTION_ARRANGEMENTS and (
+            not dated or mem.plan_at(account, moment).get("plan_id"))
+        if window_since is not None and window_until is not None and window_days is not None and (dated or active):
+            fee_account = account if active else {**account, "billing_arrangement": "subscription", "api_only": False}
+            split = _split_window_expenditure(fee_account, plans, fx_by_currency,
+                                               window_since, window_until, window_days, route_store,
+                                               interval=interval)
+            historical = bool(not active and interval)
+        if not active:
             other_rows.append({
                 "metering": detail,
                 "account_id": aid, "label": account.get("label") or aid,
@@ -843,7 +877,10 @@ def build_economics_report(
                 "entitlement_owner_id": account.get("entitlement_owner_id"),
                 "route_entitlements": account.get("route_entitlements") or [],
             })
-            continue
+            if not historical:
+                continue
+            fee = {}
+            plan = mem.plan_index(plans).get(interval["plan_id"])
 
         effective = fee.get("effective") or {}
         published = fee.get("published") or {}
@@ -851,7 +888,9 @@ def build_economics_report(
         fee_currency = effective.get("currency") or published.get("currency")
         monthly = monthly_equivalent(effective.get("amount"), fee_period)
         currency = str(fee_currency or "").upper() or None
-        renewal = _renewal_for(account, fee, plan, moment)
+        if historical:
+            currency = interval["currency"]
+        renewal = {} if historical else _renewal_for(account, fee, plan, moment)
         notes: list[str] = []
         if pending_shared_routes.get(aid):
             notes.append("Included route usage is not allocated because its ownership was confirmed during "
@@ -868,11 +907,6 @@ def build_economics_report(
             fee_usd = round(monthly * rate["usd_per_unit"], 6)
             notes.append(f"Fee converted to USD using {fx_citation(rate)}.")
         window_gap = False
-        if window_since is not None and window_until is not None and window_days is not None:
-            split = _split_window_expenditure(account, plans, fx_by_currency,
-                                              window_since, window_until, window_days, route_store)
-        else:
-            split = None
         if split is None:
             window_fee = allocate_to_window(monthly, window_days)
             window_fee = round(window_fee, 6) if window_fee is not None else None
@@ -884,7 +918,7 @@ def build_economics_report(
             # split segments used; identical citations appear only once.
             notes.extend(n for n in split_notes if n not in notes)
 
-        if account.get("plan_id") in mem.METERED_PLANS:
+        if dated or account.get("plan_id") in mem.METERED_PLANS:
             usage = _sum_usage([detail] if detail else [])
             if detail:
                 # Exact gateway identity has already claimed these routes:
@@ -900,7 +934,7 @@ def build_economics_report(
                 difference = round(gross - window_usd, 6)
 
         blockers: list[dict[str, Any]] = []
-        if monthly is None:
+        if monthly is None and not historical:
             blockers.append({"code": "subscription_fee_missing"})
         if currency and currency != "USD" and rate is None:
             blockers.append({"code": "dated_fx_rate_missing", "currency": currency})
@@ -930,7 +964,7 @@ def build_economics_report(
         if routes["basis"] in ("family", "mixed") or pending_shared_routes.get(aid):
             blockers.append({"code": "historical_ownership_billing_rule_incomplete"})
 
-        if monthly is None:
+        if monthly is None and not historical:
             status = "unavailable"
             notes.append("No fee is set for this subscription, so no comparison is possible.")
         elif currency != "USD" and rate is None:
@@ -983,7 +1017,9 @@ def build_economics_report(
             "metering": detail,
             "account_id": aid, "label": account.get("label") or aid,
             "family": account.get("family"), "arrangement": arrangement,
-            "plan_id": account.get("plan_id"), "plan_name": (plan or {}).get("name"),
+            "historical": historical,
+            "plan_id": interval["plan_id"] if historical else account.get("plan_id"),
+            "plan_name": (plan or {}).get("name"),
             "fee": {"amount": effective.get("amount"), "currency": currency,
                     "period": fee_period, "basis": fee.get("basis"),
                     "confidence": _fee_confidence(fee)},
@@ -1013,20 +1049,17 @@ def build_economics_report(
     for currency in sorted(by_currency):
         rows = by_currency[currency]
         known = [r for r in rows if (r["monthly_equivalent"] or {}).get("amount") is not None]
-        unknown = [r["account_id"] for r in rows if r not in known]
+        unknown = [r["account_id"] for r in rows if not r["historical"] and r not in known]
         fees = round(sum(r["monthly_equivalent"]["amount"] for r in known), 6) if known else None
         fee_complete = not unknown
-        window_known = [r for r in known
+        window_known = [r for r in rows
                         if (r["window_expenditure"] or {}).get("amount") is not None]
         window_fees = round(sum(r["window_expenditure"]["amount"] for r in window_known), 6) \
             if window_known else None
         unallocated_window = [r["account_id"] for r in known if r not in window_known]
         window_fee_complete = fee_complete and not unallocated_window
-        group_usage = [r["usage"]["list_usd"] for r in rows]
-        if any(v is None for v in group_usage):
-            usage_total = None
-        else:
-            usage_total = round(sum(group_usage), 6)
+        group_usage = [r["usage"]["list_usd"] for r in rows if r["usage"]["list_usd"] is not None]
+        usage_total = round(sum(group_usage), 6) if group_usage else None
         rate = fx_by_currency.get(currency)
         # F117: the converted figure stands whatever the rate's age; only the
         # definitive verdict is gated. Unknown valuation or rate dates fail
@@ -1034,19 +1067,15 @@ def build_economics_report(
         rate_age_days = fx_age_days((rate or {}).get("as_of"), window_until) \
             if currency != "USD" and rate else None
         rate_aged = rate_age_days is not None and rate_age_days > FX_VERDICT_MAX_AGE_DAYS
-        differences = [r["difference_usd"] for r in known]
-        if unknown or any(d is None for d in differences):
-            difference: float | None = None
-        else:
-            difference = round(sum(differences), 6)  # type: ignore[arg-type]
+        comparison = _comparison(rows)
+        difference = comparison["difference_usd"] if comparison else None
         blockers = [{"account_id": r["account_id"], **blocker}
                     for r in rows for blocker in r.get("blockers", [])]
         if currency == "unknown":
             status, note = "unavailable", "Fee currency is unknown."
             group_code: dict[str, Any] = {"code": "econ_group_unknown_currency", "params": {}}
         elif unknown:
-            status, note = "unavailable", (f"{len(unknown)} subscription(s) have no known fee; "
-                                           "the group cannot be compared.")
+            status, note = "unavailable", f"{len(unknown)} subscription(s) have no known fee."
             group_code = {"code": "econ_group_unpriced", "params": {"count": len(unknown)}}
         elif currency != "USD" and rate is None:
             status, note = "unavailable", ("Fees are in {0} with no FX rate; add a dated rate "
@@ -1070,6 +1099,8 @@ def build_economics_report(
         else:
             status, note = "ok", ""
             group_code = {}
+        if comparison and status == "unavailable":
+            status = "partial"
         group_notes = [note] if note else []
         group_codes = [group_code] if note else []
         if group_code.get("code") in ("econ_group_missing", "econ_group_window_history_missing") \
@@ -1090,7 +1121,7 @@ def build_economics_report(
             "window_fee_accounts": len(window_known),
             "window_fee_complete": window_fee_complete,
             "unallocated_window_accounts": unallocated_window,
-            "difference_usd": difference, "converted": bool(rate) and currency != "USD",
+            "comparison": comparison, "difference_usd": difference, "converted": bool(rate) and currency != "USD",
             "fx": rate, "fx_age_days": rate_age_days, "fx_aged": rate_aged,
             "status": status, "notes": group_notes,
             "note_codes": group_codes,
@@ -1123,42 +1154,40 @@ def build_economics_report(
     ambiguous_entries, kept_ambiguous = _reconciled(list(mapping["ambiguous"]))
     mapping["ambiguous"] = {route: mapping["ambiguous"][route] for route in kept_ambiguous}
     ambiguous_usage = _sum_usage(ambiguous_entries)
+    # The current PAYG row keeps only usage outside the paid interval.
+    historical_ids = {r["account_id"] for r in subscription_rows if r["historical"]}
+    for row in other_rows:
+        if row["metering"] and row["account_id"] in historical_ids:
+            entries, _ = _reconciled([item["route"] for item in row["attribution"]["routes"]])
+            row["usage"] = _sum_usage(entries)
     attributed_tokens = sum(r["usage"]["tokens"] for r in subscription_rows + other_rows)
     total_tokens = (analytics.get("totals") or {}).get("tokens") or 0
 
     headline_fees = [{"currency": g["currency"], "amount": g["monthly_fees"]}
-                     for g in groups]
+                     for g in groups if g["fee_accounts"] or g["unknown_fee_accounts"]]
     headline_window = [{"currency": g["currency"], "amount": g["window_fees"]}
                        for g in groups]
-    headline_values = [r["usage"]["list_usd"] for r in subscription_rows]
-    if not subscription_rows or any(v is None for v in headline_values):
-        headline_usage = None
-    else:
-        headline_usage = round(sum(headline_values), 6)
+    headline_values = [r["usage"]["list_usd"] for r in subscription_rows if r["usage"]["list_usd"] is not None]
+    headline_usage = round(sum(headline_values), 6) if headline_values else None
+    comparison = _comparison(subscription_rows)
+    headline_difference = comparison["difference_usd"] if comparison else None
     comparable = [r for r in subscription_rows
-                  if (r["monthly_equivalent"] or {}).get("amount") is not None]
+                  if r["historical"] or (r["monthly_equivalent"] or {}).get("amount") is not None]
     unpriced = len(subscription_rows) - len(comparable)
     if not comparable:
         headline_status = "unavailable"
-        headline_difference = None
         headline_notes = ["No subscription has a known fee; declare fees in Memberships."]
         headline_codes: list[dict[str, Any]] = [{"code": "econ_head_no_fees", "params": {}}]
     elif unpriced:
-        # An unknown fee is not a zero fee: the headline withholds the
-        # combined difference rather than comparing a subset silently.
         headline_status = "unavailable"
-        headline_difference = None
-        headline_notes = [f"{unpriced} subscription(s) have no fee; "
-                          "the headline cannot be compared."]
+        headline_notes = [f"{unpriced} subscription(s) have no fee."]
         headline_codes = [{"code": "econ_head_unpriced", "params": {"count": unpriced}}]
     elif any(r["difference_usd"] is None for r in comparable):
         headline_status = "unavailable"
-        headline_difference = None
         headline_notes = ["At least one subscription cannot be compared "
                           "(missing price, coverage or FX rate); see the rows."]
         headline_codes = [{"code": "econ_head_incomparable", "params": {}}]
     else:
-        headline_difference = round(sum(r["difference_usd"] for r in comparable), 6)  # type: ignore[misc]
         if any(r["status"] == "partial" for r in comparable) or not recording_covers_window:
             headline_status = "partial"
             headline_notes = ["Estimated value comparison; at least one input is partial."]
@@ -1167,6 +1196,8 @@ def build_economics_report(
             headline_status = "ok"
             headline_notes = ["Estimated value comparison of recorded usage against fees."]
             headline_codes = [{"code": "econ_head_ok", "params": {}}]
+    if comparison and headline_status == "unavailable":
+        headline_status = "partial"
     if fx_doc.get("error"):
         headline_notes.append(f"FX rates could not be read ({fx_doc['error']}); no conversion applied.")
         headline_codes.append({"code": "econ_head_fx_error", "params": {"error": str(fx_doc["error"])}})
@@ -1243,8 +1274,8 @@ def build_economics_report(
             "fees_window_by_currency": headline_window,
             "usage_usd": headline_usage,
             "difference_usd": headline_difference,
-            "difference_label": ("Estimated value comparison over the same window "
-                                 "(API-equivalent value minus fees)"),
+            "comparison": comparison,
+            "difference_label": "API value − usage spend − membership fees",
             "notes": headline_notes,
             "note_codes": headline_codes,
         },
@@ -1451,7 +1482,7 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
             if account is None:
                 continue
             arrangement = mstore.account_route_arrangement(account, route_store, midpoint)
-            if account.get("plan_id") in mem.METERED_PLANS:
+            if account.get("plan_effective_from") or account.get("plan_id") in mem.METERED_PLANS:
                 account_entries = [item for _key, item in bucket.items()
                                    if item.get("account_id") == aid]
             elif arrangement not in SUBSCRIPTION_ARRANGEMENTS:

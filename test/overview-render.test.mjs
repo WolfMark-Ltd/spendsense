@@ -362,10 +362,7 @@ test('Overview carries a concise Subscription value headline that links to Costs
   }
 })
 
-test('the Subscription value strip states figures, currencies and no-verdict labels, in both languages', async () => {
-  // F19 main display path: readable headlines render compact figures with
-  // a status, mixed currencies stay separate, and theoretical/indicative
-  // comparisons name their no-verdict label instead of a worth-it story.
+test('the Subscription value strip keeps available figures without qualifiers in both languages', async () => {
   const strip = async (locale, headline) => {
     const identity = T.membershipIdentityNow()
     i18nBackend.t = translatorFor(T.I18N, locale)
@@ -393,26 +390,12 @@ test('the Subscription value strip states figures, currencies and no-verdict lab
     const ok = await strip(locale, headline())
     assert.match(flat(ok.textContent), /USD 19\.37/, `${locale}: the window fee renders`)
     assert.match(flat(ok.textContent), /\$2\.00/, `${locale}: the attributed usage renders`)
-    assert.match(flat(ok.textContent),
-      new RegExp(T.I18N[locale].econStatusOk), `${locale}: a definitive comparison reads Complete`)
-    const partial = await strip(locale, headline({ status: 'partial', verdict: 'none' }))
-    assert.match(flat(partial.textContent),
-      new RegExp(T.I18N[locale].econStatusPartial), `${locale}: a partial comparison reads Partial`)
-    const theoretical = await strip(locale,
-      headline({ verdict: 'theoretical', theoretical: true, fx_aged: false }))
-    assert.match(flat(theoretical.textContent),
-      new RegExp(T.I18N[locale].econOverviewTheoretical.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
-      `${locale}: a theoretical comparison names its no-verdict label`)
-    const unattributed = await strip(locale,
-      headline({ verdict: 'theoretical', theoretical: false, fx_aged: false, unattributed_gap: true }))
-    assert.match(flat(unattributed.textContent),
-      new RegExp(T.I18N[locale].econOverviewTheoretical.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
-      `${locale}: an unattributed gap reads Theoretical, never a verdict`)
-    const indicative = await strip(locale,
-      headline({ verdict: 'theoretical', theoretical: false, fx_aged: true }))
-    assert.match(flat(indicative.textContent),
-      new RegExp(T.I18N[locale].econOverviewIndicative.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
-      `${locale}: an aged-FX comparison names its no-verdict label`)
+    for (const extra of [{ status: 'partial' }, { verdict: 'theoretical', fx_aged: true }]) {
+      const view = await strip(locale, headline(extra))
+      assert.equal(flat(view.textContent), flat(ok.textContent))
+    }
+    assert.match((await strip(locale, headline({ usage_usd: null }))).textContent, /19[.]37/)
+    assert.match((await strip(locale, headline({ fees_window_by_currency: [] }))).textContent, /2[.]00/)
     const mixed = await strip(locale, headline({
       fees_window_by_currency: [{ currency: 'USD', amount: 19.37 }, { currency: 'EUR', amount: 9.99 }],
       groups: [{ currency: 'USD', window_fee_complete: true }, { currency: 'EUR', window_fee_complete: true }],

@@ -5866,45 +5866,11 @@ function econGroupFeeScope(group) {
   return { known, total: known + unknown + unallocated, unknown, unallocated }
 }
 
-/** One plain-English verdict for the headline comparison: a worth-it story
- * only when the backend fully compared every subscription, the known
- * components otherwise, and nothing when nothing is known. A partial
- * headline compares against a priced-usage lower bound, so unpriced calls
- * could reverse it — direction is never stated there. Currencies are
- * never summed; hypothetical value is never called cash savings. */
-function econVerdict(headline, windowLines, t) {
-  if (!headline) return null
-  const difference = finiteValue(headline.difference_usd)
-  const usage = finiteValue(headline.usage_usd)
-  const knownFees = (Array.isArray(windowLines) ? windowLines : []).filter(line => line !== '—')
-  const comparable = difference != null && headline.status === 'ok'
-  if (!comparable) {
-    if (knownFees.length && usage != null)
-      return { tone: 'partial',
-        text: t('econVerdictPartialBoth', knownFees.join(' · '), analyticMoney(usage)) }
-    if (knownFees.length) return { tone: 'partial', text: t('econVerdictPartialFees', knownFees.join(' · ')) }
-    if (usage != null) return { tone: 'partial', text: t('econVerdictPartialUsage', analyticMoney(usage)) }
-    return null
-  }
-  if (usage == null || !knownFees.length) return null
-  // F116/F117: a theoretical or indicative headline keeps its figures but
-  // never a definitive verdict. Quiet-subscription theoretical wins, then
-  // indicative (aged FX), then unattributed; the headline notes carry
-  // every detail either way.
-  if (headline.verdict === 'theoretical') {
-    const key = headline.theoretical ? 'econVerdictTheoretical'
-      : headline.fx_aged ? 'econVerdictIndicative' : 'econVerdictUnattributed'
-    return { tone: 'partial', text: t(key, knownFees.join(' · '), analyticMoney(usage)) }
-  }
-  const rows = Array.isArray(headline.fees_window_by_currency) ? headline.fees_window_by_currency : []
-  if (usage === 0 && rows.every(row => finiteValue(row?.amount) === 0)) return null
-  const fees = knownFees.join(' · ')
-  if (difference === 0) return { tone: 'even', text: t('econWorthEven', analyticMoney(usage), fees) }
-  return difference > 0
-    ? { tone: 'ahead', text: t('econWorthAhead', analyticMoney(usage), fees) }
-    : { tone: 'behind', text: t('econWorthBehind', analyticMoney(usage), fees, analyticMoney(-difference)) }
+function econComparisonAmounts(comparison) {
+  if (!comparison) return null
+  const amounts = [comparison.value_usd, comparison.spend_usd, comparison.fees_usd]
+  return amounts.every(Number.isFinite) ? amounts.map(value => analyticMoney(value)).join(' − ') : null
 }
-
 const LEDGER_TABS = [['overview', 'Overview'], ['usage', 'Usage'], ['costs', 'Costs'],
   ['projects', 'Projects'], ['memberships', 'Memberships'], ['reports', 'Reports'], ['news', 'Model News'],
   ['settings', 'Settings'], ['about', 'About & Support']]
@@ -7012,10 +6978,13 @@ function CostsPage() {
 function EconomicsBars({ group, t }) {
   // Windowed fees pair with windowed usage; fall back to monthly figures
   // only against an older backend that predates window allocation.
-  const base = finiteValue(group.window_fees) ?? finiteValue(group.monthly_fees) ?? 0
-  const fee = group.converted && group.fx ? base * group.fx.usd_per_unit : base
-  const usage = finiteValue(group.usage_usd) ?? 0
-  const max = Math.max(fee, usage, 0.000001)
+  const base = finiteValue(group.window_fees === undefined ? group.monthly_fees : group.window_fees)
+  const fee = group.comparison ? finiteValue(group.comparison.fees_usd)
+    : base != null && group.converted && group.fx ? base * group.fx.usd_per_unit : base
+  const usage = finiteValue(group.comparison ? group.comparison.value_usd : group.usage_usd)
+  const spend = finiteValue(group.comparison?.spend_usd)
+  if (fee == null || usage == null) return null
+  const max = Math.max(fee, usage, spend ?? 0, 0.000001)
   const bar = (value, cls, label) => jsxs('div', { className: 'wm-econ-bar-row', children: [
     jsx('span', { className: 'wm-econ-bar-label', children: label }),
     jsx('div', { className: 'wm-econ-bar-track', role: 'img',
@@ -7026,6 +6995,7 @@ function EconomicsBars({ group, t }) {
   ] })
   return jsxs('div', { className: 'wm-econ-bars', children: [
     bar(fee, 'wm-econ-fee', t('econFeesInWindow', group.currency, group.converted)),
+    spend > 0 ? bar(spend, 'wm-econ-fee', t('gatewaySpend')) : null,
     bar(usage, 'wm-econ-usage', t('econApiUsage')),
     group.converted && group.fx
       ? jsx('p', { className: 'wm-subtle', children:
@@ -7078,11 +7048,10 @@ function EconomicsAccountRow({ row, t, onOpenFx }) {
       routes ? jsx('div', { className: 'wm-econ-dim', children: routes }) : null
     ].filter(Boolean) }),
     jsx('td', { className: cn('wm-econ-num', difference != null && (difference < 0 ? 'wm-econ-negative' : 'wm-econ-positive')),
-      children: difference == null ? (row.metering ? '—' : econStatusLabel(t, row.status))
+      children: difference == null ? '—'
         : row.metering ? t('gatewayNet') + ' ' + analyticMoney(difference) : analyticMoney(difference) }),
     jsxs('td', { children: [
-      jsx('div', { children: (row.metering ? t('apiEquivalent') + ' · ' : '') + econCoverageLabel(t, usage) }),
-      row.metering ? null : jsx('div', { className: 'wm-econ-dim', children: econStatusLabel(t, row.status) })
+      jsx('div', { children: (row.metering ? t('apiEquivalent') + ' · ' : '') + econCoverageLabel(t, usage) })
     ] })
   ] })
 }
@@ -7098,18 +7067,13 @@ function EconomicsTrend({ trend, t, hideNotes = false }) {
   return jsx('div', { className: 'wm-econ-trend', children: months.map(entry => {
     const difference = finiteValue(entry.difference_usd)
     const feeUsd = finiteValue(entry.fees_usd)
-    const partialPricing = entry.partial_pricing == null
-      ? !!entry.partial && !entry.partial_attribution : !!entry.partial_pricing
-    const flags = [entry.in_progress ? t('econFlagProgress') : null,
-      entry.recording_partial ? t('econFlagRecording') : null,
-      partialPricing ? t('econFlagPricing') : null,
-      entry.partial_attribution ? t('econFlagAttribution') : null].filter(Boolean).join(' · ')
+    const flags = entry.in_progress ? t('econFlagProgress') : ''
     const feesText = (entry.fees_by_currency || []).map(({ amount, currency }) =>
       t('econPerMonth', fmtMembershipMoney(amount, currency, t))).join(' · ') || t('econNoFees')
     // Bars need the backend's converted fee total; without it (or without a
     // difference) the month renders as an honest text row instead of a
     // client-side currency sum.
-    if (difference == null || feeUsd == null) {
+    if (difference == null || feeUsd == null || finiteValue(entry.usage_usd) == null) {
       return jsxs('div', { className: 'wm-econ-trend-row', children: [
         jsx('span', { className: 'wm-econ-trend-month', children: entry.month }, 'month'),
         jsx('span', { className: 'wm-econ-dim', children: [
@@ -7119,7 +7083,7 @@ function EconomicsTrend({ trend, t, hideNotes = false }) {
         ].join('') }, 'detail')
       ] }, entry.month)
     }
-    const usage = finiteValue(entry.usage_usd) ?? 0
+    const usage = finiteValue(entry.usage_usd)
     const max = Math.max(feeUsd, usage, 0.000001)
     return jsxs('div', { className: 'wm-econ-trend-month-block', children: [
       jsxs('div', { className: 'wm-econ-trend-row', children: [
@@ -7316,21 +7280,19 @@ function EconomicsGroupRow({ group, t }) {
     && !notes.length && !blockers.length
   return jsxs('div', { className: 'wm-econ-group', 'data-econ-group': group.currency, children: [
     jsxs('div', { className: 'wm-econ-group-head', children: [
-      jsx('strong', { children: group.currency }),
-      jsx('span', { className: 'wm-econ-chip', 'data-status': group.status || 'unavailable',
-        children: econStatusLabel(t, group.status) })
+      jsx('strong', { children: group.currency })
     ] }),
     bare ? jsx('p', { className: 'wm-subtle', children: t('econNoComparison') })
     : jsxs('div', { className: 'wm-econ-group-body', children: [
-        jsx('p', { className: 'wm-econ-group-money', children: [
+        jsx('p', { className: 'wm-econ-group-money',
+          title: scope && scope.total > 0 && scope.unknown + scope.unallocated > 0
+            ? t('econGroupFeeScope', scope.known, scope.total, scope.unknown, scope.unallocated) : undefined,
+          children: [
           t('econGroupWindowFees', econMoneyValue(group.window_fees, group.currency, group.window_fee_complete !== false, t)),
           t('econGroupUsage', usage == null ? '—' : analyticMoney(usage)),
           difference == null ? null : t('econGroupDifference', analyticMoney(difference))
         ].filter(part => part !== null).join(' · ') }),
-        scope && scope.total > 0 && scope.unknown + scope.unallocated > 0
-          ? jsx('p', { className: 'wm-econ-dim wm-econ-group-scope',
-              children: t('econGroupFeeScope', scope.known, scope.total, scope.unknown, scope.unallocated) })
-          : null,
+
         difference == null
           ? (fixable.length
             ? jsx('button', { type: 'button', className: 'wm-source-link wm-econ-see-attention',
@@ -7359,21 +7321,9 @@ function EconomicsSection({ data, fxError, fxReady, identity, fxRates, fxRev, on
   const feeLines = econFeeLines(t, headline.fees_monthly_by_currency, groups)
   const span = windowSpanLabel(t, data?.window_days)
   const windowLines = econWindowLines(headline.fees_window_by_currency, groups, t)
-  const verdict = econVerdict(headline, windowLines, t)
+  const amounts = econComparisonAmounts(headline.comparison)
   const logGroups = groups.filter(group => (group.blockers || []).length || (group.notes || []).length)
   const logAccounts = accounts.filter(row => (row.blockers || []).length)
-  // The verdict link follows the same split as attention itself: fixable
-  // causes (collected blockers, unknown-fee scope, a failed FX read) go to
-  // attention; anything else goes to the blocker log; nothing renders when
-  // neither surface has content to show.
-  const verdictFixable = Boolean(fxError) ||
-    collectCostsBlockers(groups, accounts).some(entry =>
-      !COSTS_NON_ATTENTION_CODES.has(entry.code) && costsBlockerCategory(entry.code) === 'fix') ||
-    groups.some(group => {
-      const feeScope = econGroupFeeScope(group)
-      return feeScope && feeScope.total > 0 && feeScope.unknown > 0
-    })
-  const verdictLoggable = logGroups.length > 0 || logAccounts.length > 0
   const trendInline = trendWarrantsInline(data?.trend)
   const trendMonths = data?.trend?.months || []
   const inlineMonths = trendInline ? trendMonths.filter(trendMonthComparable) : []
@@ -7381,39 +7331,24 @@ function EconomicsSection({ data, fxError, fxReady, identity, fxRates, fxRev, on
   return jsxs('section', { className: 'wm-product-section', id: 'wm-subscription-economics',
     'aria-label': t('econTitle'), children: [
     jsx('h2', { children: t('econTitle') }),
-    jsx('p', { children: t('econIntro') }),
     jsxs('div', { className: 'wm-product-summary', children: [
       jsxs('div', { className: 'wm-product-stat', children: [
         jsx('label', { children: t('econMonthlySubs') }),
         jsx('strong', { children: feeLines.join(' · ') }),
-        jsx('small', { children: t('econSubsSmall', windowLines.join(' · '), span, accounts.length, econStatusLabel(t, headline.status)) })
+        jsx('small', { children: t('econSubsSmall', windowLines.join(' · '), span, accounts.filter(row => !row.historical).length) })
       ] }),
       jsxs('div', { className: 'wm-product-stat', children: [
         jsx('label', { children: t('econUsageLabel') }),
         jsx('strong', { children: headline.usage_usd == null ? '—' : analyticMoney(headline.usage_usd) }),
-        jsx('small', { children: headline.usage_usd == null
-          ? t('econNoPricedUsage')
-          : t('econTheoreticalPrice') })
+        jsx('small', { children: span })
       ] }),
       jsxs('div', { className: cn('wm-product-stat', difference != null && (difference < 0 ? 'wm-econ-negative' : 'wm-econ-positive')), children: [
         jsx('label', { children: t('econDiffLabel') }),
-        jsx('strong', { children: difference == null ? econStatusLabel(t, headline.status) : analyticMoney(difference) }),
-        jsx('small', { children: t('econDiffHint') })
+        jsx('strong', { children: difference == null ? '—' : analyticMoney(difference) }),
+        jsx('small', { children: t('econDiffHint') }),
+        amounts && jsx('small', { children: amounts })
       ] })
     ] }),
-    verdict ? jsxs('p', { className: 'wm-econ-verdict', 'data-econ-verdict': verdict.tone, children: [
-      verdict.text,
-      verdict.tone === 'partial' ? ' ' : null,
-      verdict.tone === 'partial'
-        ? (verdictFixable
-          ? jsx('button', { type: 'button', className: 'wm-source-link wm-econ-verdict-link',
-              onClick: scrollToCostsAttention, children: t('econVerdictSeeAttention') })
-          : verdictLoggable
-            ? jsx('button', { type: 'button', className: 'wm-source-link wm-econ-verdict-log',
-                onClick: openCostsBlockerLog, children: t('econVerdictSeeAttention') })
-            : null)
-        : null
-    ].filter(part => part !== null) }) : null,
     (headline.notes || []).length
       ? jsxs('details', { className: 'wm-econ-disclosure wm-econ-summary-notes', children: [
           jsx('summary', { children: t('econSummaryNotes') }),
@@ -7634,9 +7569,6 @@ const ECONOMICS_CSS = [
   '.wm-product .wm-cost-extra[open]>summary::before{transform:rotate(90deg)}',
   '.wm-product .wm-econ-disclosure>summary:focus-visible,.wm-product .wm-cost-attn-accounts summary:focus-visible,.wm-product .wm-cost-extra summary:focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px;border-radius:4px}',
   '@media(prefers-reduced-motion:reduce){.wm-product .wm-econ-disclosure>summary::before,.wm-product .wm-cost-attn-accounts summary::before,.wm-product .wm-cost-extra summary::before{transition:none}}',
-  '.wm-product .wm-econ-verdict{margin:10px 0 0;font-size:12.5px;line-height:1.5;color:var(--ui-text-secondary);overflow-wrap:anywhere}',
-  '.wm-product .wm-econ-verdict-link{margin-left:8px;font-size:12px;white-space:nowrap}',
-  '.wm-product .wm-econ-group-scope{margin:0}',
   '.wm-product .wm-cost-attn-cat-hint{margin:2px 0 0;color:var(--ui-text-tertiary);font-size:11.5px;line-height:1.45}',
   '.wm-product .wm-econ-disclosure .wm-econ-accounts{margin-top:8px}',
   '.wm-product .wm-econ-summary-notes{padding-top:4px;padding-bottom:4px}',
@@ -7705,9 +7637,6 @@ const ECONOMICS_CSS = [
   '.wm-product .wm-cost-attn-text{font-size:12.5px;color:var(--ui-text-primary);overflow-wrap:anywhere}',
   '.wm-product .wm-cost-attn-accounts summary{cursor:pointer;color:var(--ui-text-tertiary);font-size:11.5px}',
   '.wm-product .wm-cost-attn-accounts ul{margin:4px 0;padding-left:18px;color:var(--ui-text-secondary);font-size:12px;display:grid;gap:2px}',
-  '.wm-product .wm-econ-chip{font-size:11px;font-weight:600;border:1px solid var(--ui-stroke-secondary);border-radius:99px;padding:1px 8px;color:var(--ui-text-tertiary);white-space:nowrap}',
-  '.wm-product .wm-econ-chip[data-status="ok"]{color:var(--ui-success);border-color:color-mix(in srgb,var(--ui-success) 45%,var(--ui-stroke-secondary))}',
-  '.wm-product .wm-econ-chip[data-status="partial"]{color:var(--wm-attention);border-color:color-mix(in srgb,var(--wm-attention) 45%,var(--wm-border))}',
   '.wm-product .wm-econ-group-body{display:grid;gap:7px}',
   '.wm-product .wm-econ-group-money{margin:0;font-size:12.5px;color:var(--ui-text-secondary);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}',
   '.wm-product .wm-econ-trend-inline{display:grid;gap:8px;margin-top:16px}',
@@ -7788,14 +7717,10 @@ function OverviewEconomics({ economics, identity }) {
     ? econWindowLines(headline.fees_window_by_currency, data?.groups, t).filter(line => line !== '—')
     : []
   const usage = headline ? finiteValue(headline.usage_usd) : null
-  const status = !headline ? '' : headline.verdict === 'theoretical'
-    ? (headline.theoretical === false && headline.fx_aged
-      ? t('econOverviewIndicative') : t('econOverviewTheoretical'))
-    : econStatusLabel(t, headline.status)
   const line = loading ? t('econOverviewReading')
     : !headline ? t('econOverviewError')
-    : knownFees.length && usage != null
-      ? t('econOverviewSmall', knownFees.join(' · '), analyticMoney(usage), status)
+    : knownFees.length || usage != null
+      ? t('econOverviewSmall', knownFees.join(' · '), usage == null ? null : analyticMoney(usage))
       : t('econOverviewNone')
   return jsxs('p', { className: 'wm-scope-note wm-overview-econ',
     'data-overview-econ': true, children: [
@@ -16908,14 +16833,11 @@ const I18N = {
     missingUsageCallsShort: n => `${n} calls lack usage data`,
     // Subscription economics.
     econTitle: 'Subscription economics',
-    econIntro: 'Subscription spending against the API-equivalent value of the usage recorded against it, over the same window. The difference is an estimated value comparison, not cash saved.',
     econMonthlySubs: 'Monthly subscriptions',
-    econSubsSmall: (w, s, n, st) => `${w} ${s} · ${n} subscription(s) · ${st}`,
+    econSubsSmall: (w, s, n) => `${w} ${s} · ${n} subscription(s)`,
     econUsageLabel: 'API-equivalent usage · 30 days',
-    econNoPricedUsage: 'No priced usage is attributed to subscriptions.',
-    econTheoreticalPrice: 'Theoretical public price of attributed usage.',
-    econDiffLabel: 'Estimated value comparison',
-    econDiffHint: 'API value minus fees in the same window. Not cash saved.',
+    econDiffLabel: 'Net difference',
+    econDiffHint: 'API value − usage spend − membership fees',
     econGroupsTitle: 'Fees vs usage by currency',
     econNoComparison: 'No comparison available.',
     econGroupWindowFees: money => `${money} fees in window`,
@@ -16930,25 +16852,6 @@ const I18N = {
       const scope = `Known window fees from ${known} of ${total} subscriptions`
       return missing.length ? `${scope} · ${missing.join(', ')}` : scope
     },
-    econVerdictPartialBoth: (fees, usage) =>
-      `Partial evidence: ${fees} in known fees vs ${usage} of attributed usage — the full comparison is unavailable.`,
-    econVerdictPartialFees: fees =>
-      `Partial evidence: ${fees} in known fees — the full comparison is unavailable.`,
-    econVerdictPartialUsage: usage =>
-      `Partial evidence: ${usage} of attributed usage — the full comparison is unavailable.`,
-    econVerdictTheoretical: (fees, usage) =>
-      `Theoretical comparison on observed usage: ${fees} in known fees vs ${usage} of attributed usage — unattributed usage may belong to a quiet subscription, so no value verdict is given.`,
-    econVerdictIndicative: (fees, usage) =>
-      `Indicative comparison: ${fees} in known fees vs ${usage} of attributed usage — the FX rate is over 30 days old, so no definitive verdict is given.`,
-    econVerdictUnattributed: (fees, usage) =>
-      `Theoretical comparison on observed usage: ${fees} in known fees vs ${usage} of attributed usage — unattributed usage is not counted, so no value verdict is given.`,
-    econVerdictSeeAttention: 'See what blocks it',
-    econWorthEven: (usage, fees) =>
-      `${usage} of API-equivalent usage attributed to memberships, against ${fees} in fees — usage value matches fees this window. Estimated value, not cash saved.`,
-    econWorthAhead: (usage, fees) =>
-      `${usage} of API-equivalent usage attributed to memberships, against ${fees} in fees — the comparison favours membership this window. Estimated value, not cash saved.`,
-    econWorthBehind: (usage, fees, gap) =>
-      `${usage} of API-equivalent usage attributed to memberships, against ${fees} in fees — fees exceed usage value by ${gap} this window. Estimated value, not cash saved.`,
     econGroupWindowHistory: count => Number.isSafeInteger(count) && count >= 0
       ? `Known monthly fees are shown, but historical fee evidence is missing for ${count} account(s); their window amounts are unavailable.`
       : 'Known monthly fees are shown, but some accounts lack historical fee evidence; their window amounts are unavailable.',
@@ -16964,7 +16867,7 @@ const I18N = {
     econColAccount: 'Account',
     econColMembership: 'Membership',
     econColMonthly: 'Monthly equiv.',
-    econColDifference: 'Est. value difference',
+    econColDifference: 'Net difference',
     econColCoverage: 'Pricing coverage',
     econTrendTitle: 'Monthly trend',
     econTrendMoreTitle: 'Months needing more evidence',
@@ -17033,9 +16936,6 @@ const I18N = {
     econInWindow: m => `${m} in window`,
     econTrendEmpty: 'No monthly history yet. The trend appears once recording and fees cover a calendar month.',
     econFlagProgress: 'in progress',
-    econFlagRecording: 'partial recording',
-    econFlagPricing: 'partial pricing',
-    econFlagAttribution: 'partial attribution',
     econNoFees: 'No fees',
     econTrendUsage: (f, u) => `${f} · ${u} usage`,
     econTrendAria: (m, f, u, d) => `${m}: fees ${f}, usage ${u}, difference ${d}`,
@@ -17044,11 +16944,9 @@ const I18N = {
     econOverviewLabel: 'Subscription value · 30 days',
     econOverviewError: 'Subscription economics could not be read for this connection.',
     econOverviewReading: 'Reading subscription economics…',
-    econOverviewNone: 'No comparison is available. See Costs.',
+    econOverviewNone: '—',
     econOverviewSeeCosts: 'See Costs',
-    econOverviewSmall: (fees, usage, status) => `${fees} in fees · ${usage} attributed usage · ${status}.`,
-    econOverviewTheoretical: 'Theoretical — no verdict',
-    econOverviewIndicative: 'Indicative — no verdict',
+    econOverviewSmall: (fees, usage) => [fees && fees + ' in fees', usage && usage + ' attributed usage'].filter(Boolean).join(' · '),
     // Overview (Phase B).
     ovTitle: 'Overview',
     ovSubtitle: 'See captured usage value, backend estimates, saved account fees and what needs attention.',
@@ -17756,7 +17654,7 @@ const I18N = {
     ovGapMissingCacheWrite: 'Cache-write rate is missing',
     ovGapMissingCacheRate: 'No cache rate is available for this model',
     econHeadNoFees: 'No subscription has a known fee; declare fees in Memberships.',
-    econHeadUnpriced: count => `${count} subscription(s) have no fee; the headline cannot be compared.`,
+    econHeadUnpriced: count => `${count} subscription(s) have no fee.`,
     econHeadIncomparable: 'At least one subscription cannot be compared (missing price, coverage or FX rate); see the rows.',
     econHeadPartial: 'Estimated value comparison; at least one input is partial.',
     econHeadOk: 'Estimated value comparison of recorded usage against fees.',
@@ -17766,7 +17664,7 @@ const I18N = {
     econHeadFxAged: (currencies, maxAge) => `The ${currencies} rate is over ${maxAge} days old; the converted comparison is indicative, not a definitive verdict.`,
     econGroupFxAged: (currency, age) => `The ${currency} rate is ${age} days old; the converted figure is indicative, not a definitive verdict.`,
     econGroupUnknownCurrency: 'Fee currency is unknown.',
-    econGroupUnpriced: count => `${count} subscription(s) have no fee; the group cannot be compared.`,
+    econGroupUnpriced: count => `${count} subscription(s) have no fee.`,
     econGroupNoFx: currency => `Fees are in ${currency} with no FX rate; add a dated rate to compare against USD-valued usage.`,
     econGroupMissing: 'Usage or fees are missing for this group.',
     econGroupPartial: 'At least one account comparison is partial; see the rows.',
@@ -18343,7 +18241,7 @@ const I18N = {
     gatewaySpend: 'Expenditure', gatewayUsed: 'Allowance used', gatewayGross: 'Gross saving',
     gatewayNet: 'Net', gatewayStale: 'Stale member rate', gatewayMissing: 'Member rate unavailable',
     gatewayMonthly: 'Monthly', gatewayLimit: 'Limit',
-    aboutFaqGateways: 'MOAT charges personal credits. A reported debit takes priority over member rates. Missing rates fall back to a catalogue estimate where available. MOAT estimates use the request start time when available. Gross saving compares catalogue value with credit use for calls with both figures. Net saving also deducts the fee allocated to the period. Top-ups are never added again. Token Pass usage is shown in shared allowance dollars, weighted by model. Basic resets five hours after first use. DeepSeek consumes off-peak value even at peak times. Totals include the calls we can price. An unpriced call can affect the remaining allowance. Other team usage, surcharges and paid fallback may be missing.',
+    aboutFaqGateways: 'MOAT charges personal credits. A reported debit takes priority over member rates. Missing rates fall back to a catalogue estimate where available. MOAT estimates use the request start time when available. Gross saving compares catalogue value with credit use for calls with both figures. Net difference deducts usage spend and the fee for the period from API value. Only calls with both amounts and accounts with comparable fees enter the calculation. Top-ups are never added again. Token Pass usage is shown in shared allowance dollars, weighted by model. Basic resets five hours after first use. DeepSeek consumes off-peak value even at peak times. Totals include the calls we can price. An unpriced call can affect the remaining allowance. Other team usage, surcharges and paid fallback may be missing.',
     aboutFaqExpenditureA2: 'The basis varies by call. A provider-reported debit is a confirmed per-call charge. Amounts priced from the provider’s own rates or the catalogue are rate-based valuations: promotional credits, prepaid balances, discounts and other unrecorded billing terms can make cash paid differ. When a cache price is missing, SpendSense estimates that component at the input rate. Subscription fees are saved declarations of what you recorded paying, not confirmed payments.',
     aboutFaqBenefitQ: 'What is the difference between cache-read benefit and savings?',
     aboutFaqBenefitA: 'Cache-read benefit is the API-equivalent difference between full input pricing and cache-read pricing for recorded reads, before write costs. Theoretical net savings subtracts the cache-write premiums too, but only where the evidence — write counts and write rates — allows the calculation.',
@@ -18811,14 +18709,11 @@ const I18N = {
     missingUsageCallsShort: n => `${n} 次调用缺少用量数据`,
     // 订阅经济分析。
     econTitle: '订阅经济分析',
-    econIntro: '同一窗口内，订阅支出与记录用量的 API 等值价值对比。差值为估算的价值比较，不是实际节省的现金。',
     econMonthlySubs: '月度订阅',
-    econSubsSmall: (w, s, n, st) => `${w} ${s} · ${n} 个订阅 · ${st}`,
+    econSubsSmall: (w, s, n) => `${w} ${s} · ${n} 个订阅`,
     econUsageLabel: 'API 等值用量 · 30 天',
-    econNoPricedUsage: '没有已定价的用量归属到订阅。',
-    econTheoreticalPrice: '归属用量的理论公开价格。',
-    econDiffLabel: '估算价值比较',
-    econDiffHint: '同一窗口内 API 价值减去费用。不是实际节省的现金。',
+    econDiffLabel: '净差额',
+    econDiffHint: 'API 价值 − 用量支出 − 会员费',
     econGroupsTitle: '按货币对比费用与用量',
     econNoComparison: '无可用的比较。',
     econGroupWindowFees: money => `${money} 窗口内费用`,
@@ -18832,25 +18727,6 @@ const I18N = {
       const scope = `${total} 个订阅中窗口内费用已知 ${known} 个`
       return missing.length ? `${scope} · ${missing.join('，')}` : scope
     },
-    econVerdictPartialBoth: (fees, usage) =>
-      `部分证据：已知费用 ${fees}，归属用量 ${usage}——完整比较不可用。`,
-    econVerdictPartialFees: fees =>
-      `部分证据：已知费用 ${fees}——完整比较不可用。`,
-    econVerdictPartialUsage: usage =>
-      `部分证据：归属用量 ${usage}——完整比较不可用。`,
-    econVerdictTheoretical: (fees, usage) =>
-      `基于已观测用量的理论比较：已知费用 ${fees}，归属用量 ${usage}——未归属用量可能属于某个无用量订阅，因此不给出价值结论。`,
-    econVerdictIndicative: (fees, usage) =>
-      `参考性比较：已知费用 ${fees}，归属用量 ${usage}——汇率已超过 30 天，因此不给出确定性结论。`,
-    econVerdictUnattributed: (fees, usage) =>
-      `基于已观测用量的理论比较：已知费用 ${fees}，归属用量 ${usage}——未归属用量未计入，因此不给出价值结论。`,
-    econVerdictSeeAttention: '查看受阻原因',
-    econWorthEven: (usage, fees) =>
-      `归属会员的 API 等值用量为 ${usage}，费用为 ${fees}——本窗口用量价值与费用持平。仅为估算价值，不是实际节省的现金。`,
-    econWorthAhead: (usage, fees) =>
-      `归属会员的 API 等值用量为 ${usage}，费用为 ${fees}——本窗口比较结果对会员有利。仅为估算价值，不是实际节省的现金。`,
-    econWorthBehind: (usage, fees, gap) =>
-      `归属会员的 API 等值用量为 ${usage}，费用为 ${fees}——本窗口费用超出用量价值 ${gap}。仅为估算价值，不是实际节省的现金。`,
     econGroupWindowHistory: count => Number.isSafeInteger(count) && count >= 0
       ? `已显示已知月费，但有 ${count} 个账户缺少历史费用证据；其窗口金额不可用。`
       : '已显示已知月费，但部分账户缺少历史费用证据；其窗口金额不可用。',
@@ -18866,7 +18742,7 @@ const I18N = {
     econColAccount: '账户',
     econColMembership: '会员',
     econColMonthly: '月均费用',
-    econColDifference: '估算价值差',
+    econColDifference: '净差额',
     econColCoverage: '定价覆盖率',
     econTrendTitle: '月度趋势',
     econTrendMoreTitle: '需要更多证据的月份',
@@ -18935,9 +18811,6 @@ const I18N = {
     econInWindow: m => `${m}（窗口内）`,
     econTrendEmpty: '暂无月度历史。记录和费用覆盖一个完整自然月后将显示趋势。',
     econFlagProgress: '进行中',
-    econFlagRecording: '记录不完整',
-    econFlagPricing: '定价不完整',
-    econFlagAttribution: '归属不完整',
     econNoFees: '无费用',
     econTrendUsage: (f, u) => `${f} · 用量 ${u}`,
     econTrendAria: (m, f, u, d) => `${m}：费用 ${f}，用量 ${u}，差值 ${d}`,
@@ -18946,11 +18819,9 @@ const I18N = {
     econOverviewLabel: '订阅价值 · 30 天',
     econOverviewError: '无法读取此连接的订阅经济分析。',
     econOverviewReading: '正在读取订阅经济分析…',
-    econOverviewNone: '无可用的比较。请查看“费用”。',
+    econOverviewNone: '—',
     econOverviewSeeCosts: '查看“费用”',
-    econOverviewSmall: (fees, usage, status) => `费用 ${fees} · 归属用量 ${usage} · ${status}。`,
-    econOverviewTheoretical: '理论比较——无结论',
-    econOverviewIndicative: '参考比较——无结论',
+    econOverviewSmall: (fees, usage) => [fees && '费用 ' + fees, usage && '归属用量 ' + usage].filter(Boolean).join(' · '),
     // 总览（第二阶段）。
     ovTitle: '总览',
     ovSubtitle: '查看已记录用量价值、后端估算、已保存账户费用和待处理事项。',
@@ -19653,7 +19524,7 @@ const I18N = {
     ovGapMissingCacheWrite: '缺少缓存写入费率',
     ovGapMissingCacheRate: '缺少此模型的缓存费率',
     econHeadNoFees: '没有订阅登记了已知费用；请在“会员”中登记费用。',
-    econHeadUnpriced: count => `${count} 个订阅没有费用；无法对比汇总数字。`,
+    econHeadUnpriced: count => `${count} 个订阅没有费用。`,
     econHeadIncomparable: '至少一个订阅无法对比（缺失价格、覆盖或汇率）；请查看各行。',
     econHeadPartial: '估算价值对比；至少一项输入为部分数据。',
     econHeadOk: '已记录用量与费用的估算价值对比。',
@@ -19663,7 +19534,7 @@ const I18N = {
     econHeadFxAged: (currencies, maxAge) => `${currencies} 汇率已超过 ${maxAge} 天；请将折算后的对比视为参考，而非确定性结论。`,
     econGroupFxAged: (currency, age) => `${currency} 汇率为 ${age} 天前；折算数字仅供参考，而非确定性结论。`,
     econGroupUnknownCurrency: '费用币种未知。',
-    econGroupUnpriced: count => `${count} 个订阅没有费用；无法对比该分组。`,
+    econGroupUnpriced: count => `${count} 个订阅没有费用。`,
     econGroupNoFx: currency => `费用为 ${currency} 但没有汇率；请添加带日期的汇率以便与按 USD 计价的用量对比。`,
     econGroupMissing: '该分组缺失用量或费用。',
     econGroupPartial: '至少一个帐户对比为部分数据；请查看各行。',
@@ -20240,7 +20111,7 @@ const I18N = {
     gatewaySpend: '支出', gatewayUsed: '已用额度', gatewayGross: '节省总额',
     gatewayNet: '净额', gatewayStale: '会员费率已过期', gatewayMissing: '缺少会员费率',
     gatewayMonthly: '每月', gatewayLimit: '上限',
-    aboutFaqGateways: 'MOAT 使用个人余额。优先采用服务商报告的扣款，其次是会员费率，缺失时尽可能按目录价估算。MOAT 估算优先使用请求开始时间。节省总额按同时有目录价值和余额消耗的调用计算，净额另扣本期会员费，充值不会重复计费。Token Pass 按模型折算共享额度。基础版自首次使用起五小时重置。DeepSeek 始终按非高峰价消耗额度。合计涵盖可计价的调用。无法计价的调用也可能消耗额度。团队其他用量、附加费或付费回退可能未记录。',
+    aboutFaqGateways: 'MOAT 使用个人余额。优先采用服务商报告的扣款，其次是会员费率，缺失时尽可能按目录价估算。MOAT 估算优先使用请求开始时间。节省总额按同时有目录价值和余额消耗的调用计算，净差额从 API 价值中扣除用量支出和本期会员费，仅纳入两项金额齐全且会员费可比较的调用，充值不会重复计费。Token Pass 按模型折算共享额度。基础版自首次使用起五小时重置。DeepSeek 始终按非高峰价消耗额度。合计涵盖可计价的调用。无法计价的调用也可能消耗额度。团队其他用量、附加费或付费回退可能未记录。',
     aboutFaqExpenditureA2: '不同调用的计价依据不同。服务商报告的扣费是已确认的逐次费用。按服务商自身费率或目录价计算的金额是基于费率的估值：促销额度、预付余额、折扣及其他未记录的计费条款可能使实际支付的现金不同。如缺少缓存价格，SpendSense 会按输入费率估算该部分费用。订阅费用是您记录的应付金额声明，并非已确认付款。',
     aboutFaqBenefitQ: '缓存读取收益和节省有什么区别？',
     aboutFaqBenefitA: '缓存读取收益是已记录读取按全价输入与缓存读取价格计算的 API 等值差额，尚未扣除写入成本。理论净节省会进一步减去缓存写入溢价，但仅在证据（写入计数与写入单价）允许计算时才会展示。',
@@ -20764,7 +20635,7 @@ export const __test = {
   EconomicsPanel, EconomicsSection, EconomicsBars, EconomicsAccountRow, EconomicsTrend, EconomicsFx, ECONOMICS_CSS,
   EconomicsGroupRow, CostsAttention, costsBlockerCategory, costsAttentionActionFor, collectCostsBlockers, COSTS_CONTEXT_CODES,
   econBlockerText, econBlockerDestination, openPricingCatalogue, openCostsBlockerLog, COSTS_NON_ATTENTION_CODES,
-  econGroupFeeScope, econVerdict,
+  econGroupFeeScope, econComparisonAmounts,
   costsUnknownFeeAccounts, trendMonthComparable, trendWarrantsInline, costsPricingSourceLabel, scrollToCostsAttention,
   $fxDraft, $fxSaving, $fxNotice,
   AdvancedBillingRules, profileDraft, billingQuery, billingSummaryQuery, pricingStatusQuery, membershipPlansQuery,

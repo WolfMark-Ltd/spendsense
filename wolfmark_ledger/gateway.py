@@ -52,11 +52,12 @@ def _subscribed(account, at):
 
 
 def _plan(accounts, family, row):
-    candidates = [a for a in accounts if a.get("family") == family
-                  and _subscribed(a, row["ts"])]
+    # A PAYG account still owns its routes. Resolve ownership before
+    # checking the arrangement in force at request time.
+    candidates = [a for a in accounts if a.get("family") == family]
     if len(candidates) > 1:
         candidates = [a for a in candidates if row["provider"] in (a.get("route_slugs") or [])]
-    if len(candidates) != 1:
+    if len(candidates) != 1 or not _subscribed(candidates[0], row["ts"]):
         return None
     plan = membership.plan_at(candidates[0], row["ts"])
     start = membership._epoch(plan.get("plan_effective_from"))
@@ -263,9 +264,8 @@ def summary(rows, now):
         known = [amount for amount in amounts if amount is not None]
         total = sum(known) if known else None
         # Compare only matched pairs. Missing spend is never free usage.
-        savings = [value - amount for value, amount in zip(values, amounts)
-                   if value is not None and amount is not None]
-        gross = sum(savings) if savings else None
+        pairs = [(v, a) for v, a in zip(values, amounts) if v is not None and a is not None]
+        gross = sum(v - a for v, a in pairs) if pairs else None
         route_usage: dict[str, dict[str, Any]] = {}
         for r in calls:
             route_entry = route_usage.setdefault(str(r.get("provider") or ""), {
@@ -292,7 +292,9 @@ def summary(rows, now):
             "spend_usd": total, "reported_usd": sum(debits) if debits else None,
             "estimated": any(r["_gateway_estimate"] for r in calls),
             "spend_partial": len(known) != len(calls),
-            "gross_partial": len(savings) != len(calls),
+            "comparison_value_usd": sum(v for v, _ in pairs) if pairs else None,
+            "comparison_spend_usd": sum(a for _, a in pairs) if pairs else None,
+            "gross_partial": len(pairs) != len(calls),
             "allowance_usd": sum(allowances) if allowances else None,
             "allowance_partial": incomplete,
             "gross_usd": gross,

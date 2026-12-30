@@ -149,7 +149,6 @@ setTimeout(() => {
       attnRows: [...pane.querySelectorAll('[data-attn-category]')].map(el => el.getAttribute('data-attn-category')),
       logText: pane.querySelector('#wm-cost-blocker-log')?.textContent,
       verdict: pane.querySelector('[data-econ-verdict]')?.dataset.econVerdict,
-      verdictText: pane.querySelector('[data-econ-verdict]')?.textContent,
       seeAttention: [...pane.querySelectorAll('.wm-econ-see-attention')].map(button => button.textContent),
       groupRow: pane.querySelector('[data-econ-group="GBP"]')?.textContent,
       groupMoney: pane.querySelector('[data-econ-group="GBP"] .wm-econ-group-money')?.textContent,
@@ -198,10 +197,6 @@ setTimeout(() => {
     const seeButton = first.querySelector('.wm-econ-see-attention')
     seeButton?.click()
     output.interactions.seeAttentionFocusesHeading =
-      document.activeElement === first.querySelector('[data-costs-attention-heading]')
-    const verdictLink = first.querySelector('.wm-econ-verdict-link')
-    verdictLink?.click()
-    output.interactions.verdictLinkFocusesHeading =
       document.activeElement === first.querySelector('[data-costs-attention-heading]')
   }
   document.getElementById('costs-layout-result').textContent = JSON.stringify(output)
