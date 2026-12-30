@@ -2850,11 +2850,13 @@ function useLive() {
   const billing = Array.isArray(v.billing) ? v.billing : []
   const amount = finiteValue(v.api_expenditure_usd)
   const equivalent = finiteValue(v.api_equivalent_usd)
-  const spend = amount != null && (billing.includes('charged') ||
-    (!billing.includes('included') && equivalent == null))
-  const cost = spend ? amount : equivalent
+  const spend = amount != null && (billing.includes('charged') || equivalent == null)
+  const effective = !spend && equivalent == null && !billing.includes('included')
+    ? finiteValue(v.provider_effective_usd) : null
+  const cost = spend ? amount : equivalent ?? effective
   const high = finiteValue(spend ? v.api_expenditure_usd_high : v.api_equivalent_usd_high)
-  const basis = spend && v.api_expenditure_basis === 'exact' && high != null && high > amount
+  const basis = effective != null ? v.provider_effective_basis
+    : spend && v.api_expenditure_basis === 'exact' && high != null && high > amount
     ? 'range' : spend ? v.api_expenditure_basis : v.api_equivalent_basis
   const shares = compositionShares(bucket)
   const readKnown = ['reported', 'partial', 'estimated'].includes(state.evidence.read)
@@ -2882,12 +2884,14 @@ function useLive() {
     cacheHitRateBasis: 'all_calls',
     cost, costBasis: basis, costSource: cost == null ? 'none' : 'backend_summary',
     costHigh: high,
-    costKind: spend ? (billing.includes('charged') && !billing.includes('unknown')
+    costKind: spend && v.api_expenditure_reported === true && basis === 'exact' ? 'actualCost'
+      : effective != null ? 'estimatedActualCost'
+      : spend ? (billing.includes('charged') && !billing.includes('unknown')
       ? 'estimatedActualCost' : 'estimatedUsage') : 'apiEquivalent',
     costPartial: !['exact', 'range', 'estimated'].includes(basis) ||
       (spend && (state.evidence.read !== 'reported' || state.evidence.write !== 'reported')),
-    costReason: spend ? v.api_expenditure_reason : v.api_equivalent_bound_reason,
-    included: billing.includes('included'), apiEquivalent: !spend,
+    costReason: effective != null ? v.provider_effective_reason : spend ? v.api_expenditure_reason : v.api_equivalent_bound_reason,
+    included: billing.includes('included'), apiEquivalent: !spend && effective == null,
     readBenefit: readBenefitState(v, state.totalCalls),
     savedCoverage: state.coverage ?? null, savedReason: state.reason,
     savedEvidence: state.evidence, excludedCalls: state.excludedCalls ?? 0,
@@ -10378,7 +10382,8 @@ function wxWindowRow(t, window) {
 
 /** One line for a cost-rule pool: rule-basis figures with their caveats. */
 function wxRuleRow(t, rule) {
-  const used = fmtMoney(rule.used_usd, 'USD')
+  const amount = fmtMoney(rule.used_usd, 'USD')
+  const used = rule.estimated && amount ? [amount, t('estimatedLabel')].join(' · ') : amount
   if (rule.limit_usd === null || rule.limit_usd === undefined) {
     return `${rule.label}: ${t('wxObservedSpend', used || '—')}`
   }
@@ -16701,7 +16706,7 @@ const I18N = {
     budgetViewAll: count => `View all ${count} limits`,
     budgetTitle: 'Budget guardrails', budgetShort: 'Budget', budgetAdd: 'Add limit', budgetManage: 'Manage limits',
     budgetEstimated: 'Estimated usage value · not billed', budgetActual: 'API expenditure',
-    budgetHelp: 'Advisory limits only. Estimated usage value uses catalogue prices, including subscription usage; it is not a bill. API expenditure limits count only estimated actual spend outside a paid membership and need timestamped charge evidence. Fees and allowances are never added. Partial amounts are known subtotals (+), not complete spending. Forecasts need at least three active days, full sample pricing and a fully observed cycle.',
+    budgetHelp: 'Advisory limits only. Estimated usage value uses catalogue prices, including subscription usage; it is not a bill. API expenditure limits count only estimated actual spend outside a paid membership and need timestamped charge evidence. Fees and allowances are never added. Forecasts need at least three active days, full sample pricing and a fully observed cycle.',
     budgetSessionHelp: 'Session limits use the recorded session’s API-equivalent value. Incomplete evidence cannot confirm that you are within budget.',
     budgetEmpty: 'Choose a monthly spending or estimated usage-value limit, or a session estimate limit.',
     budgetLoading: 'Reading local limits…', budgetFailed: 'Budget data is unavailable. Retry before editing.',
@@ -16718,7 +16723,7 @@ const I18N = {
     budgetUncertain: 'The budget may have been saved, but the write could not be confirmed. Reload budget settings before trying again.',
     budgetOption_total: 'All usage', budgetOption_provider: 'Provider route', budgetOption_model_route: 'Model × route', budgetOption_session: 'Session / conversation',
     budgetOption_api_equivalent: 'Estimated usage value (catalogue)', budgetOption_actual_metered: 'API expenditure',
-    budgetComplete: 'complete recorded coverage', budgetPartial: 'partial coverage · known subtotal only',
+    budgetComplete: 'complete recorded coverage', budgetPartial: 'incomplete coverage',
     budgetCoverage: (calls, covered, completeness) => `${covered}/${calls} calls measured · ${completeness}`,
     budgetProjection: (projected, remaining, days, breach) => `Cycle-end projection ${projected} · remaining ${remaining} · runway ${days} days · breach ${breach}`,
     budgetNoBreach: 'not projected this cycle', budgetBurn: (seven, thirty, trend, days, calls) => `7-day ${seven}/day · 30-day ${thirty}/day · ${trend} · ${days} active days / ${calls} calls`,
@@ -18598,7 +18603,7 @@ const I18N = {
     budgetViewAll: count => `查看全部 ${count} 个限额`,
     budgetTitle: '预算护栏', budgetShort: '预算', budgetAdd: '添加限额', budgetManage: '管理限额',
     budgetEstimated: '估算用量价值 · 非账单', budgetActual: 'API 支出',
-    budgetHelp: '仅提供建议，不阻止调用。估算用量价值按目录价格计算，包括订阅用量，并非账单。API 支出限额仅统计未被付费会员覆盖的估计实际支出，需要带时间戳的费用证据。会员费和额度不会相加。部分金额为已知小计（+），不是完整支出。预测需要至少三个活跃日、样本定价完整且完整观察当前周期。',
+    budgetHelp: '仅提供建议，不阻止调用。估算用量价值按目录价格计算，包括订阅用量，并非账单。API 支出限额仅统计未被付费会员覆盖的估计实际支出，需要带时间戳的费用证据。会员费和额度不会相加。预测需要至少三个活跃日、样本定价完整且完整观察当前周期。',
     budgetSessionHelp: '会话限额使用已记录会话的 API 等值。证据不完整时无法确认是否在预算内。',
     budgetEmpty: '设置月度支出或估算用量价值限额，也可设置会话估算限额。',
     budgetLoading: '正在读取本地限额…', budgetFailed: '预算数据不可用。编辑前请重试。',
@@ -18615,7 +18620,7 @@ const I18N = {
     budgetUncertain: '预算可能已保存，但无法确认写入是否完成。请先重新加载预算设置，再重试。',
     budgetOption_total: '全部用量', budgetOption_provider: '供应商线路', budgetOption_model_route: '模型 × 线路', budgetOption_session: '运行／会话',
     budgetOption_api_equivalent: '估算用量价值（目录）', budgetOption_actual_metered: 'API 支出',
-    budgetComplete: '记录覆盖完整', budgetPartial: '部分覆盖 · 仅已知小计',
+    budgetComplete: '记录覆盖完整', budgetPartial: '覆盖不完整',
     budgetCoverage: (calls, covered, completeness) => `${covered}/${calls} 次调用已计量 · ${completeness}`,
     budgetProjection: (projected, remaining, days, breach) => `周期末预测 ${projected} · 剩余 ${remaining} · 预计可用 ${days} 天 · 达限日期 ${breach}`,
     budgetNoBreach: '本周期预计不达限', budgetBurn: (seven, thirty, trend, days, calls) => `7 日 ${seven}/天 · 30 日 ${thirty}/天 · ${trend} · ${days} 个活跃日／${calls} 次调用`,

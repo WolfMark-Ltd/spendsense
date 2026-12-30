@@ -111,6 +111,10 @@ test('wxRuleRow shows pace, projection and lower-bound caveats', () => {
     forecast_status: 'ok', verdict: 'behind',
   })
   assert.equal(line, 'cap · shared: $6.00 of $10.00 used · 60% · $0.20/day · At this pace, exhausted around 2026-11-20 · Behind pace')
+  const estimate = S.wxRuleRow(en, { label: 'cap', used_usd: 3, limit_usd: 10,
+    estimated: true, forecast_status: 'unavailable', verdict: 'unknown' })
+  assert.match(estimate, /estimated/)
+  assert.doesNotMatch(estimate, /lower bound/i)
   const partial = S.wxRuleRow(en, {
     label: 'cap · shared', used_usd: 4, limit_usd: 10, consumed_fraction: 0.4,
     lower_bound: true, pace_usd_per_day: null, projected_exhaustion: null,

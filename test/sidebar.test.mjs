@@ -303,6 +303,25 @@ test('included work leads with a plain equivalent label while qualifiers stay in
   assert.doesNotMatch(container.textContent, /unpricedWrites/)
   assert.equal(container.querySelector('.wm-kpi-figure').textContent, '$0.021')
   assert.match(await openTip(container, 'cost-source'), /unpricedWrites/)
+  for (const [id, billing, amount, reported, label, figure] of [
+    ['included-zero', 'included', 0, false, 'estimatedUsage', '$0.00'],
+    ['calculated', 'charged', .021, false, 'estimatedActualCost', '$0.021'],
+    ['reported', 'charged', .021, true, 'actualCost', '$0.021'],
+    ['effective', 'charged', null, false, 'estimatedActualCost', '$0.045'],
+  ]) {
+    T.setRest(async path => {
+      const payload = sessionFixture(path)
+      Object.assign(payload.valuation, { billing: [billing], api_equivalent_usd: null,
+        api_expenditure_usd: amount, api_expenditure_reported: reported,
+        provider_effective_usd: .045, provider_effective_basis: 'incomplete' })
+      return payload
+    })
+    host.state.focusedSessionId.set(id)
+    T.$infoOpen.set(null)
+    await flush()
+    assert.ok(container.textContent.includes(label), id)
+    assert.equal(container.querySelector('.wm-kpi-figure').textContent, figure, id)
+  }
 })
 
 test('published expenditure range keeps both endpoints and uncertain counters qualify the figure', async () => {
