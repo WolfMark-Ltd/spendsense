@@ -150,6 +150,9 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
     complete = bool(ledger_available and observed_since is not None and observed_since <= cycle['since']
                     and len(known) == len(cycle_rows)
                     and not any(r.get(partial_key) for r in cycle_rows))
+    missing_key = 'list_price_missing' if estimated else 'expenditure_reason'
+    measured_calls = sum(value is not None and not row.get(missing_key)
+                         for row, value in zip(cycle_rows, charges))
     conversion = 1.0 if budget['currency'] == 'USD' else None
     citation = None
     if conversion is None and fx and not fx.get('error'):
@@ -169,8 +172,8 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
               'remaining': round(budget['amount'] - spend, 6) if spend is not None and complete else None,
               'percentage': spend / budget['amount'] * 100 if spend is not None else None,
               'complete': complete, 'level': state, 'fx': citation,
-              'coverage': {'calls': len(cycle_rows), 'measured_calls': len(known),
-                           'measurement_coverage': len(known) / len(cycle_rows) if cycle_rows else None,
+              'coverage': {'calls': len(cycle_rows), 'measured_calls': measured_calls,
+                           'measurement_coverage': measured_calls / len(cycle_rows) if cycle_rows else None,
                            'observed_since': observed_since, 'cycle_observed': bool(observed_since is not None and observed_since <= cycle['since']),
                            'priced_calls': sum(r.get('list_usd') is not None for r in cycle_rows)},
               'forecast': {'available': False, 'reason': 'ledger_unavailable', 'burn_7': None,
@@ -299,10 +302,8 @@ def _per_call_value(item: dict, book, rate_memo: RateMemo | None = None) -> floa
         return None
     effective, _ = _effective_rate(lookup.rate, prompt)
     priced = price(effective, **{key: item[key] for key in fields}, calls=1)
-    # These flags now describe the effective tier, including explicitly inherited
-    # base prices. A missing used cache price is still unknown, never guessed.
-    if priced.cache_read_defaulted or priced.cache_write_defaulted:
-        return None
+    # Cache only the display amount. The same event's effective-tier
+    # bounds qualify it on every report, including cache hits.
     if priced.usd is None:
         return None
     # Match history by rounding only after the individual calls are summed.
@@ -359,12 +360,9 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                     if item.get('outcome') == 'ok' and _valid_counters(item):
                         event = _event_result(item, book, 'list', statuses, at=item['ts'], rate_memo=memo)
                         if event.get('pricing_provenance') == 'provider_native':
-                            _pricing = event.get('pricing') or {}
-                            if not _pricing.get('cache_read_defaulted') \
-                                    and not _pricing.get('cache_write_defaulted'):
-                                list_usd = event.get('effective_usd')
-                                if list_usd is None:
-                                    list_usd = event.get('list_usd')
+                            list_usd = event.get('effective_usd')
+                            if list_usd is None:
+                                list_usd = event.get('list_usd')
                     if event:
                         metered_usd = event['expenditure_usd']
                         metered_basis = event['expenditure_basis']
@@ -383,9 +381,12 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                             usage_reported=item.get('usage_reported'))
                     write_basis = event.get('spend_write_basis')
                     rows.append({**item, 'list_usd': list_usd,
+                                 'list_price_missing': event.get('_list_price_missing'),
+                                 'expenditure_reason': event.get('expenditure_reason'),
                                  'list_write_basis': event.get('list_write_basis'),
                                  'spend_write_basis': write_basis,
-                                 'equivalent_partial': bool(event.get('list_write_basis')
+                                 'equivalent_partial': bool(event.get('_list_price_missing')
+                                                            or event.get('list_write_basis')
                                                             or event.get('_cost_bounds')),
                                  'expenditure_usd': metered_usd,
                                  'expenditure_basis': metered_basis,

@@ -480,6 +480,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     total_api = metered = incremental = credits = 0.0
     metered_rows = 0
     metered_partial = False
+    missing_metered_price = False
     write_bases: set[str] = set()
     confirmed_total = 0.0
     confirmed_calls = 0
@@ -629,7 +630,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         # ONE shared expenditure result: the row carries the figure the
         # aggregate already computed (reported debit > applicable effective
         # rates > applicable catalogue rate, with the included class and the
-        # defaulted-cache refusal applied once, in aggregate). Classification
+        # missing-price qualification applied once, in aggregate). Classification
         # layers on top: a membership-resolved included route or a
         # subscription-included profile measures zero (allowance value stays
         # in the credits figure), and an explicit custom override — the
@@ -692,6 +693,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
             # no usage whose price could be missing.
             metered_row = 0.0 if zero_usage else exp_usd
             if not zero_usage and exp_usd is not None:
+                missing_metered_price |= bool(row.get("expenditure_reason"))
                 metered_partial |= bool(row.get("expenditure_reason") or exp_basis == "range"
                                         or row.get("_cost_bounds"))
                 if row.get("spend_write_basis"):
@@ -788,6 +790,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         # coverage is "no estimate", not a measured $0.00.
         "metered_calls": metered_rows,
         "metered_partial": metered_partial,
+        "metered_price_missing": missing_metered_price,
         "native_write_total_assumed": "assumed" in write_bases,
         "native_write_total_tested": "tested" in write_bases,
         "incremental_usd": final_incremental,

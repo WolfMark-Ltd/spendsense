@@ -389,6 +389,36 @@ class ReviewReportRegressions(unittest.TestCase):
             self.assertEqual(status['remaining'], 10)
             self.assertTrue(status['forecast']['available'])
 
+    def test_cache_price_gaps_only_limit_the_selected_measurement(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            path, events = Path(tmp) / 'budgets.json', Path(tmp) / 'usage.db'
+            for metric in ('api_equivalent', 'actual_metered'):
+                B.mutate(metric, if_rev=B.load(path)['rev'], path=path,
+                         budget=budget(id=metric, measurement=metric))
+            with closing(sqlite3.connect(events)) as conn, conn:
+                conn.executescript(store._SCHEMA)
+                conn.execute('INSERT INTO baseline VALUES (1, ?, 0, 0, 0)', (START,))
+                for i in range(3):
+                    conn.execute('INSERT INTO calls(event_id, ts, model, provider, outcome, input_tokens, '
+                                 'cache_write_tokens, cache_read_reported, recorded_at) '
+                                 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                                 (str(i), NOW - (i + 1) * 86400, 'm', 'fixture', 'ok', 100000, 100000, 1, NOW))
+            native = SimpleNamespace(input=2, output=4, cache_read=.5, cache_write=None,
+                                     list_rate=lambda: None, effective_rate=lambda: Rate(2, 4, .5))
+            for price, route, expected in [(None, 'included', (.6, 0)), (3, 'metered', (1.2, 1.2))]:
+                book = Catalogue({'fixture': {'m': Rate(1, 1, .5, price)}}, 'fixture', 'test', '', '1')
+                with patch('wolfmark_ledger.provider_native.lookup', return_value=native):
+                    report = F.build_report(path=path, event_db_path=events, now=NOW, catalogue=book,
+                                            route_arrangements={'fixture': route})
+                for row in report['statuses']:
+                    listed = row['measurement'] == 'api_equivalent'
+                    complete = listed == (price is not None)
+                    self.assertEqual(row['spend'], expected[0 if listed else 1])
+                    self.assertEqual(row['complete'], complete)
+                    self.assertEqual(row['forecast']['available'], complete)
+                    self.assertEqual(row['forecast']['samples']['30']['measured_calls'], 3 if complete else 0)
+
     def test_native_defaulted_write_cannot_prove_forecast_headroom(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as tmp:
@@ -411,7 +441,9 @@ class ReviewReportRegressions(unittest.TestCase):
             with patch('wolfmark_ledger.provider_native.lookup', return_value=fake):
                 result = F.build_report(path=path, event_db_path=events, now=NOW, catalogue=book)
             status = result['statuses'][0]
-            self.assertIsNone(status['spend'])
+            self.assertEqual(status['spend'], .404)
+            self.assertFalse(status['complete'])
+            self.assertEqual(status['forecast']['reason'], 'insufficient_days')
             self.assertEqual(status['level'], 'unavailable')
             self.assertFalse(status['forecast']['available'])
 
@@ -542,12 +574,13 @@ class ReviewReportRegressions(unittest.TestCase):
         for read, write in [(None, 2), (.1, None)]:
             book = Catalogue({'fixture': {'m': Rate(1, 1, read, write)}}, 'fixture', 'test', '', '1')
             result = F.build_report(path=self.path, event_db_path=self.events, now=NOW, catalogue=book)['statuses'][0]
-            self.assertIsNotNone(result['spend'])
+            self.assertEqual(result['spend'], 9.00003 if read is None else 3.30003)
+            self.assertEqual(result['coverage']['measured_calls'], 0)
             self.assertFalse(result['complete'])
-            # The qualified estimate exceeds the £1 budget on its face.
+            # The qualified estimate exceeds the $1 budget on its face.
             self.assertEqual(result['level'], 'exceeded')
             self.assertFalse(result['forecast']['available'])
-            self.assertEqual(result['forecast']['reason'], 'incomplete_cycle')
+            self.assertEqual(result['forecast']['reason'], 'incomplete_pricing')
         # Explicit zero is a real price, not missing information.
         book = Catalogue({'fixture': {'m': Rate(1, 1, 0, 0)}}, 'fixture', 'test', '', '1')
         result = F.build_report(path=self.path, event_db_path=self.events, now=NOW, catalogue=book)['statuses'][0]
@@ -691,6 +724,8 @@ class PerCallTierForecastRegressions(unittest.TestCase):
         self.assertEqual(result['coverage']['measured_calls'], 3)
         self.assertTrue(result['complete'])
         self.assertTrue(result['forecast']['available'])
+        self.assertAlmostEqual(legacy['expenditure_usd'], .33)
+        self.assertIsNone(legacy['expenditure_reason'])
         self.assertTrue(legacy['pricing']['cache_read_defaulted'])
         self.assertTrue(legacy['pricing']['cache_write_defaulted'])
 
@@ -719,9 +754,11 @@ class PerCallTierForecastRegressions(unittest.TestCase):
         result, _ = self.report(rate, input_tokens=100000, cache_read_tokens=100000, cache_write_tokens=100000)
         # Qualified estimate at the input rate, incomplete evidence: the
         # non-applicable tier still cannot supply the missing prices.
-        self.assertIsNotNone(result['spend'])
+        self.assertEqual(result['spend'], 9.0)
+        self.assertEqual(result['level'], 'exceeded')
+        self.assertFalse(result['forecast']['available'])
         self.assertFalse(result['complete'])
-        self.assertEqual(result['forecast']['reason'], 'incomplete_cycle')
+        self.assertEqual(result['forecast']['reason'], 'incomplete_pricing')
 
     def test_one_missing_effective_cache_price_keeps_the_call_incomplete(self):
         """Keep a call incomplete if either used cache stream lacks an effective price.
@@ -732,9 +769,11 @@ class PerCallTierForecastRegressions(unittest.TestCase):
         for read, write in [(None, 2), (.1, None)]:
             rate = Rate(10, 20, tiers=(Tier(200000, input=1, output=2, cache_read=read, cache_write=write),))
             result, _ = self.report(rate, input_tokens=100000, cache_read_tokens=100000, cache_write_tokens=100000)
-            self.assertIsNotNone(result['spend'])
+            self.assertEqual(result['spend'], 1.2 if read is None else .63)
+            self.assertEqual(result['level'], 'info' if read is None else 'unavailable')
+            self.assertFalse(result['forecast']['available'])
             self.assertFalse(result['complete'])
-            self.assertEqual(result['forecast']['reason'], 'incomplete_cycle')
+            self.assertEqual(result['forecast']['reason'], 'incomplete_pricing')
 
     def test_inconsistent_recorded_prompt_or_total_cannot_select_a_discounted_tier(self):
         """Refuse tier selection when reported totals contradict the recorded buckets."""

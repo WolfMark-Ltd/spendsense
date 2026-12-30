@@ -1024,7 +1024,7 @@ def _amount(rate: Rate, input_tokens: int, output_tokens: int,
 
 def known_amount(rate: Rate, fresh: int, output: int, read: int, write: int
                  ) -> tuple[Optional[float], Optional[str]]:
-    """Value only published components. Never apply the list calculator's input proxy."""
+    """Estimate missing cache components at input, retaining the evidence gap."""
     missing_base = (fresh > 0 and rate.input is None) or (output > 0 and rate.output is None)
     if rate.input is None:
         fresh = 0
@@ -1036,9 +1036,9 @@ def known_amount(rate: Rate, fresh: int, output: int, read: int, write: int
               "cache_rates_missing" if missing_read and missing_write else
               "write_rate_missing" if missing_write else
               "read_rate_missing" if missing_read else None)
-    if missing_read:
+    if missing_read and rate.input is None:
         read = 0
-    if missing_write:
+    if missing_write and rate.input is None:
         write = 0
     if reason and not (fresh or output or read or write):
         return None, reason

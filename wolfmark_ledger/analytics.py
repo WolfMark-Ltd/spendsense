@@ -429,6 +429,10 @@ class _AnalyticsAcc:
             if economics is not None:
                 benefit = economics.get("read_benefit")
                 if benefit is None:
+                    # Keep the rate source that determines the bound, even
+                    # when only the other source contributes a measured value.
+                    if economics.get("read_benefit_direction") in ("lower", "upper"):
+                        self.read_benefit_bases.add(economics.get("read_benefit_basis") or "list")
                     self.read_benefit_directions.add(
                         economics.get("read_benefit_direction") or "unknown")
                 else:
@@ -1465,6 +1469,7 @@ def build_session_summary(
                 "expenditure_calls": totals_raw["expenditure_calls"],
                 "expenditure_tokens": totals_raw["expenditure_tokens"],
                 "api_expenditure_basis": totals_raw["api_expenditure_basis"],
+                "api_expenditure_reported": acc.expenditure_bases == {"reported"},
                 "api_expenditure_usd_high": totals_raw["api_expenditure_usd_high"],
             },
         }

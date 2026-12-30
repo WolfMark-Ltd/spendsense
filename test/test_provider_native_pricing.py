@@ -474,10 +474,10 @@ class ProviderNativeTestCase(unittest.TestCase):
         self.assertEqual(known_amount(Rate(None, None), 1000, 500, 0, 0), (None, "no_base_rate"))
         self.assertEqual(known_amount(Rate(0, None), 1000, 0, 0, 0), (0, None))
 
-    def test_missing_cache_price_retains_only_the_supported_subtotal(self):
+    def test_missing_cache_price_uses_input_without_inflating_coverage(self):
         for key, reason, expected in (
-            ("input_cache_read", "read_rate_missing", 0.000091),
-            ("input_cache_write", "write_rate_missing", 0.000032),
+            ("input_cache_read", "read_rate_missing", 0.000121),
+            ("input_cache_write", "write_rate_missing", 0.000041),
         ):
             with self.subTest(key=key):
                 row = {**NOUS_ROW, "input_cache_write": "0.0000002"}
@@ -664,7 +664,7 @@ class ChargedProviderEstimateTests(ProviderNativeTestCase):
                                delta=1e-6)
         self.assertEqual(valuation["read_benefit_basis"], "billed")
 
-    def test_published_write_rate_prices_exactly(self):
+    def test_published_write_rate_preserves_native_write_estimate(self):
         row = {**self.QWEN_ROW, "input_cache_write": "0.0000002000"}
         self.inject({"nous": {"qwen/qwen3.8-flash": row}})
         self.add_screenshot_session()
@@ -672,7 +672,7 @@ class ChargedProviderEstimateTests(ProviderNativeTestCase):
         # Writes at the published $0.20/MTok: $0.034401 + $0.023220.
         self.assertAlmostEqual(valuation["provider_effective_usd"], 0.057621,
                                delta=1e-6)
-        self.assertEqual(valuation["provider_effective_basis"], "exact")
+        self.assertEqual(valuation["provider_effective_basis"], "estimated")
         self.assertIsNone(valuation["provider_effective_reason"])
 
     def test_other_native_provider_without_original_estimates(self):
@@ -825,6 +825,16 @@ class ExpenditureQualificationTests(ProviderNativeTestCase):
         self.assertEqual(valuation["api_expenditure_basis"], "incomplete")
         self.assertEqual(valuation["api_expenditure_reason"],
                          "write_rate_missing")
+
+    def test_unproven_billed_read_preserves_direction_and_sources(self):
+        self.inject({"nous": {"q": dict(ChargedProviderEstimateTests.QWEN_ROW)}})
+        self.add_call(model="q", cache_read_reported=0, cache_write_reported=1)
+        self.add_call(provider="commandcode", model="deepseek/deepseek-v4.1-flash",
+                      cache_read=400_000, cache_write_reported=1)
+        v = self.summary(population="all")["valuation"]
+        self.assertEqual(v["read_benefit_basis"], "lower_bound")
+        self.assertEqual(v["read_benefit_bases"], ["billed", "list"])
+        self.assertEqual(v["read_benefit_usd"], .0588)
 
     def test_mixed_billed_and_list_benefit_is_labelled_mixed(self):
         # A billed-basis benefit combined with a list-basis benefit in one
