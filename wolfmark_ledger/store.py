@@ -1025,8 +1025,9 @@ def reconcile_auxiliary_match(
                 known_values[field] = next(iter(values)) if len(values) == 1 else None
 
             relation = conn.execute(
-                "SELECT physical_event_id, aux_task FROM auxiliary_call_matches "
-                "WHERE summary_event_id=?",
+                "SELECT physical_event_id, aux_task, transferred_funding, "
+                "transferred_debit_usd, prior_funding, prior_debit_usd "
+                "FROM auxiliary_call_matches WHERE summary_event_id=?",
                 (summary_id,),
             ).fetchone()
             if relation is not None and (
@@ -1034,18 +1035,42 @@ def reconcile_auxiliary_match(
                     or relation["aux_task"] != aux_task):
                 conn.rollback()
                 return False
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO auxiliary_call_matches (
-                    summary_event_id, physical_event_id, aux_task, matched_at,
-                    transferred_funding, transferred_debit_usd,
-                    prior_funding, prior_debit_usd
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (summary_id, physical_id, aux_task, time.time(),
-                 billing_values["funding"], billing_values["debit_usd"],
-                 physical["funding"], physical["debit_usd"]),
-            )
+            # A repeated match refreshes what it transferred, but the prior
+            # values stay the physical row's values from before the FIRST
+            # transfer for fields already transferred once.
+            transferred_values: dict[str, Any] = {}
+            prior_values: dict[str, Any] = {}
+            for field, key in (("funding", "funding"), ("debit_usd", "debit_usd")):
+                already = relation[f"transferred_{key}"] if relation is not None else None
+                transferred_values[field] = (
+                    billing_values[field] if billing_values[field] is not None else already)
+                prior_values[field] = (
+                    relation[f"prior_{key}"] if already is not None
+                    else physical[field])
+            if relation is None:
+                conn.execute(
+                    """
+                    INSERT INTO auxiliary_call_matches (
+                        summary_event_id, physical_event_id, aux_task, matched_at,
+                        transferred_funding, transferred_debit_usd,
+                        prior_funding, prior_debit_usd
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (summary_id, physical_id, aux_task, time.time(),
+                     transferred_values["funding"], transferred_values["debit_usd"],
+                     prior_values["funding"], prior_values["debit_usd"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE auxiliary_call_matches
+                       SET transferred_funding=?, transferred_debit_usd=?,
+                           prior_funding=?, prior_debit_usd=?
+                     WHERE summary_event_id=?
+                    """,
+                    (transferred_values["funding"], transferred_values["debit_usd"],
+                     prior_values["funding"], prior_values["debit_usd"], summary_id),
+                )
             relation = conn.execute(
                 "SELECT summary_event_id, aux_task FROM auxiliary_call_matches "
                 "WHERE physical_event_id=?",

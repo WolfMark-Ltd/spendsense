@@ -203,6 +203,34 @@ class EraseTests(StoreLifecycleCase):
         self.assertEqual(rows[summary["event_id"]], 0.12)
         self.assertAlmostEqual(total, 0.17)
 
+    def test_repeated_match_refreshes_transfer_metadata_before_reopen(self) -> None:
+        now = time.time()
+        physical = _record("aux:repeat", now, tokens=100)
+        physical.update(model="served-model", provider="served-provider",
+                        aux_task="moa_aggregator")
+        summary = _record("main:repeat", now, tokens=100)
+        summary.update(model="moa-preset", provider="moa")
+        store.record(physical, path=self.db)
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], summary, "moa_aggregator", path=self.db))
+        repeated = dict(summary, funding="payg", debit_usd=0.12)
+        self.assertTrue(store.reconcile_auxiliary_match(
+            physical["event_id"], repeated, "moa_aggregator", path=self.db))
+
+        corrected = _record("main:repeat", now, tokens=110)
+        corrected.update(model="moa-preset", provider="moa",
+                         funding="payg", debit_usd=0.12)
+        self.assertTrue(store.record(corrected, path=self.db))
+
+        with closing(sqlite3.connect(self.db)) as conn:
+            rows = dict(conn.execute(
+                "SELECT event_id, debit_usd FROM calls").fetchall())
+            total = conn.execute(
+                "SELECT SUM(debit_usd) FROM calls").fetchone()[0]
+        self.assertIsNone(rows[physical["event_id"]])
+        self.assertEqual(rows[summary["event_id"]], 0.12)
+        self.assertAlmostEqual(total, 0.12)
+
     def test_auxiliary_match_current_summary_billing_precedes_saved_summary(self) -> None:
         now = time.time()
         physical = _record("aux:billing-precedence", now, tokens=120)
