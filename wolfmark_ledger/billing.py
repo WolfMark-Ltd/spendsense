@@ -500,6 +500,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     # Kinds resolved from the memberships are arrangement evidence in their own
     # right: the credits and extra-cash legs are attributable without any cost
     # rule, and a route with a known kind is never "unknown arrangement".
+    credits_partial = False
     gateway_estimate = False
     evidence_configured = profile_configured or bool(route_kinds)
     excluded_out_of_cycle = 0
@@ -521,6 +522,7 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
                                  account=row.get("account"))
         gateway = row.get("_gateway") or {}
         if gateway:
+            credits_partial |= bool(gateway.get("allowance_unknown"))
             gateway_estimate |= bool(row.get("_gateway_estimate"))
             evidence_configured = True
             if gateway["route"] != "payg":
@@ -768,6 +770,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         bucket["metered_usd"] += metered_row or 0.0
         bucket["incremental_usd"] += incremental_row or 0.0
         bucket["credits_usd"] += credit_row or 0.0
+        if gateway.get("allowance_unknown"):
+            bucket["credits_partial"] = True
         bucket["tokens"] += row.get("_tokens") or 0
         bucket["calls"] += 1
         label = f"{source}:{(profile or {}).get('id', 'hermes')}"
@@ -807,6 +811,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
     for bucket in by_kind.values():
         for key in ("api_equivalent_usd", "metered_usd", "incremental_usd", "credits_usd"):
             bucket[key] = round(bucket[key], 6)
+        if bucket.get("credits_partial") and not bucket["credits_usd"]:
+            bucket["credits_usd"] = None
 
     return {
         "presentation": mode,
@@ -823,7 +829,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
         "native_write_total_assumed": "assumed" in write_bases,
         "native_write_total_tested": "tested" in write_bases,
         "incremental_usd": final_incremental,
-        "credits_consumed_usd": round(credits, 6),
+        "credits_consumed_usd": round(credits, 6) if credits or not credits_partial else None,
+        "credits_partial": credits_partial,
         # Reserved legacy fields in raw analytics. Memberships is the only fee
         # source; /billing/summary supplies its independent fee evidence.
         "subscription_fees_usd": 0.0,
@@ -861,7 +868,8 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
                                    "scope": "same rows used for api_equivalent_usd",
                                }},
             "credits_consumed": {"usd": round(credits, 6) if evidence_configured and credits else None,
-                                 "basis": "inferred" if credits else "none",
+                                 "partial": credits_partial,
+                                 "basis": "inferred" if credits else "unknown" if credits_partial else "none",
                                  "source": "membership arrangement assumption, not provider-confirmed deduction"},
             "incremental_cash": {"usd": final_incremental if evidence_configured else None,
                                  # Unknown-kind rows contribute a forced zero, so any

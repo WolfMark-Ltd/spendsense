@@ -724,9 +724,58 @@ def erase_ledger(path: Optional[Path | str] = None) -> dict[str, Any]:
     return {"calls_deleted": calls_deleted, "removed": removed}
 
 
+def _merge_billing(previous, incoming):
+    """A zero or included callback alone cannot reverse a recorded charge."""
+    debit = incoming.get("debit_usd")
+    funding = incoming.get("funding")
+    if (previous["debit_usd"] or 0) > 0 and not debit:
+        debit = previous["debit_usd"]
+        if funding == "included":
+            funding = None
+    return {"funding": funding if funding is not None else previous["funding"],
+            "debit_usd": debit if debit is not None else previous["debit_usd"]}
+
+
+def _match_billing(physical, relation, incoming, *, physical_update=False):
+    # Keep each side independently reversible, even when one reports zero.
+    transferred, prior = {}, {}
+    for field in ("funding", "debit_usd"):
+        value = relation[f"transferred_{field}"] if relation is not None else None
+        transferred[field] = value
+        prior[field] = relation[f"prior_{field}"] if value is not None else physical[field]
+    if physical_update:
+        prior = _merge_billing(prior, incoming)
+    else:
+        transferred = _merge_billing(transferred, incoming)
+    return transferred, prior, _merge_billing(prior, transferred)
+
+
+def _late_billing(conn, record):
+    """Update evidence independently of any upgrade to the usage counters."""
+    row = conn.execute("""
+        SELECT p.funding, p.debit_usd, m.summary_event_id,
+               m.transferred_funding, m.transferred_debit_usd,
+               m.prior_funding, m.prior_debit_usd
+          FROM calls p LEFT JOIN auxiliary_call_matches m ON m.physical_event_id=p.event_id
+         WHERE p.event_id=? AND p.session_id=? AND p.task_id=? AND p.turn_id=?
+    """, (record["event_id"], record.get("session_id", ""), record.get("task_id", ""),
+          record.get("turn_id", ""))).fetchone()
+    if row is None:
+        return
+    if row["summary_event_id"] is not None:
+        _, prior, merged = _match_billing(row, row, record, physical_update=True)
+        conn.execute("UPDATE auxiliary_call_matches SET prior_funding=?, prior_debit_usd=? "
+                     "WHERE summary_event_id=?",
+                     (prior["funding"], prior["debit_usd"], row["summary_event_id"]))
+    else:
+        merged = _merge_billing(row, record)
+    conn.execute("UPDATE calls SET funding=?, debit_usd=? WHERE event_id=?",
+                 (merged["funding"], merged["debit_usd"], record["event_id"]))
+
+
 def record(record: dict[str, Any], path: Optional[Path | str] = None,
            state_db_path: Optional[Path | str] = None) -> bool:
-    """Insert one call. Duplicate event ids are ignored; a later good row upgrades a gap.
+    """Insert one call. Duplicates can enrich billing evidence or upgrade a usage gap.
 
     Raises :class:`WriteContended` instead of waiting when another thread
     holds the lock, and the writer takes no SQLite busy wait either, so hook
@@ -756,8 +805,9 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 ),
             ).fetchone()
             if matched is not None:
-                if (record.get("outcome") != "ok"
-                        or int(record.get("total_tokens") or 0) <= 0):
+                missing = record.get("outcome") == "missing_usage"
+                if not missing and (record.get("outcome") != "ok"
+                                    or int(record.get("total_tokens") or 0) <= 0):
                     conn.commit()
                     _secure_paths(Path(path) if path else event_db_path())
                     return False
@@ -765,21 +815,15 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     max(0, int(record.get(field) or 0)) for field in _MATCH_USAGE_FIELDS
                 )
                 saved_usage = tuple(int(matched[field] or 0) for field in _MATCH_USAGE_FIELDS)
-                if saved_usage != match_usage:
+                if not missing and saved_usage != match_usage:
                     # Reopening undoes the billing transfer the match made:
                     # restore the physical row's prior values for the fields
                     # it transferred (never nulling independently recorded
                     # evidence), and hand the transferred values to the
                     # corrected summary when it carries none, so the debit
                     # stays on exactly one row.
-                    restored: dict[str, Any] = {}
-                    for field, transferred, prior in (
-                        ("funding", matched["transferred_funding"], matched["prior_funding"]),
-                        ("debit_usd", matched["transferred_debit_usd"], matched["prior_debit_usd"]),
-                    ):
-                        restored[field] = prior if transferred is not None else matched[field]
-                        if record.get(field) is None and transferred is not None:
-                            record[field] = transferred
+                    summary, restored, _ = _match_billing(matched, matched, record)
+                    record = {**record, **summary}
                     conn.execute(
                         "UPDATE calls SET funding=?, debit_usd=? WHERE event_id=?",
                         (restored["funding"], restored["debit_usd"],
@@ -805,21 +849,14 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                 # lookup failed): merge it into the physical row and refresh
                 # the match's transfer metadata, keeping the priors from
                 # before the first transfer so a reopen stays correct.
-                transferred_values: dict[str, Any] = {}
-                prior_values: dict[str, Any] = {}
-                for field in ("funding", "debit_usd"):
-                    already = matched[f"transferred_{field}"]
-                    incoming = record.get(field)
-                    transferred_values[field] = incoming if incoming is not None else already
-                    prior_values[field] = (
-                        matched[f"prior_{field}"] if already is not None else matched[field])
+                transferred_values, prior_values, merged = _match_billing(matched, matched, record)
                 conn.execute(
                     "UPDATE calls SET cache_read_reported=?, cache_write_reported=?, "
                     "funding=COALESCE(?, funding), debit_usd=COALESCE(?, debit_usd) "
                     "WHERE event_id=?",
                     (
                         merged_flags["cache_read_reported"], merged_flags["cache_write_reported"],
-                        record.get("funding"), record.get("debit_usd"),
+                        merged["funding"], merged["debit_usd"],
                         matched["physical_event_id"],
                     ),
                 )
@@ -870,6 +907,8 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
             ),
         )
         inserted = cur.rowcount > 0
+        if not inserted and (record.get("funding") is not None or record.get("debit_usd") is not None):
+            _late_billing(conn, record)
         conn.commit()
 
         if not inserted and record.get("outcome") == "ok" and int(record.get("total_tokens") or 0) > 0:
@@ -879,10 +918,7 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
             # carry no usage (verified against the installed dispatcher), so
             # the replaced row held zero tokens. If Hermes ever reports
             # partial usage on errors, revisit: error tokens would need
-            # adding, not replacing. Billing fields merge the other way:
-            # an earlier row may already hold a recorded debit, so a
-            # successful callback that omits them keeps the stored values
-            # (COALESCE below); only non-null incoming evidence replaces.
+            # adding, not replacing. Billing evidence was merged above.
             conn.execute(
                 """
                 UPDATE calls SET
@@ -893,8 +929,7 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     cache_write_tokens=?, reasoning_tokens=?, prompt_tokens=?,
                     total_tokens=?, error_type='', status_code=NULL, recorded_at=?,
                     cache_read_reported=?, cache_write_reported=?, call_class=?, usage_reported=?,
-                    project_path=COALESCE(project_path, ?), project_kind=COALESCE(project_kind, ?),
-                    funding=COALESCE(?, funding), debit_usd=COALESCE(?, debit_usd)
+                    project_path=COALESCE(project_path, ?), project_kind=COALESCE(project_kind, ?)
                  WHERE event_id=? AND outcome!='ok'
                 """,
                 (
@@ -914,7 +949,7 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     _tri_value(record.get("cache_write_reported")),
                     record.get("call_class"), _tri_value(record.get("usage_reported")),
                     record.get("project_path"), record.get("project_kind"),
-                    record.get("funding"), record.get("debit_usd"), record["event_id"],
+                    record["event_id"],
                 ),
             )
             conn.commit()
@@ -1029,15 +1064,9 @@ def reconcile_auxiliary_match(
                     conn.rollback()
                     return False
 
-            # Billing precedence is the current summary, then its saved row,
-            # then any value already on the physical row (the COALESCE in
-            # the update below). The summary row is deleted after this
-            # update, so its evidence must move to the surviving row first.
-            billing_values = {
-                field: summary.get(field) if summary.get(field) is not None else
-                (saved[field] if saved is not None else None)
-                for field in ("funding", "debit_usd")
-            }
+            # Combine summary callbacks before transferring their evidence
+            # to the physical call and removing the saved summary.
+            billing_values = _merge_billing(saved, summary) if saved is not None else summary
 
             known_values: dict[str, int | None] = {}
             for field in ("cache_read_reported", "cache_write_reported"):
@@ -1060,18 +1089,8 @@ def reconcile_auxiliary_match(
                     or relation["aux_task"] != aux_task):
                 conn.rollback()
                 return False
-            # A repeated match refreshes what it transferred, but the prior
-            # values stay the physical row's values from before the FIRST
-            # transfer for fields already transferred once.
-            transferred_values: dict[str, Any] = {}
-            prior_values: dict[str, Any] = {}
-            for field, key in (("funding", "funding"), ("debit_usd", "debit_usd")):
-                already = relation[f"transferred_{key}"] if relation is not None else None
-                transferred_values[field] = (
-                    billing_values[field] if billing_values[field] is not None else already)
-                prior_values[field] = (
-                    relation[f"prior_{key}"] if already is not None
-                    else physical[field])
+            transferred_values, prior_values, billing_values = _match_billing(
+                physical, relation, billing_values)
             if relation is None:
                 # OR IGNORE: another summary may already own this physical
                 # call (physical_event_id is unique); the ownership check

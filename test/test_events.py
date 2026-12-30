@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import closing
 import sqlite3
 import tempfile
 import threading
@@ -1454,6 +1455,24 @@ class MoaAdvisorTests(EventLedgerCase):
             )
         finally:
             conn.close()
+
+    def test_missing_usage_parent_transfers_late_charge_in_both_orders(self):
+        for n in range(2):
+            parent = dict(api_request_id=f"parent-{n}", session_id="s1", task_id="t1",
+                          turn_id=f"turn-{n}", model="moa-preset", provider="moa",
+                          started_at=NOW-4, ended_at=NOW-1, debit_usd=.12)
+            physical = self._auxiliary(f"physical-{n}", "moa_aggregator", "served", "provider",
+                                       {"input_tokens": 100, "output_tokens": 20})
+            physical["turn_id"] = parent["turn_id"]
+            callbacks = [(collector._post_api_request, parent), (collector._post_auxiliary_call, physical)]
+            self._run_callbacks(callbacks if n else callbacks[::-1])
+            with closing(sqlite3.connect(self.event_db)) as conn:
+                def charges():
+                    return conn.execute("SELECT total_tokens, debit_usd FROM calls WHERE turn_id=?",
+                                        (parent["turn_id"],)).fetchall()
+                self.assertEqual(charges(), [(120, .12)])
+                self._run_callbacks([(collector._post_api_request, dict(parent, debit_usd=.14))])
+                self.assertEqual(charges(), [(120, .14)])
 
     def test_late_aggregator_usage_resolves_parent_missing_usage_once(self):
         parent = {

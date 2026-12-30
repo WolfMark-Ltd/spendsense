@@ -173,6 +173,40 @@ class EraseTests(StoreLifecycleCase):
             ).fetchall()
         self.assertEqual(rows, [(physical["event_id"], "credits", 0.12, 120)])
 
+    def test_successful_duplicate_merges_only_billing(self):
+        row = _record("main:late", time.time())
+        store.record(row, path=self.db)
+        for evidence, expected in (
+            ({"funding": "included", "debit_usd": 0}, ("included", 0)),
+            ({}, ("included", 0)),
+            ({"funding": "payg", "debit_usd": .12}, ("payg", .12)),
+            ({"debit_usd": 0}, ("payg", .12)),
+        ):
+            self.assertFalse(store.record(dict(row, total_tokens=200, **evidence), path=self.db))
+            with closing(sqlite3.connect(self.db)) as conn:
+                result = conn.execute("SELECT total_tokens, funding, debit_usd FROM calls").fetchall()
+            self.assertEqual(result, [(100, *expected)])
+
+    def test_matched_zero_keeps_physical_debit_even_when_late(self):
+        for late in (False, True):
+            physical = dict(_record(f"aux:{late}", time.time()), aux_task="moa_aggregator")
+            charged = dict(physical, funding="payg", debit_usd=.12)
+            summary = dict(_record(f"main:{late}", time.time()), funding="included", debit_usd=0)
+            store.record(physical if late else charged, path=self.db)
+            self.assertTrue(store.reconcile_auxiliary_match(
+                physical["event_id"], summary, "moa_aggregator", path=self.db))
+            if late:
+                store.record(charged, path=self.db)
+            store.record(summary, path=self.db)
+            with closing(sqlite3.connect(self.db)) as conn:
+                self.assertEqual(conn.execute("SELECT funding, debit_usd FROM calls WHERE event_id=?",
+                                             (physical["event_id"],)).fetchone(), ("payg", .12))
+            store.record(_record(summary["event_id"], time.time(), 110), path=self.db)
+            with closing(sqlite3.connect(self.db)) as conn:
+                self.assertEqual(dict(conn.execute("SELECT event_id, debit_usd FROM calls WHERE event_id IN (?,?)",
+                                                  (physical["event_id"], summary["event_id"]))),
+                                 {physical["event_id"]: .12, summary["event_id"]: 0})
+
     def test_reopened_match_restores_prior_billing_and_keeps_one_debit(self) -> None:
         now = time.time()
         physical = _record("aux:reopen", now, tokens=100)

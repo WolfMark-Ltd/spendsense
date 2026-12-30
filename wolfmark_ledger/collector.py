@@ -272,7 +272,7 @@ def _billing_metadata(kwargs):
     if family == "vercel":
         if isinstance(served, str) and served.strip():
             funding = "included" if served == "token-pass" else "payg"
-    if kwargs.get("billing_scope") in ("organization", "organisation"):
+    if family != "vercel" and kwargs.get("billing_scope") in ("organization", "organisation"):
         funding = "organisation"
     debit = kwargs.get("debit_usd")
     cost = kwargs.get("cost")
@@ -658,6 +658,13 @@ def _reconcile_pending_auxiliary(
             candidates.append(summary)
         elif (task == "moa_aggregator" and summary.get("outcome") == "missing_usage"
                 and not any(_int(summary.get(key)) for key in _MOA_USAGE_FIELDS)):
+            # With no counters, only a unique successful physical call
+            # within the parent interval can own the summary's evidence.
+            siblings = _read_turn_auxiliary_rows(summary, task)
+            if siblings is None or sum(
+                    row["outcome"] == "ok" and _within_parent_interval(row, summary)
+                    for row in siblings) != 1:
+                continue
             candidates.append({
                 **summary,
                 **{key: _int(physical.get(key)) for key in _MOA_USAGE_FIELDS},
@@ -764,7 +771,8 @@ def _post_api_request(**kwargs: Any) -> None:
                         physical, record, "moa_aggregator", "post_api_request"):
                     matched = True
                     break
-            if not matched and record["total_tokens"] > 0:
+            if not matched and (record["total_tokens"] > 0 or record.get("debit_usd") is not None
+                                or record.get("funding") is not None):
                 _record_accounting_fallback(record, "post_api_request")
                 saved_aggregator_summary = True
         else:

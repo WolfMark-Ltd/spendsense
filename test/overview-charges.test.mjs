@@ -102,3 +102,21 @@ test('Overview labels recorded charges only when coverage is known', async () =>
   assert.equal(card.label, T.I18N.en.ovChargesLabel)
   assert.equal(card.figure, T.fmtUsd(1))
 })
+
+test('Gateway figures separate dated plans and mark partial allowance use', async () => {
+  const container = document.createElement('div')
+  const root = ReactDOMClient.createRoot(container)
+  roots.push(root)
+  const generations = [
+    { plan_id: 'vercel.token-pass-basic', effective_from: '2026-12-01', allowance_usd: 0.35, allowance_partial: true },
+    { plan_id: 'vercel.token-pass-plus', effective_from: '2026-12-25', allowance_usd: 1 }
+  ]
+  await React.act(async () => root.render(React.createElement(T.GatewayFigures, {
+    entry: { generations }, t: translatorFor(T.I18N, 'en')
+  })))
+  const rows = [...container.querySelectorAll('.wm-method')].map(row => flat(row.textContent))
+  assert.equal(rows.length, 2)
+  assert.match(rows[0], /Basic.*2026-12-01.*≥ \$0\.35/)
+  assert.match(rows[1], /Plus.*2026-12-25/)
+  assert.doesNotMatch(rows[1], /≥/)
+})

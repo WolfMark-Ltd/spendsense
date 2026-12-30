@@ -5045,6 +5045,7 @@ function billingEvidence(billing, t = needsAttentionEn) {
   return rows.map(([key, label, explanation, empty]) => ({
     key, label, explanation, empty,
     usd: ev[key]?.usd ?? null,
+    partial: !!ev[key]?.partial,
     basis: ev[key]?.basis || 'none',
     source: ev[key]?.source || '',
     billingBasis: ev[key]?.billing_basis ?? null,
@@ -6847,7 +6848,7 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
       value: allowances === null ? t('costsEvidenceUnavailable') : t('costsAllowanceCount', allowances),
       children: jsx('p', { children: t('costsAllowancesDetails') }) }, 'allowances'),
     ...additional.map(row => jsx(CostsEvidenceDetail, { label: row.label,
-      value: row.usd == null ? row.empty : fmtUsd(row.usd),
+      value: row.usd == null ? row.empty : (row.partial ? '≥ ' : '') + fmtUsd(row.usd),
       children: jsxs('div', { children: [jsx('p', { children: row.explanation }),
         jsx('p', { children: `${t('costsBasisLabel')}: ${row.basis}` }),
         row.source ? jsx('p', { children: `${t('costsSourceLabel')}: ${row.source}` }) : null
@@ -6923,15 +6924,20 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
 }
 
 function GatewayFigures({ entry, t }) {
+  if (entry.generations?.length) return jsx('div', { children: entry.generations.map(generation =>
+    jsx(GatewayFigures, { entry: generation, t }, generation.effective_from + generation.plan_id)) })
   const moat = entry.plan_id.startsWith('commandcode.')
   const amount = value => finiteValue(value) == null ? t('costsEvidenceUnavailable') : analyticMoney(value)
   const prefix = entry.estimated && entry.spend_usd != null ? t('estimatedLabel') + ' ' : ''
   const parts = [
     moat ? 'MOAT' : entry.plan_id.endsWith('legacy') ? 'Token Pass Legacy'
       : entry.plan_id.endsWith('plus') ? 'Token Pass Plus' : 'Token Pass Basic',
+    entry.effective_from,
     t('gatewaySpend') + ' ' + prefix + amount(entry.spend_usd),
     'API ' + t('estimatedLabel') + ' ' + amount(entry.list_usd),
-    entry.allowance_usd != null ? t('gatewayUsed') + ' ' + t('estimatedLabel') + ' ' + amount(entry.allowance_usd) : null,
+    entry.allowance_usd != null ? t('gatewayUsed') + ' ' + t('estimatedLabel') + ' ' +
+      (entry.allowance_partial ? '≥ ' : '') + amount(entry.allowance_usd)
+      : entry.allowance_partial ? t('gatewayUsed') + ' ' + amount(null) : null,
     moat && entry.gross_usd != null ? t('gatewayGross') + ' ' + t('estimatedLabel') + ' ' + amount(entry.gross_usd) : null,
     ...(entry.rate_gaps || []).map(gap => t(gap === 'stale' ? 'gatewayStale' : 'gatewayMissing')),
     ...(entry.windows || []).map(w => (w.label === 'Monthly' ? t('gatewayMonthly') : w.label) +
@@ -20763,7 +20769,7 @@ export const __test = {
   costsUnknownFeeAccounts, trendMonthComparable, trendWarrantsInline, costsPricingSourceLabel, scrollToCostsAttention,
   $fxDraft, $fxSaving, $fxNotice,
   AdvancedBillingRules, profileDraft, billingQuery, billingSummaryQuery, pricingStatusQuery, membershipPlansQuery,
-  CostsPage, CostsEvidenceSummary, OverviewPage, SettingsPage, AboutPage, goAboutFaq, goAboutCacheFaq, CopyableDiagnostic, LedgerPage, LEDGER_TABS, goLedgerTab, $ledgerTab, ledgerTabForHash, jumpToSettingsSection, $billingPresentation, BrandMark, PRODUCT_CSS,
+  GatewayFigures, CostsPage, CostsEvidenceSummary, OverviewPage, SettingsPage, AboutPage, goAboutFaq, goAboutCacheFaq, CopyableDiagnostic, LedgerPage, LEDGER_TABS, goLedgerTab, $ledgerTab, ledgerTabForHash, jumpToSettingsSection, $billingPresentation, BrandMark, PRODUCT_CSS,
   $settingsConfirmation, $modelRefreshState, $ledgerEraseState,
   SHARED_CSS, ProductCard, StatusChip, ProductButton, ProductHeader, AsyncButton,
   settledDesktopMonth, analyticsListDisplay, desktopTodayText, desktopTodayAmount, desktopTodayTooltip, overviewTopModels, OverviewEconomics, customPlanDraftFor, customPlanDraftErrors, customPlanPayload, fmtCountdown,

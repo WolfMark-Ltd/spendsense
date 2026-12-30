@@ -39,9 +39,20 @@ def wholesale(row):
     return {"rate_status": "missing"}
 
 
+def replay_accounts(snapshot):
+    """Bind route history to the same account revision used for fees."""
+    routes = snapshot.get("entitlement_store") or {}
+    return [{**a, "_route_store": routes} for a in snapshot.get("accounts", [])]
+
+
+def _subscribed(account, at):
+    return membership_store.account_route_arrangement(
+        account, account.get("_route_store") or {}, at) == "subscription"
+
+
 def _plan(accounts, family, row):
     candidates = [a for a in accounts if a.get("family") == family
-                  and membership.billing_arrangement(a) == "subscription"]
+                  and _subscribed(a, row["ts"])]
     if len(candidates) > 1:
         candidates = [a for a in candidates if row["provider"] in (a.get("route_slugs") or [])]
     if len(candidates) != 1:
@@ -61,8 +72,10 @@ def request_time(row):
 def resolve(row, accounts, meters):
     family = canonical_provider(row["provider"])
     funding = row.get("funding")
+    # Price estimates and eligibility at request start. Report selection
+    # still uses completion time, and a recorded debit always wins.
+    row = {**row, "ts": request_time(row)}
     if family == "vercel":
-        row = {**row, "ts": request_time(row)}
         plan = _plan(accounts, family, row)
         if not plan:
             return {"route": "included" if funding == "included" and not row.get("debit_usd") else "payg"}
@@ -114,7 +127,7 @@ def resolve(row, accounts, meters):
     plan = _plan(accounts, "commandcode-moat", row)
     personal_only = (funding == "personal" and plan and not any(
         a.get("family") in ("commandcode", "commandcode-anthropic")
-        and membership.billing_arrangement(a) == "subscription" for a in accounts))
+        and _subscribed(a, row["ts"]) for a in accounts))
     if not dedicated and not personal_only and funding != "credits" and row.get("debit_usd") is None:
         # Preserve all existing GOAT classifications absent credit evidence.
         return None
@@ -123,8 +136,10 @@ def resolve(row, accounts, meters):
     if dedicated and funding == "included" and not (row.get("debit_usd") or 0) > 0:
         # Explicit included evidence on the dedicated route is not wholesale
         # spend: only a positive recorded debit contradicts it.
-        return {"route": "included", "account_id": plan["id"], "plan_id": plan["plan_id"]}
+        return {"route": "included", "account_id": plan["id"], "plan_id": plan["plan_id"],
+                "plan_effective_from": plan["plan_effective_from"]}
     return {"route": "moat", "account_id": plan["id"], "plan_id": plan["plan_id"],
+            "plan_effective_from": plan["plan_effective_from"],
             **wholesale(row)}
 
 
@@ -141,13 +156,14 @@ def annotate(conn, calls, since, cutoff, *, session=False, accounts=None):
     if accounts is None:
         db = conn.execute("PRAGMA database_list").fetchone()[2]
         path = membership_store.store_path(Path(db).parent) if db else None
-        saved = membership_store.load_store(path) if path else {}
-        if saved.get("error"):
+        try:
+            saved = membership_store.load_with_seats(path) if path else {}
+        except (membership_store.StoreUnreadable, OSError, ValueError):
             for row in calls:
                 if canonical_provider(row["provider"]) in ("vercel", "commandcode-moat"):
                     row["_gateway"] = {"route": "unknown"}
             return
-        accounts = saved.get("accounts", [])
+        accounts = replay_accounts(saved)
     meters = {}
     if "vercel" in families and any(a.get("family") == "vercel" for a in accounts):
         targets = {r["event_id"]: r for r in calls if canonical_provider(r["provider"]) == "vercel"}
@@ -219,7 +235,12 @@ def summary(rows, now):
             groups.setdefault(detail["account_id"], []).append(row)
     out = {}
     for account, calls in groups.items():
-        latest = calls[-1]["_gateway"]
+        generations = {}
+        for call in calls:
+            info = call["_gateway"]
+            key = (info.get("plan_effective_from"), info["plan_id"])
+            generations.setdefault(key, []).append(call)
+        latest = max(calls, key=lambda r: r["_gateway"].get("plan_effective_from") or "")["_gateway"]
         amounts = [r["expenditure_usd"] for r in calls]
         values = [r["list_usd"] for r in calls]
         allowances = [r["_gateway"]["allowance_usd"] for r in calls
@@ -253,9 +274,18 @@ def summary(rows, now):
             "spend_usd": total, "reported_usd": sum(debits) if debits else None,
             "estimated": any(r["_gateway_estimate"] for r in calls),
             "allowance_usd": sum(allowances) if allowances else None,
+            "allowance_partial": any(r["_gateway"].get("allowance_unknown") for r in calls),
             "gross_usd": gross,
             "rate_gaps": sorted({r["_gateway"]["rate_status"] for r in calls
                                  if r["_gateway"].get("rate_status") in ("missing", "stale")}),
             "windows": [w for w in latest.get("windows", []) if w["reset_at"] > now],
         }
+        if len(generations) > 1:
+            # Keep account totals for economics, but display each dated
+            # selection with its own spend, allowance and window snapshot.
+            out[account]["generations"] = [
+                {"effective_from": start, **summary(batch, now)[account]}
+                for (start, _), batch in sorted(generations.items())]
+            out[account]["windows"] = []
+            out[account]["plan_id"] = None
     return out

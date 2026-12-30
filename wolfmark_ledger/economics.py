@@ -94,7 +94,7 @@ def allocate_to_window(monthly: Any, window_days: Any) -> Optional[float]:
 def _split_window_expenditure(account: Mapping[str, Any], plans: Mapping[str, Any],
                               fx_by_currency: Mapping[str, Mapping[str, Any]],
                               window_since: float, window_until: float,
-                              window_days: float) -> tuple | None:
+                              window_days: float, route_store=None) -> tuple | None:
     """Allocate spending across a window that spans a fee revision.
 
     Splits the window at override/custom-plan effective dates and allocates
@@ -113,6 +113,9 @@ def _split_window_expenditure(account: Mapping[str, Any], plans: Mapping[str, An
     candidates = revisions + seats + ([custom] if isinstance(custom, dict) else [])
     dated = account.get("plan_effective_from")
     if dated:
+        for slug in account.get("route_slugs", []):
+            entry = ((route_store or {}).get("routes") or {}).get(slug, {})
+            candidates.extend(entry.get("history", []))
         candidates.extend(account.get("plan_revisions", []))
         candidates.append({"effective_from": dated})
     splits = set()
@@ -136,6 +139,9 @@ def _split_window_expenditure(account: Mapping[str, Any], plans: Mapping[str, An
         # Outside an explicitly dated membership there was no subscription
         # to allocate. An active but unpriced plan still propagates a gap.
         if dated and not mem.plan_at(account, midpoint).get("plan_id"):
+            continue
+        if dated and route_store and mstore.account_route_arrangement(
+                account, route_store, midpoint) != "subscription":
             continue
         fee = mem.resolve_fee(account, plans, midpoint)
         effective = fee.get("effective") or {}
@@ -776,7 +782,8 @@ def build_economics_report(
     # analytics replay and the trend replay all read this revision, so a
     # save landing mid-report cannot join one revision's fees to another
     # revision's plan classification.
-    snapshot_accounts = (stored.get("membership_store") or {}).get("accounts", [])
+    from .gateway import replay_accounts
+    snapshot_accounts = replay_accounts(stored)
     analytics = build_analytics_report(
         event_db_path, state_db_path=state_db_path, days=days, now=moment,
         catalogue=book, pricing_mode="strict", profiles_path=profiles_path,
@@ -812,8 +819,10 @@ def build_economics_report(
         routes = mapping["by_account"].get(aid, {"routes": [], "basis": "route"})
         usage = _sum_usage([by_route[item["route"]] for item in routes["routes"]
                             if item["route"] in by_route])
+        detail = (analytics.get("billing") or {}).get("memberships", {}).get(aid)
         if arrangement not in SUBSCRIPTION_ARRANGEMENTS:
             other_rows.append({
+                "metering": detail,
                 "account_id": aid, "label": account.get("label") or aid,
                 "family": account.get("family"), "arrangement": arrangement,
                 "plan_name": (plan or {}).get("name"),
@@ -861,7 +870,7 @@ def build_economics_report(
         window_gap = False
         if window_since is not None and window_until is not None and window_days is not None:
             split = _split_window_expenditure(account, plans, fx_by_currency,
-                                              window_since, window_until, window_days)
+                                              window_since, window_until, window_days, route_store)
         else:
             split = None
         if split is None:
@@ -875,7 +884,6 @@ def build_economics_report(
             # split segments used; identical citations appear only once.
             notes.extend(n for n in split_notes if n not in notes)
 
-        detail = (analytics.get("billing") or {}).get("memberships", {}).get(aid)
         if account.get("plan_id") in mem.METERED_PLANS:
             usage = _sum_usage([detail] if detail else [])
             if detail:
@@ -1393,7 +1401,9 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
         unknown_fees = 0
         for account in accounts:
             arrangement = mstore.account_route_arrangement(account, route_store, midpoint)
-            if arrangement not in SUBSCRIPTION_ARRANGEMENTS:
+            # A dated subscription can cover only part of the month,
+            # even when its midpoint fell in an API-only interval.
+            if arrangement not in SUBSCRIPTION_ARRANGEMENTS and not account.get("plan_effective_from"):
                 continue
             fee_account = account
             if mem.billing_arrangement(account) != "subscription":
@@ -1406,9 +1416,9 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
                 # This chart compares one monthly equivalent per calendar
                 # month. Weight each selected tier by its share of that month.
                 split = _split_window_expenditure(fee_account, month_plans, {}, spec["start_ts"],
-                                                  spec["end_ts"], MEAN_MONTH_DAYS)
+                                                  spec["end_ts"], MEAN_MONTH_DAYS, route_store)
                 monthly = split[0]
-                if monthly == 0 and currency is None:
+                if monthly == 0 and (currency is None or arrangement not in SUBSCRIPTION_ARRANGEMENTS):
                     continue
                 if monthly is not None and currency is None:
                     for rev in [*fee_account.get("plan_revisions", []),
@@ -1442,11 +1452,11 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
             if account is None:
                 continue
             arrangement = mstore.account_route_arrangement(account, route_store, midpoint)
-            if arrangement not in SUBSCRIPTION_ARRANGEMENTS:
-                continue
             if account.get("plan_id") in mem.METERED_PLANS:
                 account_entries = [item for _key, item in bucket.items()
                                    if item.get("account_id") == aid]
+            elif arrangement not in SUBSCRIPTION_ARRANGEMENTS:
+                continue
             else:
                 # Exact gateway identity outranks route attribution: entries
                 # a gateway assigned to another account are not this one's.

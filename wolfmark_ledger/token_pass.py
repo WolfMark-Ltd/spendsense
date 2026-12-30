@@ -141,4 +141,4 @@ class TokenPass:
         # remaining-balance inference until reset. Never manufacture an overage.
         for w in windows:
             w["used"] = None
-        return self._result("included" if included else "unknown")
+        return {**self._result("included" if included else "unknown"), "allowance_unknown": True}

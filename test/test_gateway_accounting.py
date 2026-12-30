@@ -51,6 +51,71 @@ class GatewayAccounting(unittest.TestCase):
         return analytics.build_analytics_report(**self.options, **filters,
             route_arrangements=membership_api.route_arrangements_payload(path=self.path, at=NOW))
 
+    def test_request_time_selects_moat_plan_and_peak(self):
+        account = dict(id="a", family="commandcode-moat", plan_id="commandcode.moat-monthly",
+                       plan_effective_from="2026-12-30")
+        row = dict(provider="commandcode-moat", model="deepseek/deepseek-v4.1-flash",
+                   input_tokens=1_000_000, ts=NOW-11*3600+2, started_at=NOW-11*3600-2)
+        self.assertEqual(gateway.resolve(row, [account], {})["estimate_usd"], .06)
+        row.update(ts=NOW-12*3600+2, started_at=NOW-12*3600-2)
+        self.assertEqual(gateway.resolve(row, [account], {})["route"], "payg")
+
+    def test_vercel_team_keeps_serving_provider(self):
+        for served, expected in (("token-pass", "included"), ("other", "payg")):
+            result = collector._billing_metadata(dict(provider="ai-gateway", serving_provider=served,
+                                                       billing_scope="organization"))
+            self.assertEqual(result["funding"], expected)
+
+    def test_arrangement_history_survives_api_only(self):
+        from wolfmark_ledger import membership_store as ms
+        self.select("vercel", "vercel.token-pass-basic")
+        self.add("past", "vercel", "zai/glm-5.3", ts=NOW-3600)
+        self.add("current", "vercel", "zai/glm-5.3", ts=NOW-60)
+        account = next(a for a in ms.load_store(self.path)["accounts"] if a["family"] == "vercel")
+        ms.set_account_arrangement(account["id"], "api_only", if_rev=account["rev"],
+            if_route_rev=ms.entitlement_revision({}, account["route_slugs"]), path=self.path, at=NOW-600)
+        report = self.report()
+        self.assertEqual(report["billing"]["memberships"][account["id"]]["calls"], 1)
+        self.assertGreater(report["totals"]["api_expenditure_usd"], 0)
+        econ = economics.build_economics_report(**self.options, membership_path=self.path,
+                                               data_dir=self.root, fx_file=self.root / "fx.json")
+        team = next(a for a in econ["non_subscription_accounts"] if a["family"] == "vercel")
+        self.assertEqual(team["metering"]["calls"], 1)
+        december = next(m for m in econ["trend"]["months"] if m["month"] == "2026-12")
+        self.assertEqual(december["usage_calls"], 1)
+
+    def test_moat_and_plus_replay_only_during_subscription_intervals(self):
+        for family, plan, model, route in (
+            ("commandcode-moat", "commandcode.moat-monthly", FLASH, "moat"),
+            ("vercel", "vercel.token-pass-plus", "zai/glm-5.3", "included"),
+        ):
+            account = dict(id="team", family=family, plan_id=plan, api_only=True,
+                           route_slugs=[family], plan_effective_from="2026-12-20")
+            entry = dict(account_id="team", family=family, baseline_arrangement="prepaid",
+                         history=[dict(arrangement=kind, effective_from=f"2026-12-{day}")
+                                  for day, kind in [(21, "subscription"), (22, "api_only"),
+                                                    (23, "subscription"), (24, "prepaid")]])
+            accounts = gateway.replay_accounts(dict(accounts=[account], entitlement_store={
+                "routes": {family: entry}}))
+            meters = {}
+            for day in range(20, 25):
+                row = dict(provider=family, ts=membership._epoch(f"2026-12-{day}"),
+                           model=model, input_tokens=100)
+                self.assertEqual(gateway.resolve(row, accounts, meters)["route"],
+                                 route if day in (21, 23) else "payg")
+
+    def test_partial_allowance_is_a_lower_bound(self):
+        self.select("vercel", "vercel.token-pass-basic")
+        self.add("known", "vercel", "zai/glm-5.3", funding="included")
+        self.add("unknown", "vercel", "zai/glm-5.3", funding="included", cache_write_tokens=10)
+        bill = self.report()["billing"]
+        detail = next(iter(bill["memberships"].values()))
+        self.assertAlmostEqual(detail["allowance_usd"], .07)
+        self.assertTrue(detail["allowance_partial"])
+        self.assertTrue(bill["evidence"]["credits_consumed"]["partial"])
+        section = digest._spending_section(digest.STRINGS["en"], "Today", bill, True, 2)
+        self.assertIn("≥", section["lines"][2]["value"])
+
     def test_endpoint_evidence_only(self):
         for path in ("inference", "inference/v1", "inference/v1/chat/completions"):
             result = collector._billing_metadata(dict(provider="custom", base_url=
@@ -306,6 +371,11 @@ class GatewayAccounting(unittest.TestCase):
         self.add("gen1", "vercel", "zai/glm-5.3", ts=membership._epoch("2026-12-21"))
         self.add("plus-era", "vercel", "zai/glm-5.3-flash", ts=membership._epoch("2026-12-26"))
         self.add("gen2", "vercel", "zai/glm-5.4", ts=membership._epoch("2026-12-29"))
+        mixed = next(iter(self.report()["billing"]["memberships"].values()))
+        self.assertEqual([g["effective_from"] for g in mixed["generations"]],
+                         ["2026-12-20", "2026-12-25", "2026-12-29"])
+        self.assertFalse(mixed["windows"])
+        self.assertIsNone(mixed["plan_id"])
         detail = next(iter(self.report(model="zai/glm-5.3")["billing"]["memberships"].values()))
         self.assertEqual(detail["windows"][0]["limit"], 5)
         self.assertEqual(detail["windows"][0]["reset_at"], membership._epoch("2027-01-20"))

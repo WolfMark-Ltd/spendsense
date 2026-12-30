@@ -630,8 +630,14 @@ def _spending_section(S: Mapping[str, str], window_label: str,
         for line in lines[:3]:
             if line["value"] != S["unknown"]:
                 line["value"] = S["gateway_estimate"] + line["value"]
-    for detail in (billing.get("memberships") or {}).values():
+    if (evidence.get("credits_consumed") or {}).get("partial") and lines[2]["value"] != S["unknown"]:
+        lines[2]["value"] = "≥ " + lines[2]["value"]
+    entries = (billing.get("memberships") or {}).values()
+    for detail in (item for entry in entries for item in entry.get("generations", [entry])):
         name = "MOAT" if detail["plan_id"].startswith("commandcode.") else "Token Pass"
+        if detail.get("effective_from"):
+            tier = detail["plan_id"].rsplit("-", 1)[-1].title()
+            name += " " + tier + " · " + detail["effective_from"]
         amount = stated(detail["spend_usd"])
         prefix = S["gateway_estimate"] if detail["estimated"] and amount != S["unknown"] else ""
         lines.append({"label": f"{name} · {S['label_metered']}", "value": prefix + amount})
