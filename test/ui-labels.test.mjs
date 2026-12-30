@@ -759,6 +759,11 @@ test('every settings string exists in English and Chinese', () => {
   assert.match(en.aboutFaqEquivalentA, /comparison price/)
   assert.match(en.aboutFaqExpenditureA, /estimate of actual spend/)
   assert.match(en.aboutFaqExpenditureA2, /confirmed per-call charge/)
+  assert.match(en.aboutFaqExpenditureA2, /at the input rate/)
+  for (const key of ['unpricedReads', 'unpricedWrites', 'unpricedCache']) {
+    assert.match(en[key], /Estimated cache/)
+    assert.match(zh[key], /估算/)
+  }
   assert.match(en.aboutFaqExpenditureA2, /rate-based valuations/)
   assert.match(zh.aboutFaqExpenditureA2, /已确认的逐次费用/)
   assert.match(en.aboutFaqBenefitA, /before write costs/)

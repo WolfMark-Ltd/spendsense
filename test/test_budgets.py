@@ -576,6 +576,7 @@ class ReviewReportRegressions(unittest.TestCase):
             result = F.build_report(path=self.path, event_db_path=self.events, now=NOW, catalogue=book)['statuses'][0]
             self.assertEqual(result['spend'], 9.00003 if read is None else 3.30003)
             self.assertEqual(result['coverage']['measured_calls'], 0)
+            self.assertEqual(result['coverage']['estimated_calls'], 3)
             self.assertFalse(result['complete'])
             # The qualified estimate exceeds the $1 budget on its face.
             self.assertEqual(result['level'], 'exceeded')

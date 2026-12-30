@@ -156,7 +156,7 @@ class ConcurrentPricingTests(unittest.TestCase):
             self.assertEqual(calls, [("nous", False), ("other", False)])
 
 
-class ProviderNativeTestCase(unittest.TestCase):
+class NativePricingFixture(unittest.TestCase):
     def setUp(self):
         provider_native.reset_for_tests()
         self.scratch = tempfile.TemporaryDirectory()
@@ -193,6 +193,8 @@ class ProviderNativeTestCase(unittest.TestCase):
             self.events, state_db_path=self.state, catalogue=load_catalogue(),
             now=NOW, **kwargs)
 
+
+class ProviderNativeTestCase(NativePricingFixture):
     # -- 1. rate parsing and bases ---------------------------------------
     def test_effective_and_list_bases_come_from_the_provider_row(self):
         self.inject({"nous": {"deepseek/deepseek-v4.1-flash-1017": dict(NOUS_ROW)}})
@@ -617,7 +619,7 @@ class ProviderNativeTestCase(unittest.TestCase):
         self.assertIsNone(valuation["provider_effective_usd"])
 
 
-class ChargedProviderEstimateTests(ProviderNativeTestCase):
+class ChargedProviderEstimateTests(NativePricingFixture):
     """13 Dec 2026 regression: a charged Nous session showed a bare dash.
 
     Screenshot fixture: Qwen3.8 Flash via nous, billed rates input $0.15,
@@ -700,6 +702,54 @@ class ChargedProviderEstimateTests(ProviderNativeTestCase):
         self.assertEqual(valuation["api_equivalent_usd"], 0.0039)
         self.assertEqual(valuation["api_expenditure_usd"], 0.0)
 
+
+
+    def test_route_actual_status_is_not_a_per_call_debit(self):
+        self.inject({"nous": {"q": dict(self.QWEN_ROW)}})
+        self.add_call(model="q", fresh=1_000_000, output=0,
+                      cache_read_reported=1, cache_write_reported=1)
+        with closing(sqlite3.connect(self.state)) as conn, conn:
+            conn.execute("CREATE TABLE session_model_usage (billing_provider, model, cost_status, "
+                         "actual_cost_usd, estimated_cost_usd, last_seen)")
+            conn.execute("INSERT INTO session_model_usage VALUES ('nous','q','actual',99,NULL,?)", (NOW,))
+        v = self.summary(population="all")["valuation"]
+        self.assertEqual(v["billing"], ["charged"])
+        self.assertEqual(v["api_expenditure_usd"], .15)
+        self.assertEqual(v["api_expenditure_basis"], "exact")
+        self.assertFalse(v["api_expenditure_reported"])
+
+    def test_screenshot_expenditure_is_incomplete_with_reason(self):
+        self.inject({"nous": {"qwen/qwen3.8-flash":
+                              dict(self.QWEN_ROW)}})
+        self.add_screenshot_session()
+        valuation = self.summary(population="all")["valuation"]
+        self.assertEqual(valuation["api_expenditure_basis"], "incomplete")
+        self.assertEqual(valuation["api_expenditure_reason"],
+                         "write_rate_missing")
+
+    def test_unproven_billed_read_preserves_direction_and_sources(self):
+        self.inject({"nous": {"q": dict(self.QWEN_ROW)}})
+        self.add_call(model="q", cache_read_reported=0, cache_write_reported=1)
+        self.add_call(provider="commandcode", model="deepseek/deepseek-v4.1-flash",
+                      cache_read=400_000, cache_write_reported=1)
+        v = self.summary(population="all")["valuation"]
+        self.assertEqual(v["read_benefit_basis"], "lower_bound")
+        self.assertEqual(v["read_benefit_bases"], ["billed", "list"])
+        self.assertEqual(v["read_benefit_usd"], .0588)
+
+    def test_mixed_billed_and_list_benefit_is_labelled_mixed(self):
+        # A billed-basis benefit combined with a list-basis benefit in one
+        # total must not publish as plain "exact".
+        self.inject({"nous": {"qwen/qwen3.8-flash":
+                              dict(self.QWEN_ROW)}})
+        self.add_call(provider="nous", model="qwen/qwen3.8-flash", fresh=10,
+                      cache_read=100_000, output=10, event_id="mix-nous")
+        self.add_call(provider="commandcode",
+                      model="deepseek/deepseek-v4.1-flash", fresh=10,
+                      cache_read=400_000, output=10, event_id="mix-cc")
+        valuation = self.summary(population="all")["valuation"]
+        self.assertEqual(valuation["read_benefit_basis"], "mixed")
+        self.assertEqual(valuation["read_benefit_bases"], ["billed", "list"])
 
 
 class NousCreditsDayFixture(unittest.TestCase):
@@ -814,41 +864,6 @@ class CommandCodeCatalogueCoverage(ProviderNativeTestCase):
         self.assertEqual(result["pricing_miss"], "model_not_in_catalogue")
         self.assertIsNotNone(result["expenditure_usd"],
                              "the effective basis still prices the call")
-
-
-class ExpenditureQualificationTests(ProviderNativeTestCase):
-    def test_screenshot_expenditure_is_incomplete_with_reason(self):
-        self.inject({"nous": {"qwen/qwen3.8-flash":
-                              dict(ChargedProviderEstimateTests.QWEN_ROW)}})
-        ChargedProviderEstimateTests.add_screenshot_session(self)
-        valuation = self.summary(population="all")["valuation"]
-        self.assertEqual(valuation["api_expenditure_basis"], "incomplete")
-        self.assertEqual(valuation["api_expenditure_reason"],
-                         "write_rate_missing")
-
-    def test_unproven_billed_read_preserves_direction_and_sources(self):
-        self.inject({"nous": {"q": dict(ChargedProviderEstimateTests.QWEN_ROW)}})
-        self.add_call(model="q", cache_read_reported=0, cache_write_reported=1)
-        self.add_call(provider="commandcode", model="deepseek/deepseek-v4.1-flash",
-                      cache_read=400_000, cache_write_reported=1)
-        v = self.summary(population="all")["valuation"]
-        self.assertEqual(v["read_benefit_basis"], "lower_bound")
-        self.assertEqual(v["read_benefit_bases"], ["billed", "list"])
-        self.assertEqual(v["read_benefit_usd"], .0588)
-
-    def test_mixed_billed_and_list_benefit_is_labelled_mixed(self):
-        # A billed-basis benefit combined with a list-basis benefit in one
-        # total must not publish as plain "exact".
-        self.inject({"nous": {"qwen/qwen3.8-flash":
-                              dict(ChargedProviderEstimateTests.QWEN_ROW)}})
-        self.add_call(provider="nous", model="qwen/qwen3.8-flash", fresh=10,
-                      cache_read=100_000, output=10, event_id="mix-nous")
-        self.add_call(provider="commandcode",
-                      model="deepseek/deepseek-v4.1-flash", fresh=10,
-                      cache_read=400_000, output=10, event_id="mix-cc")
-        valuation = self.summary(population="all")["valuation"]
-        self.assertEqual(valuation["read_benefit_basis"], "mixed")
-        self.assertEqual(valuation["read_benefit_bases"], ["billed", "list"])
 
 
 if __name__ == "__main__":

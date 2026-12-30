@@ -157,6 +157,14 @@ test('partial estimates prove reached thresholds but cannot claim within limit',
     'rule 62: a partial session subtotal renders bare in the taskbar')
   assert.doesNotMatch(T.budgetTooltip(partial, key => key), /\+/,
     'the tooltip must not append a coverage marker either')
+  const monthly = { budget: b(), level: 'exceeded', spend: 1.2, percentage: 120,
+    complete: false, coverage: { estimated_calls: 1 } }
+  const tooltip = T.budgetTooltip(monthly, key => key)
+  assert.match(tooltip, /budgetEstimatedLimit/)
+  assert.match(tooltip, /budgetPartial/)
+  assert.doesNotMatch(tooltip, /budgetLevel_exceeded/)
+  assert.match(T.budgetTooltip({ ...monthly, coverage: { estimated_calls: 0 } }, key => key),
+    /budgetLevel_exceeded/)
   const complete = T.sessionBudgetStatus({ sessionBudgetValue: { amount: .8, partial: false } }, [b()])
   assert.equal(T.sessionBudgetFigure(complete), T.fmtUsd(complete.spend))
   assert.equal(T.sessionBudgetStatus({ sessionBudgetValue: bucket }, [b({ amount: 10 })]).level, 'unavailable')

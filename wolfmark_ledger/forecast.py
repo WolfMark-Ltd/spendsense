@@ -151,8 +151,9 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
                     and len(known) == len(cycle_rows)
                     and not any(r.get(partial_key) for r in cycle_rows))
     missing_key = 'list_price_missing' if estimated else 'expenditure_reason'
-    measured_calls = sum(value is not None and not row.get(missing_key)
-                         for row, value in zip(cycle_rows, charges))
+    estimated_calls = sum(value is not None and bool(row.get(missing_key))
+                          for row, value in zip(cycle_rows, charges))
+    measured_calls = len(known) - estimated_calls
     conversion = 1.0 if budget['currency'] == 'USD' else None
     citation = None
     if conversion is None and fx and not fx.get('error'):
@@ -173,6 +174,7 @@ def evaluate(budget: dict, rows: list[dict], *, now: float, observed_since: floa
               'percentage': spend / budget['amount'] * 100 if spend is not None else None,
               'complete': complete, 'level': state, 'fx': citation,
               'coverage': {'calls': len(cycle_rows), 'measured_calls': measured_calls,
+                           'estimated_calls': estimated_calls,
                            'measurement_coverage': measured_calls / len(cycle_rows) if cycle_rows else None,
                            'observed_since': observed_since, 'cycle_observed': bool(observed_since is not None and observed_since <= cycle['since']),
                            'priced_calls': sum(r.get('list_usd') is not None for r in cycle_rows)},
