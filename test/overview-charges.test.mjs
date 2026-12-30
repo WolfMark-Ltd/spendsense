@@ -113,10 +113,11 @@ test('Gateway figures separate dated plans and show available usage without qual
     { plan_id: 'vercel.token-pass-plus', effective_from: '2026-12-25', allowance_usd: 1 }
   ]
   await React.act(async () => root.render(React.createElement(T.GatewayFigures, {
-    entry: { generations }, t: translatorFor(T.I18N, 'en')
+    entry: { generations }, accountLabel: 'Team A', t: translatorFor(T.I18N, 'en')
   })))
   const rows = [...container.querySelectorAll('.wm-method')].map(row => flat(row.textContent))
   assert.equal(rows.length, 2)
+  assert.ok(rows.every(row => row.startsWith("Team A · ")))
   assert.match(rows[0], /Basic.*2026-12-01/)
   assert.match(rows[0], /5h \$0\.350 · Limit \$1/)
   assert.doesNotMatch(rows[0], /\$0\.350 \//)

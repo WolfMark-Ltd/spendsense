@@ -71,6 +71,7 @@ class TokenPass:
         self.plan = PLANS[plan_id]
         self.effective = effective_epoch
         self.upgraded = upgraded
+        self.anchor_since = None
         self.anchor = anchor_day or datetime.fromtimestamp(effective_epoch, timezone.utc).day
         self.month = None
         self.short = None

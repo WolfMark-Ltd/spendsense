@@ -56,7 +56,9 @@ def _plan(accounts, family, row):
     # checking the arrangement in force at request time.
     candidates = [a for a in accounts if a.get("family") == family]
     if len(candidates) > 1:
-        candidates = [a for a in candidates if row["provider"] in (a.get("route_slugs") or [])]
+        route = row["provider"].strip().lower().rstrip("/")
+        candidates = [a for a in candidates if any(
+            slug.strip().lower().rstrip("/") == route for slug in a.get("route_slugs") or [])]
     if len(candidates) != 1 or not _subscribed(candidates[0], row["ts"]):
         return None
     plan = membership.plan_at(candidates[0], row["ts"])
@@ -109,11 +111,15 @@ def resolve(row, accounts, meters):
         # Only a real transition of an existing meter can strand usage: a
         # freshly created meter has nothing replayed to discard, so a
         # price-only override (anchor unchanged) never marks it unknown.
-        transitioned = key in meters and meters[key].anchor != anchor
+        # An override may start and expire between calls. Compare the
+        # effective boundary as well as the day, even when the day reverts.
+        override_from = _anchor_since(plan, row["ts"], anchor)
+        transitioned = key in meters and (meters[key].anchor != anchor
+                                          or meters[key].anchor_since != override_from)
         if key not in meters or transitioned:
             meter = token_pass.TokenPass(key[1], start, anchor_day=anchor, upgraded=upgraded)
             meters[key] = meter
-            override_from = _anchor_since(plan, row["ts"], anchor) if transitioned else None
+            meter.anchor_since = override_from
             if transitioned and override_from is not None:
                 cycle_start = membership._epoch(
                     membership.cycle_bounds({"billing_cycle": {"anchor_day": anchor}},

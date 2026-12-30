@@ -647,6 +647,20 @@ class ComparisonTests(EconomicsCase):
                         row["notes"])
         self.assertEqual(result["headline"]["status"], "partial")
 
+    def test_unavailable_sibling_preserves_known_group_difference(self):
+        self.anchor_coverage()
+        plans = plans_doc(*[{"id": family + ".plus", "provider_family": family, "name": family,
+                             "price": {"amount": 20, "currency": "USD", "period": "month"}}
+                            for family in ("test", "other")])
+        self.write_store([account("a", "test", plan_id="test.plus"),
+                          account("b", "other", plan_id="other.plus")])
+        self.create_events([{"ts": NOW-100, "input_tokens": 1000000},
+                            {"ts": NOW-90, "provider": "other", "model": "missing", "input_tokens": 500}])
+        result = self.report(days=30, trend_months=0, plans=plans)
+        group = result["groups"][0]
+        self.assertEqual(group["status"], "partial")
+        self.assertAlmostEqual(group["difference_usd"], 2 - self.windowed(20, result), places=6)
+
     def test_single_unpriced_token_survives_rounded_coverage(self):
         self.anchor_coverage()
         self.write_store([account("a", "test", plan_id="test.plus")])

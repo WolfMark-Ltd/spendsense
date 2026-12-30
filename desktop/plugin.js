@@ -6890,12 +6890,13 @@ function CostsEvidenceSummary({ billing, totals, fees, accounts, accountsReady, 
   ] })
 }
 
-function GatewayFigures({ entry, t }) {
+function GatewayFigures({ entry, t, accountLabel }) {
   if (entry.generations?.length) return jsx('div', { children: entry.generations.map(generation =>
-    jsx(GatewayFigures, { entry: generation, t }, generation.effective_from + generation.plan_id)) })
+    jsx(GatewayFigures, { entry: generation, t, accountLabel }, generation.effective_from + generation.plan_id)) })
   const moat = entry.plan_id.startsWith('commandcode.')
   const amount = value => finiteValue(value) == null ? '—' : analyticMoney(value)
   const parts = [
+    accountLabel,
     moat ? 'MOAT' : entry.plan_id.endsWith('legacy') ? 'Token Pass Legacy'
       : entry.plan_id.endsWith('plus') ? 'Token Pass Plus' : 'Token Pass Basic',
     entry.effective_from,
@@ -6957,7 +6958,7 @@ function CostsPage() {
         summaryWindow: summaryReady ? summary.data?.window ?? null : null,
         summaryScope: summaryReady ? summary.data?.scope ?? null : null }),
       ...Object.entries(billing.memberships || {}).map(([id, entry]) =>
-        jsx(GatewayFigures, { entry, t }, id)),
+        jsx(GatewayFigures, { entry, t, accountLabel: list.find(account => account.id === id)?.label || id }, id)),
       jsx(EconomicsPanel, { identity,
         unknownFees: accountsReady
           ? { count: unknownFeeAccounts.length,

@@ -66,6 +66,20 @@ class GatewayAccounting(unittest.TestCase):
                                                        billing_scope="organization"))
             self.assertEqual(result["funding"], expected)
 
+    def test_unknown_historical_fee_is_a_window_gap(self):
+        from wolfmark_ledger import membership_store as ms
+        self.select("commandcode", "commandcode.goat")
+        self.select("vercel", "vercel.token-pass-legacy")
+        account = next(a for a in ms.load_store(self.path)["accounts"] if a["family"] == "vercel")
+        ms.set_account_arrangement(account["id"], "api_only", if_rev=account["rev"],
+            if_route_rev=ms.entitlement_revision({}, account["route_slugs"]), path=self.path, at=NOW-600)
+        econ = economics.build_economics_report(**self.options, membership_path=self.path,
+                                               data_dir=self.root, fx_file=self.root / "fx.json")
+        group = next(g for g in econ["groups"] if g["currency"] == "USD")
+        self.assertFalse(group["window_fee_complete"])
+        self.assertIn(account["id"], group["unallocated_window_accounts"])
+        self.assertIsNotNone(group["window_fees"])
+
     def test_pass_payg_net_uses_the_recorded_charge(self):
         self.select("vercel", "vercel.token-pass-basic")
         self.add("fallback", "vercel", "zai/glm-5.3", funding="payg", debit_usd=1.25)
@@ -186,6 +200,24 @@ class GatewayAccounting(unittest.TestCase):
         team = next(a for a in econ["accounts"] if a["family"] == "vercel")
         self.assertGreater(team["window_expenditure_usd"], 1.5)
 
+    def test_anchor_round_trip_between_calls(self):
+        plan = dict(family="vercel", id="team", plan_id="vercel.token-pass-basic",
+                    plan_effective_from="2026-12-01", billing_arrangement="subscription",
+                    fee_overrides=[dict(id="a", effective_from="2026-12-25", effective_to="2026-12-28",
+                                        billing_cycle={"anchor_day": 25})])
+        row = dict(provider="vercel", model="amazon/ergo-1.0", input_tokens=5_000_000)
+        for extra in (False, True):
+            meters = {}
+            for day in range(20, 25):
+                gateway.resolve(dict(row, ts=membership._epoch(f"2026-12-{day}")), [plan], meters)
+            if extra:
+                gateway.resolve(dict(row, funding="payg", ts=membership._epoch("2026-12-26")), [plan], meters)
+            result = gateway.resolve(dict(row, ts=NOW), [plan], meters)
+            self.assertEqual(result["route"], "unknown")
+            self.assertIsNone(result["windows"][0]["used"])
+            reset = gateway.resolve(dict(row, ts=membership._epoch("2027-01-01")), [plan], meters)
+            self.assertEqual(reset["route"], "included")
+
     def test_anchor_expiry_never_refreshes_a_mid_cycle_wallet(self):
         plan = dict(family="vercel", id="team", plan_id="vercel.token-pass-basic",
                     plan_effective_from="2026-12-01", billing_arrangement="subscription",
@@ -236,7 +268,7 @@ class GatewayAccounting(unittest.TestCase):
                 meters = {}
                 self.assertEqual(gateway.resolve(row, [a, b], meters)["route"], "payg")
                 self.assertFalse(meters)
-                self.assertEqual(gateway.resolve(dict(row, provider=owner), [b, a], meters)["account_id"], "A")
+                self.assertEqual(gateway.resolve(dict(row, provider=owner.upper()), [b, a], meters)["account_id"], "A")
 
     def test_upgrade_enriches_scope_and_billing_together(self):
         self.add("upgrade-scope", outcome="error", session_id="", input_tokens=0, total_tokens=0)

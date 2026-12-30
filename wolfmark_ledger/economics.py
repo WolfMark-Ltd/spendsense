@@ -938,7 +938,7 @@ def build_economics_report(
             blockers.append({"code": "subscription_fee_missing"})
         if currency and currency != "USD" and rate is None:
             blockers.append({"code": "dated_fx_rate_missing", "currency": currency})
-        if monthly is not None and window_gap:
+        if (monthly is not None or historical) and window_gap:
             blockers.append({"code": "window_fee_history_missing"})
         elif monthly is not None and window_fee is None:
             blockers.append({"code": "window_fee_allocation_unavailable"})
@@ -1056,7 +1056,8 @@ def build_economics_report(
                         if (r["window_expenditure"] or {}).get("amount") is not None]
         window_fees = round(sum(r["window_expenditure"]["amount"] for r in window_known), 6) \
             if window_known else None
-        unallocated_window = [r["account_id"] for r in known if r not in window_known]
+        unallocated_window = [r["account_id"] for r in rows
+                              if (r["historical"] or r in known) and r not in window_known]
         window_fee_complete = fee_complete and not unallocated_window
         group_usage = [r["usage"]["list_usd"] for r in rows if r["usage"]["list_usd"] is not None]
         usage_total = round(sum(group_usage), 6) if group_usage else None
@@ -1093,7 +1094,7 @@ def build_economics_report(
         elif not recording_covers_window:
             status, note = "partial", "Recording does not cover the full comparison window."
             group_code = {"code": "econ_group_insufficient_history", "params": {}}
-        elif any(r["status"] == "partial" for r in known):
+        elif any(r["status"] != "ok" for r in rows):
             status, note = "partial", "At least one account comparison is partial; see the rows."
             group_code = {"code": "econ_group_partial", "params": {}}
         else:
