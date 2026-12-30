@@ -169,12 +169,22 @@ def annotate(conn, calls, since, cutoff, *, session=False, accounts=None):
                 f" AND lower(rtrim(trim(provider), '/')) IN ({placeholders}) ORDER BY ts, rowid",
                 (max(cutoff, start - 32 * 86400), end, *aliases))]
         else:
+            # Reported calls stay completion-scoped, but replay dependencies
+            # are selected by request time: an overlapping request that
+            # started earlier and consumed the window belongs in the replay
+            # even when it completes after the report window, exactly as in
+            # the session branch above.
+            end = max(request_time(r) for r in targets.values())
             history = [dict(item) for item in conn.execute(
-                "SELECT * FROM calls WHERE ts >= ? AND ts < ?"
+                "SELECT * FROM calls WHERE ts >= ? AND (ts < ? OR (CASE WHEN "
+                "started_at > 0 AND started_at <= ts THEN started_at ELSE ts END) <= ?)"
                 f" AND lower(rtrim(trim(provider), '/')) IN ({placeholders}) ORDER BY ts, rowid",
-                (max(cutoff, start - 32 * 86400), since, *aliases))]
+                (max(cutoff, start - 32 * 86400), since, end, *aliases))]
         if not session:
-            history.extend(targets.values())
+            # The request-time arm can already return target rows; replay
+            # each call once.
+            seen = {item["event_id"] for item in history}
+            history.extend(row for eid, row in targets.items() if eid not in seen)
         latest = {}
         for item in sorted(history, key=request_time):
             result = resolve(item, accounts, meters)

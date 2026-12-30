@@ -349,6 +349,20 @@ class GatewayAccounting(unittest.TestCase):
         self.assertEqual(row["monthly_equivalent_usd"], 5)
         self.assertEqual(row["metering"]["plan_id"], "vercel.token-pass-basic")
 
+    def test_report_replay_uses_request_time_dependencies(self):
+        self.select("vercel", "vercel.token-pass-basic")
+        start = NOW - 10_000
+        for index in range(5):
+            self.add(f"a{index}", "vercel", "amazon/ergo-1.0", ts=start + 15_000,
+                     started_at=start)
+        self.add("b", "vercel", "zai/glm-5.3", ts=start + 1200, started_at=start + 600)
+        report = self.report()
+        # The five overlapping requests complete after the report window, so
+        # they are not reported calls; their allowance consumption still
+        # prices the in-window call as PAYG, matching the session summary.
+        self.assertEqual(report["totals"]["calls"], 1)
+        self.assertEqual(report["totals"]["api_expenditure_usd"], 1.4)
+
     def test_session_replay_uses_request_time_dependencies(self):
         self.select("vercel", "vercel.token-pass-basic")
         start = NOW - 10_000
