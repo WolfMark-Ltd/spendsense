@@ -267,6 +267,16 @@ class GatewayAccounting(unittest.TestCase):
         detail = next(iter(report["billing"]["memberships"].values()))
         self.assertEqual(detail["spend_usd"], 0)
 
+    def test_price_only_override_does_not_unknown_the_first_call(self):
+        plan = {"family": "vercel", "id": "team", "plan_id": "vercel.token-pass-basic",
+                "plan_effective_from": "2026-12-20", "billing_arrangement": "subscription",
+                "fee_overrides": [{"id": "p1", "effective_from": "2026-12-25", "amount": 7}]}
+        row = dict(provider="vercel", model="zai/glm-5.3", input_tokens=1_000_000,
+                   ts=membership._epoch("2026-12-26"))
+        result = gateway.resolve(row, [plan], {})
+        self.assertEqual(result["route"], "included")
+        self.assertIsNotNone(result["windows"][0]["used"])
+
     def test_mid_cycle_anchor_edit_marks_the_balance_unknown(self):
         plan = {"family": "vercel", "id": "team", "plan_id": "vercel.token-pass-basic",
                 "plan_effective_from": "2026-12-01", "billing_arrangement": "subscription",

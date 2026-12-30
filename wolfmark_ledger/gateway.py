@@ -79,11 +79,15 @@ def resolve(row, accounts, meters):
         anchor, upgraded = membership.metered_anchor(plan)
         override = membership.active_override(plan, row["ts"]) or {}
         anchor = (override.get("billing_cycle") or {}).get("anchor_day") or anchor
-        if key not in meters or meters[key].anchor != anchor:
+        # Only a real transition of an existing meter can strand usage: a
+        # freshly created meter has nothing replayed to discard, so a
+        # price-only override (anchor unchanged) never marks it unknown.
+        transitioned = key in meters and meters[key].anchor != anchor
+        if key not in meters or transitioned:
             meter = token_pass.TokenPass(key[1], start, anchor_day=anchor, upgraded=upgraded)
             meters[key] = meter
             override_from = membership._epoch(override.get("effective_from"))
-            if override_from is not None:
+            if transitioned and override_from is not None:
                 cycle_start = membership._epoch(
                     membership.cycle_bounds({"billing_cycle": {"anchor_day": anchor}},
                                             at=row["ts"])["start"])
