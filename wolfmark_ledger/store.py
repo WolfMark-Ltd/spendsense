@@ -907,10 +907,6 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
             ),
         )
         inserted = cur.rowcount > 0
-        if not inserted and (record.get("funding") is not None or record.get("debit_usd") is not None):
-            _late_billing(conn, record)
-        conn.commit()
-
         if not inserted and record.get("outcome") == "ok" and int(record.get("total_tokens") or 0) > 0:
             # A duplicate callback may carry the final usage after an earlier
             # missing-usage/error attempt with the same request id. F131: the
@@ -918,7 +914,7 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
             # carry no usage (verified against the installed dispatcher), so
             # the replaced row held zero tokens. If Hermes ever reports
             # partial usage on errors, revisit: error tokens would need
-            # adding, not replacing. Billing evidence was merged above.
+            # adding, not replacing. Billing evidence is merged below.
             conn.execute(
                 """
                 UPDATE calls SET
@@ -952,7 +948,6 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     record["event_id"],
                 ),
             )
-            conn.commit()
         elif not inserted and record.get("outcome") != "ok":
             conn.execute(
                 """
@@ -977,7 +972,12 @@ def record(record: dict[str, Any], path: Optional[Path | str] = None,
                     int(record.get("api_call_count") or 0),
                 ),
             )
-            conn.commit()
+
+        # Upgrade the scope first, then merge against the accepted identity
+        # in this same transaction. Successful rows retain their scope guard.
+        if not inserted and (record.get("funding") is not None or record.get("debit_usd") is not None):
+            _late_billing(conn, record)
+        conn.commit()
 
         _INSERTS_SINCE_PRUNE += 1
         if _INSERTS_SINCE_PRUNE >= PRUNE_EVERY:

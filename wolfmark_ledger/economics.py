@@ -140,7 +140,7 @@ def _split_window_expenditure(account: Mapping[str, Any], plans: Mapping[str, An
         # to allocate. An active but unpriced plan still propagates a gap.
         if dated and not mem.plan_at(account, midpoint).get("plan_id"):
             continue
-        if dated and route_store and mstore.account_route_arrangement(
+        if dated and route_store and mstore.metered_arrangement(
                 account, route_store, midpoint) != "subscription":
             continue
         fee = mem.resolve_fee(account, plans, midpoint)
@@ -1342,10 +1342,10 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
                 "calls": 0, "priced_tokens": 0, "unpriced_tokens": 0})
             if detail:
                 entry["account_id"] = detail["account_id"]
-                if priced["expenditure_usd"] is None:
-                    entry["missing_spend"] = True
-                else:
-                    entry["spend"] = entry.get("spend", 0) + priced["expenditure_usd"]
+                # Match gateway.summary: the usage total includes all priced
+                # calls, but savings need both sides of each comparison.
+                if priced["list_usd"] is not None and priced["expenditure_usd"] is not None:
+                    entry["gross"] = entry.get("gross", 0) + priced["list_usd"] - priced["expenditure_usd"]
             entry["tokens"] += priced["_tokens"]
             entry["calls"] += 1
             if priced["list_usd"] is not None:
@@ -1434,8 +1434,7 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
                 continue
             fees_by_currency[currency] = round(fees_by_currency.get(currency, 0.0) + monthly, 6)
         usage_total = 0.0
-        gateway_spend = 0.0
-        missing_spend = False
+        comparable = []
         usage_calls = 0
         priced_tokens = 0
         total_tokens = 0
@@ -1463,8 +1462,10 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
                 account_entries = [item for (route, entry_aid), item in bucket.items()
                                    if route in routes and entry_aid in ("", aid)]
             for entry in account_entries:
-                gateway_spend += entry.get("spend", 0)
-                missing_spend |= bool(entry.get("missing_spend"))
+                if "gross" in entry:
+                    comparable.append(entry["gross"])
+                elif not entry.get("account_id") and entry["has_value"]:
+                    comparable.append(entry["list_usd"])
                 if entry["has_value"]:
                     usage_total += entry["list_usd"]
                 if entry["unpriced_tokens"]:
@@ -1535,8 +1536,8 @@ def _build_trend(accounts: list[Mapping[str, Any]], plans: Mapping[str, Any],
         if usage_value is None and total_tokens and not priced_tokens:
             difference_notes.append("Usage in this month has no published price.")
         if not unknown_fees and not ownership_transition and usage_value is not None and fees_usd is not None:
-            if not missing_spend:
-                difference = round(usage_value - gateway_spend - fees_usd, 6)
+            if comparable or not usage_calls:
+                difference = round(sum(comparable) - fees_usd, 6)
         if mixed_pricing:
             difference_notes.append(
                 f"Only {coverage * 100:.1f}% of this month's attributed usage is priced; "

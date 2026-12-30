@@ -6938,7 +6938,9 @@ function GatewayFigures({ entry, t }) {
     entry.allowance_usd != null ? t('gatewayUsed') + ' ' + amount(entry.allowance_usd) : null,
     moat && entry.gross_usd != null ? t('gatewayGross') + ' ' + amount(entry.gross_usd) : null,
     ...(entry.windows || []).map(w => (w.label === 'Monthly' ? t('gatewayMonthly') : w.label) +
-      ' ' + amount(w.used ?? w.known_used) + ' / ' + amount(w.limit) + ' ↻ ' + new Date(w.reset_at * 1000).toLocaleString())
+      ' ' + amount(w.used ?? w.known_used) +
+      (w.used == null ? ' · ' + t('gatewayLimit') + ' ' : ' / ') + amount(w.limit) +
+      ' ↻ ' + new Date(w.reset_at * 1000).toLocaleString())
   ]
   return jsx('div', { className: 'wm-method', children: parts.filter(Boolean).join(' · ') })
 }
@@ -7079,7 +7081,7 @@ function EconomicsAccountRow({ row, t, onOpenFx }) {
       children: difference == null ? (row.metering ? '—' : econStatusLabel(t, row.status))
         : row.metering ? t('gatewayNet') + ' ' + analyticMoney(difference) : analyticMoney(difference) }),
     jsxs('td', { children: [
-      jsx('div', { children: econCoverageLabel(t, usage) }),
+      jsx('div', { children: (row.metering ? t('apiEquivalent') + ' · ' : '') + econCoverageLabel(t, usage) }),
       row.metering ? null : jsx('div', { className: 'wm-econ-dim', children: econStatusLabel(t, row.status) })
     ] })
   ] })
@@ -18340,7 +18342,7 @@ const I18N = {
     aboutFaqExpenditureA: 'API Expenditure is SpendSense’s estimate of actual spend: recorded provider debits first, otherwise the provider’s own rates, then the catalogue rate. Usage a paid membership already covers carries no expenditure — its value stays in the API Equivalent figure. Calls with no spend evidence are left out rather than guessed.',
     gatewaySpend: 'Expenditure', gatewayUsed: 'Allowance used', gatewayGross: 'Gross saving',
     gatewayNet: 'Net', gatewayStale: 'Stale member rate', gatewayMissing: 'Member rate unavailable',
-    gatewayMonthly: 'Monthly',
+    gatewayMonthly: 'Monthly', gatewayLimit: 'Limit',
     aboutFaqGateways: 'MOAT charges personal credits. A reported debit takes priority over member rates. Missing rates fall back to a catalogue estimate where available. MOAT estimates use the request start time when available. Gross saving compares catalogue value with credit use for calls with both figures. Net saving also deducts the fee allocated to the period. Top-ups are never added again. Token Pass usage is shown in shared allowance dollars, weighted by model. Basic resets five hours after first use. DeepSeek consumes off-peak value even at peak times. Totals include the calls we can price. An unpriced call can affect the remaining allowance. Other team usage, surcharges and paid fallback may be missing.',
     aboutFaqExpenditureA2: 'The basis varies by call. A provider-reported debit is a confirmed per-call charge. Amounts priced from the provider’s own rates or the catalogue are rate-based valuations: promotional credits, prepaid balances, discounts and other unrecorded billing terms can make cash paid differ. When a cache price is missing, SpendSense estimates that component at the input rate. Subscription fees are saved declarations of what you recorded paying, not confirmed payments.',
     aboutFaqBenefitQ: 'What is the difference between cache-read benefit and savings?',
@@ -20237,7 +20239,7 @@ const I18N = {
     aboutFaqExpenditureA: 'API 支出是 SpendSense 对实际支出的估计：优先采用已记录的服务商扣费，其次服务商自身费率，再次为目录价。付费会员已覆盖的用量不产生支出，其价值保留在 API 等值中。没有支出证据的调用会被略去，而不会猜测。',
     gatewaySpend: '支出', gatewayUsed: '已用额度', gatewayGross: '节省总额',
     gatewayNet: '净额', gatewayStale: '会员费率已过期', gatewayMissing: '缺少会员费率',
-    gatewayMonthly: '每月',
+    gatewayMonthly: '每月', gatewayLimit: '上限',
     aboutFaqGateways: 'MOAT 使用个人余额。优先采用服务商报告的扣款，其次是会员费率，缺失时尽可能按目录价估算。MOAT 估算优先使用请求开始时间。节省总额按同时有目录价值和余额消耗的调用计算，净额另扣本期会员费，充值不会重复计费。Token Pass 按模型折算共享额度。基础版自首次使用起五小时重置。DeepSeek 始终按非高峰价消耗额度。合计涵盖可计价的调用。无法计价的调用也可能消耗额度。团队其他用量、附加费或付费回退可能未记录。',
     aboutFaqExpenditureA2: '不同调用的计价依据不同。服务商报告的扣费是已确认的逐次费用。按服务商自身费率或目录价计算的金额是基于费率的估值：促销额度、预付余额、折扣及其他未记录的计费条款可能使实际支付的现金不同。如缺少缓存价格，SpendSense 会按输入费率估算该部分费用。订阅费用是您记录的应付金额声明，并非已确认付款。',
     aboutFaqBenefitQ: '缓存读取收益和节省有什么区别？',

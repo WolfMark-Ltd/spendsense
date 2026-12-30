@@ -118,6 +118,8 @@ class GatewayAccounting(unittest.TestCase):
         self.assertTrue(bill["evidence"]["credits_consumed"]["partial"])
         section = digest._spending_section(digest.STRINGS["en"], "Today", bill, True, 2)
         self.assertEqual(section["lines"][2]["value"], "$0.07")
+        self.assertIn("$0.07 · Limit $1.00", str(section))
+        self.assertNotIn("$0.07 /", str(section))
 
     def test_unpriced_call_keeps_known_spend_and_comparable_savings(self):
         self.select("commandcode-moat", "commandcode.moat-monthly")
@@ -129,6 +131,60 @@ class GatewayAccounting(unittest.TestCase):
         self.assertAlmostEqual(detail["gross_usd"], .10)
         self.assertTrue(detail["spend_partial"])
         self.assertTrue(detail["gross_partial"])
+        econ = economics.build_economics_report(**self.options, membership_path=self.path,
+                                               data_dir=self.root, fx_file=self.root / "fx.json")
+        month = next(m for m in econ["trend"]["months"] if m["month"] == "2026-12")
+        self.assertAlmostEqual(month["difference_usd"] + month["fees_usd"], .10)
+
+    def test_first_subscription_setup_honours_earlier_start(self):
+        from wolfmark_ledger import membership_store as ms
+        account = self.cards["vercel"]
+        saved = ms.set_account_arrangement(account["id"], "subscription", if_rev=account["rev"],
+            if_route_rev=ms.entitlement_revision({}, account["route_slugs"]), path=self.path, at=NOW-60)
+        membership_api.save_payload(account["id"], dict(saved["account"],
+            plan_id="vercel.token-pass-basic", plan_effective_from="2026-12-20"), path=self.path)
+        for day in (19, 20, 29):
+            self.add(str(day), "vercel", "zai/glm-5.3", ts=membership._epoch(f"2026-12-{day}"))
+        detail = self.report()["billing"]["memberships"][account["id"]]
+        self.assertEqual(detail["calls"], 2)
+        self.assertEqual(detail["spend_usd"], 0)
+        econ = economics.build_economics_report(**self.options, membership_path=self.path,
+                                               data_dir=self.root, fx_file=self.root / "fx.json")
+        team = next(a for a in econ["accounts"] if a["family"] == "vercel")
+        self.assertGreater(team["window_expenditure_usd"], 1.5)
+
+    def test_anchor_expiry_never_refreshes_a_mid_cycle_wallet(self):
+        plan = dict(family="vercel", id="team", plan_id="vercel.token-pass-basic",
+                    plan_effective_from="2026-12-01", billing_arrangement="subscription",
+                    fee_overrides=[dict(id="a", effective_from="2026-12-15", effective_to="2026-12-30",
+                                        billing_cycle={"anchor_day": 15})])
+        row = dict(provider="vercel", model="amazon/ergo-1.0", input_tokens=5_000_000)
+        for expiry in ("2026-12-30", "2027-01-01"):
+            plan["fee_overrides"][0]["effective_to"] = expiry
+            meters = {}
+            def request(day):
+                return gateway.resolve(dict(row, ts=membership._epoch(day)), [plan], meters)
+            for day in range(24, 29):
+                self.assertEqual(request(f"2026-12-{day}")["route"], "included")
+            if expiry == "2026-12-30":
+                self.assertEqual(request(expiry)["route"], "unknown")
+            self.assertEqual(request("2027-01-01")["route"], "included")
+
+    def test_upgrade_enriches_scope_and_billing_together(self):
+        self.add("upgrade-scope", outcome="error", session_id="", input_tokens=0, total_tokens=0)
+        success = dict(event_id="upgrade-scope", ts=NOW-1, outcome="ok", model=FLASH,
+                       provider="commandcode-moat", session_id="s", task_id="t", turn_id="u",
+                       input_tokens=10, total_tokens=10, funding="credits", debit_usd=.12)
+        with patch("wolfmark_ledger.store.time.time", return_value=NOW):
+            self.assertFalse(store.record(success, path=self.db))
+            self.assertFalse(store.record(dict(success, session_id="other", debit_usd=.99), path=self.db))
+        conn = store.connect_reader(self.db)
+        try:
+            self.assertEqual(tuple(conn.execute(
+                "SELECT session_id, total_tokens, funding, debit_usd FROM calls").fetchone()),
+                ("s", 10, "credits", .12))
+        finally:
+            conn.close()
 
     def test_endpoint_evidence_only(self):
         for path in ("inference", "inference/v1", "inference/v1/chat/completions"):

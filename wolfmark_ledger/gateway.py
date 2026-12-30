@@ -1,5 +1,6 @@
 """Per-call funding evidence, resolved before report, project or session filters."""
 from datetime import datetime, timezone
+from math import inf, nextafter
 from pathlib import Path
 
 from . import membership, membership_store, token_pass
@@ -46,7 +47,7 @@ def replay_accounts(snapshot):
 
 
 def _subscribed(account, at):
-    return membership_store.account_route_arrangement(
+    return membership_store.metered_arrangement(
         account, account.get("_route_store") or {}, at) == "subscription"
 
 
@@ -67,6 +68,18 @@ def _plan(accounts, family, row):
 def request_time(row):
     started = row.get("started_at")
     return started if isinstance(started, (float, int)) and 0 < started <= row["ts"] else row["ts"]
+
+
+def _anchor_since(plan, at, anchor):
+    """Find the last actual anchor change, including expiry to an older override."""
+    base, _ = membership.metered_anchor(plan)
+    boundaries = {membership._epoch(item.get(field)) for item in plan.get("fee_overrides", [])
+                  for field in ("effective_from", "effective_to")}
+    for boundary in sorted((b for b in boundaries if b is not None and b <= at), reverse=True):
+        previous = membership.active_override(plan, nextafter(boundary, -inf)) or {}
+        if ((previous.get("billing_cycle") or {}).get("anchor_day") or base) != anchor:
+            return boundary
+    return None
 
 
 def resolve(row, accounts, meters):
@@ -99,7 +112,7 @@ def resolve(row, accounts, meters):
         if key not in meters or transitioned:
             meter = token_pass.TokenPass(key[1], start, anchor_day=anchor, upgraded=upgraded)
             meters[key] = meter
-            override_from = membership._epoch(override.get("effective_from"))
+            override_from = _anchor_since(plan, row["ts"], anchor) if transitioned else None
             if transitioned and override_from is not None:
                 cycle_start = membership._epoch(
                     membership.cycle_bounds({"billing_cycle": {"anchor_day": anchor}},

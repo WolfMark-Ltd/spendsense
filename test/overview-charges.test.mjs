@@ -108,7 +108,8 @@ test('Gateway figures separate dated plans and show available usage without qual
   const root = ReactDOMClient.createRoot(container)
   roots.push(root)
   const generations = [
-    { plan_id: 'vercel.token-pass-basic', effective_from: '2026-12-01', allowance_usd: 0.35, allowance_partial: true },
+    { plan_id: 'vercel.token-pass-basic', effective_from: '2026-12-01', allowance_usd: 0.35, allowance_partial: true,
+      windows: [{ label: '5h', used: null, known_used: 0.35, limit: 1, reset_at: 1800000000 }] },
     { plan_id: 'vercel.token-pass-plus', effective_from: '2026-12-25', allowance_usd: 1 }
   ]
   await React.act(async () => root.render(React.createElement(T.GatewayFigures, {
@@ -117,7 +118,8 @@ test('Gateway figures separate dated plans and show available usage without qual
   const rows = [...container.querySelectorAll('.wm-method')].map(row => flat(row.textContent))
   assert.equal(rows.length, 2)
   assert.match(rows[0], /Basic.*2026-12-01/)
-  assert.match(rows[0], /\$0\.35/)
+  assert.match(rows[0], /5h \$0\.350 · Limit \$1/)
+  assert.doesNotMatch(rows[0], /\$0\.350 \//)
   assert.match(rows[1], /Plus.*2026-12-25/)
   assert.doesNotMatch(rows.join(" "), /Partial|Unknown|Not recorded|estimated|≥|≈/i)
 })

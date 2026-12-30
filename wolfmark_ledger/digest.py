@@ -97,6 +97,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "label_metered": "API expenditure",
         "label_incremental": "Extra cash (incremental) spending",
         "label_credits": "Credits consumed",
+        "gateway_limit": "Limit",
         "label_unvalued": "Unclassified calls",
         "label_unknown_arrangement": "Calls with unknown billing arrangement",
         "label_unpriced_calls": "Unpriced calls",
@@ -239,6 +240,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "label_metered": "API 支出",
         "label_incremental": "额外现金（增量）支出",
         "label_credits": "消耗点数",
+        "gateway_limit": "上限",
         "label_unvalued": "未分类调用",
         "label_unknown_arrangement": "计费方式未知的调用",
         "label_unpriced_calls": "未定价调用",
@@ -634,8 +636,9 @@ def _spending_section(S: Mapping[str, str], window_label: str,
         lines.append({"label": f"{name} · {S['label_metered']}", "value": amount})
         for window in detail.get("windows", []):
             used = stated(window["used"] if window["used"] is not None else window.get("known_used"))
+            separator = " / " if window["used"] is not None else f" · {S['gateway_limit']} "
             lines.append({"label": f"{name} · {window['label']}",
-                          "value": f"{used} / {stated(window['limit'])}"})
+                          "value": used + separator + stated(window["limit"])})
     if (lines[1]["value"] == S["unknown"]
             or incremental.get("basis") == "unknown") and not partial:
         notes.append(S["note_cash_unknown"])

@@ -470,6 +470,26 @@ def account_route_arrangement(account: Mapping[str, Any], route_store: Mapping[s
     return next(iter(arrangements)) if len(arrangements) == 1 else "mixed" if arrangements else mem.billing_arrangement(account)
 
 
+def metered_arrangement(account, route_store, at):
+    """First setup can date a metered plan before the editor was opened."""
+    arrangement = account_route_arrangement(account, route_store, at)
+    if arrangement != "unconfirmed" or not account.get("plan_effective_from"):
+        return arrangement
+    if mem.plan_at(account, at).get("plan_id") not in mem.METERED_PLANS:
+        return arrangement
+    # Infer only the original unconfirmed baseline leading directly into
+    # subscription. Explicit PAYG, cancellation and stale ownership win.
+    slugs = account.get("route_slugs") or []
+    for slug in slugs:
+        entry = (route_store.get("routes") or {}).get(slug.strip().lower())
+        if not entry or not _route_revision_at(entry, at).get("baseline"):
+            return arrangement
+        first = min(entry["history"], key=lambda r: mem._epoch(r["effective_from"]), default=None)
+        if not first or first["arrangement"] != "subscription":
+            return arrangement
+    return "subscription" if slugs else arrangement
+
+
 def set_account_arrangement(account_id: str, arrangement: str, *, if_rev: str,
                             if_route_rev: str, owner_account_id: str | None = None,
                             path: Optional[Path | str] = None,
