@@ -156,6 +156,17 @@ def account_card(account: Mapping[str, Any], catalogue: Mapping[str, Any],
     published: the pane must be able to tell "Hermes has no reading for this
     route" from "the read failed" without guessing, and neither is zero usage.
     """
+    family = str(account.get("family") or "")
+    # A Nous Portal reading has no verifiable account identity and the
+    # same default slot can be an API-key membership, so it is never
+    # attached to a membership card: accounts_payload publishes it
+    # separately as the active profile's Portal balance. Only the
+    # usage-window marker survives, so the card does not claim that no
+    # windows exist while the Portal reading shows a large-model one.
+    nous_window = bool(snapshot and discovery.canonical_provider(family) == "nous"
+                       and snapshot.get("usage_window"))
+    if discovery.canonical_provider(family) == "nous":
+        snapshot = None
     custom = mem.custom_plan_view(account)
     selection = mem.plan_at(account, at)
     selected_id = str(selection.get("plan_id") or "")
@@ -180,7 +191,8 @@ def account_card(account: Mapping[str, Any], catalogue: Mapping[str, Any],
                              "billing_cycle": None,
                              "source": "free_tier" if known_free else "none"}}
     quota = mem.quota_view(account, native, plan if arrangement in {"subscription", "free_tier"} else None, at=at)
-    family = str(account.get("family") or "")
+    if nous_window:
+        quota = {**quota, "provider_usage_window": True}
     # Nous Portal OAuth uses its Hermes subscription; separate API keys use
     # metered credits. An account slot does not establish which credential it has.
     eligible, excluded = mem.selectable_plans(catalogue, family, requires_api=family != "nous")
@@ -283,10 +295,21 @@ def accounts_payload(*, native: bool = False, path: Optional[Path | str] = None,
     cards = [account_card(a, book, snapshots.get(str(a.get("family") or "")), at=at,
                           probe=probes.get(str(a.get("family") or "")))
              for a in resolved.get("accounts", [])]
+    # The Portal reading belongs to the active profile, not to any one
+    # membership: published once, unattributed, with its own freshness.
+    portal_snapshot = next((snap for fam, snap in snapshots.items()
+                            if discovery.canonical_provider(str(fam)) == "nous" and snap), None)
+    portal_view = mem.native_usage(portal_snapshot, None, at=at) if portal_snapshot else None
+    nous_portal = ({"state": portal_view["state"], "details": portal_view["details"],
+                    "source": portal_view["source"], "age_seconds": portal_view["age_seconds"],
+                    "usage_window": portal_view["usage_window"],
+                    "fetched_at": portal_snapshot.get("fetched_at")}
+                   if portal_view else None)
     return {
         "ok": True,
         "catalogue_version": book.get("catalogue_version"),
         "accounts": cards,
+        "nous_portal": nous_portal,
         "membership_store": data["membership_store"],
         "seat_store": data["seat_store"],
         "entitlement_store": data["entitlement_store"],

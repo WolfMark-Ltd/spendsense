@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spendsense'
-const PLUGIN_VERSION = '0.7.10'
+const PLUGIN_VERSION = '0.7.11'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 6
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -8723,6 +8723,10 @@ function AboutPage() {
           jsx('summary', { children: t('aboutFaqPricingQ') }),
           jsx('p', { children: t('aboutFaqPricingA') })
         ] }),
+        jsxs('details', { id: 'about-faq-nous', className: 'wm-about-faq', children: [
+          jsx('summary', { children: t('aboutFaqNousQ') }),
+          jsx('p', { children: t('aboutFaqNousA') })
+        ] }),
         jsxs('details', { id: 'about-faq-storage', className: 'wm-about-faq', children: [
           jsx('summary', { children: t('aboutFaqStorageQ') }),
           jsx('p', { children: t('aboutFaqStorageA1') }),
@@ -9874,7 +9878,7 @@ function membershipQuery(native = false, identity = membershipIdentityNow(),
       // `at` is when this answer arrived: the reading's age only stays true
       // while it is measured from the answer, not from when the server priced it.
       return { identity, generation, read, at: Date.now(), accounts, store: result.store || null,
-               notes: Array.isArray(result.notes) ? result.notes : [] }
+               notes: Array.isArray(result.notes) ? result.notes : [], nous_portal: result.nous_portal || null }
     },
     retry: false, staleTime: 5_000
   }
@@ -10127,8 +10131,12 @@ function quotaRows(account, now = Date.now(), t = needsAttentionEn, context = {}
     const used = raw === null || raw === undefined || raw === '' || !Number.isFinite(Number(raw))
       ? null : Number(raw)
     const fromManual = window.used_percent_from === 'manual'
-    const state = window.state || 'no_data'
     const bases = Array.isArray(window.basis) ? window.basis : []
+    // The caller's recalculated reading state wins over the fetch-time
+    // state for provider-backed rows: a reading held past the stale
+    // limit is stale on its row and card, not only in the summary.
+    const state = (bases.includes('provider_reported') && context.readState === 'stale')
+      ? 'stale' : (window.state || 'no_data')
     let reading
     if (used !== null) {
       reading = t('memQuotaUsed', Math.round(used), fromManual)
@@ -10151,7 +10159,8 @@ function quotaRows(account, now = Date.now(), t = needsAttentionEn, context = {}
       id: window.id, rowKey: window.row_key || window.id, ambiguousId: !!window.ambiguous_id,
       label: isAccountMark ? t('memScopeAccount') : (window.label || window.id),
       scope: window.scope || 'account', accountMark: isAccountMark,
-      reading, source, reset, state, basis: bases, providerState: quota.provider_state,
+      reading, source, reset, state, basis: bases,
+      providerState: state === 'stale' && bases.includes('provider_reported') ? 'stale' : quota.provider_state,
       conflict: !!window.conflict,
       manual: window.manual || null,
       stateLabel: state === 'live' ? t('memQuotaLive') : state === 'stale' ? t('memQuotaStale')
@@ -10176,11 +10185,19 @@ function allowanceReadState(account, context = {}) {
   const t = context.t || needsAttentionEn
   const quota = account?.quota || {}
   const probe = account?.native_probe || null
-  const provider = String(quota.provider_state || quota.state || account?.native_state || 'absent')
+  let provider = String(quota.provider_state || quota.state || account?.native_state || 'absent')
+  // Freshness is a clock fact, not a fetch fact: a reading the pane has
+  // held past the backend's stale limit is stale even though the fetch
+  // that produced it was live. 900 s mirrors membership.NATIVE_STALE_SECONDS.
+  const heldAge = providerAgeSeconds(quota, context.readAt, context.now ?? Date.now())
+  if (provider === 'live' && heldAge !== null && heldAge > 900) provider = 'stale'
   const windows = Array.isArray(quota.windows) ? quota.windows : []
   const reported = windows.filter(window =>
     Array.isArray(window?.basis) && window.basis.includes('provider_reported'))
-  if (reported.length) {
+  // A details-only reading (Nous Portal's bounded view publishes rendered
+  // lines, no windows) is still a reading Hermes gave: reported, not absent.
+  const details = Array.isArray(quota.provider_details) ? quota.provider_details : []
+  if (reported.length || (details.length && (provider === 'live' || provider === 'stale'))) {
     const stale = provider === 'stale' || reported.some(window => window.state === 'stale')
     return { state: stale ? 'stale' : 'reported', provider }
   }
@@ -10251,8 +10268,15 @@ function membershipReadingStatus(rows, t = needsAttentionEn, context = null) {
     // read, a read that failed, and a read nobody has asked for yet are three
     // different situations, and none of them is zero usage.
     const read = context?.account
-      ? allowanceReadState(context.account, { native: !!context.native, t })
+      ? allowanceReadState(context.account, { native: !!context.native, t, now: context.now, readAt: context.readAt })
       : null
+    // A details-only reading (Nous Portal) has no window rows but is a
+    // reading all the same: the chip says so instead of "unreported".
+    if (read && (read.state === 'reported' || read.state === 'stale')) {
+      return read.state === 'stale'
+        ? { state: 'stale', label: t('memAllowanceStale') }
+        : { state: 'reported', label: t('memAllowanceReported') }
+    }
     // Only a read Hermes could not do, or one that failed, changes the chip.
     // "Nothing asked for yet" and "asked, nothing reported" keep the existing
     // Unreported vocabulary; the group note says which it was.
@@ -10718,10 +10742,19 @@ function membershipSummary(accounts) {
  * A route Hermes cannot read and a read that failed are counted apart, and
  * neither is folded into "Needs attention" (which is about plan setup).
  */
-function membershipReadingHealth(accounts, native, t = needsAttentionEn) {
-  const health = { reported: 0, stale: 0, noReading: 0, unattempted: 0, failed: 0, total: 0 }
+function membershipReadingHealth(accounts, native, t = needsAttentionEn, portal = null, readAt = null, now = null) {
+  const health = { reported: 0, stale: 0, noReading: 0, unattempted: 0, failed: 0, total: 0, portalState: null }
+  // The Portal reading belongs to the profile, not to the Nous
+  // membership: when one exists it answers for that family here, so the
+  // membership is not also counted as having no reading.
+  const portalDetails = Array.isArray(portal?.details) ? portal.details : []
+  if (portalDetails.length) {
+    const age = providerAgeSeconds(portal, readAt, now ?? Date.now())
+    health.portalState = (portal.state !== 'live' || (age !== null && age > 900)) ? 'stale' : 'reported'
+  }
   for (const account of Array.isArray(accounts) ? accounts : []) {
-    const state = allowanceReadState(account, { native: !!native, t }).state
+    if (portalDetails.length && String(account?.family || '').toLowerCase() === 'nous') continue
+    const state = allowanceReadState(account, { native: !!native, t, now, readAt }).state
     health.total += 1
     if (state === 'reported') health.reported += 1
     else if (state === 'stale') health.stale += 1
@@ -10734,11 +10767,16 @@ function membershipReadingHealth(accounts, native, t = needsAttentionEn) {
 
 /** The plain-English provider reading summary, as parts that wrap as units. */
 function readingHealthParts(health, t = needsAttentionEn) {
-  if (!health || !health.total) return []
-  const parts = [t('memReadingHealthReported', health.reported)]
-  if (health.noReading) parts.push(t('memReadingHealthNoReading', health.noReading))
-  if (health.unattempted) parts.push(t('memReadingHealthUnattempted', health.unattempted))
-  if (health.stale) parts.push(t('memReadingHealthStale', health.stale))
+  if (!health) return []
+  const parts = []
+  if (health.total) {
+    parts.push(t('memReadingHealthReported', health.reported))
+    if (health.noReading) parts.push(t('memReadingHealthNoReading', health.noReading))
+    if (health.unattempted) parts.push(t('memReadingHealthUnattempted', health.unattempted))
+    if (health.stale) parts.push(t('memReadingHealthStale', health.stale))
+  }
+  if (health.portalState === 'reported') parts.push(t('memReadingHealthPortalReported'))
+  if (health.portalState === 'stale') parts.push(t('memReadingHealthPortalStale'))
   // The failed count is rendered as its own chip: it is the one part the reader
   // must act on, and colouring the whole sentence made ordinary text look like
   // a warning in the light theme.
@@ -11137,9 +11175,9 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
   const rawEntitlementDraft = useValue($membershipEntitlementDraft)
   // Why this account has or has not a provider reading travels with the rows,
   // so the row chip, the window rows and the note all say the same thing.
-  const read = allowanceReadState(account, { native: !!native, t })
+  const read = allowanceReadState(account, { native: !!native, t, now, readAt })
   const rows = quotaRows(account, now, t, { readState: read.state })
-  const readingStatus = membershipReadingStatus(rows, t, { account, native: !!native })
+  const readingStatus = membershipReadingStatus(rows, t, { account, native: !!native, now, readAt })
   // The page explains the Hermes data limitation once. A card repeats only the
   // states the reader must act on, never the normal limitation again.
   const readNoteKey = ['failed', 'stale', 'unverified'].includes(read.state) ? allowanceReadNoteKey(read.state) : ''
@@ -11563,6 +11601,11 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
       children: t(readNoteKey) }) : null,
     readAge ? jsx('p', { className: 'wm-note wm-reading-note', 'data-reading-age': 'true',
       children: readAge }) : null,
+    (read.state === 'reported' && (account?.quota?.provider_details || []).length)
+      ? jsxs('ul', { className: 'wm-quota wm-provider-details', 'data-provider-details': 'true',
+          children: account.quota.provider_details.map((line, i) =>
+            jsx('li', { children: String(line) }, `pd${i}`)) })
+      : null,
     rows.length
       ? jsxs('ul', { className: 'wm-quota', children: rows.map(row => jsxs('li', { 'data-window': row.id, 'data-state': row.state, children: [
           jsxs('div', { className: 'wm-quota-head', children: [
@@ -11598,7 +11641,12 @@ function MembershipCard({ account, accounts, plans, busy, onAction, draft, saveF
             ? exhaustionForm : null
         ] }, row.rowKey)) })
       : jsxs('div', { className: 'wm-quota-empty', children: [
-          jsx('p', { className: 'wm-note', children: t('memNoWindows') }),
+          // A usage-window Portal reading does publish windows (the
+          // large-model one lives in the profile's Portal balance), so
+          // the empty text must not contradict it.
+          account?.quota?.provider_usage_window
+            ? null
+            : jsx('p', { className: 'wm-note', children: t('memNoWindows') }),
           jsx(ProductButton, { type: 'button', className: 'wm-button', 'data-action': 'exhaust-account',
             disabled: !!busy,
             'aria-expanded': exhaustionDraft?.scope_kind === 'account',
@@ -11686,6 +11734,29 @@ function membershipReadFailures(accounts) {
   return { failed: failed.length, missing: missing.length, total: list.length }
 }
 
+/** The active profile's Nous Portal balance, shown once and attributed
+ * to no membership: Hermes cannot yet say which Portal account it read. */
+function NousPortalBalance({ portal, readAt }) {
+  const t = usePluginI18n(ID)
+  const now = useValue($membershipClock)
+  const details = Array.isArray(portal?.details) ? portal.details : []
+  if (!portal || !details.length) return null
+  const age = providerAgeSeconds(portal, readAt, now)
+  const stale = portal.state !== 'live' || (age !== null && age > 900)
+  const ageText = readingAgeText({ age_seconds: age }, t)
+  return jsxs('section', { className: 'wm-nous-portal', 'data-nous-portal': 'true',
+    'data-state': stale ? 'stale' : 'reported', children: [
+      jsxs('div', { className: 'wm-quota-head', children: [
+        jsx('span', { className: 'wm-quota-label', children: membershipFriendlyProvider('nous', t) }),
+        jsx('span', { className: 'wm-chip', 'data-state': stale ? 'stale' : 'live',
+          children: stale ? t('memAllowanceStale') : t('memAllowanceReported') })
+      ] }),
+      ageText ? jsx('p', { className: 'wm-note', children: ageText }) : null,
+      stale ? null
+        : jsxs('ul', { className: 'wm-quota wm-provider-details', children:
+            details.map((line, i) => jsx('li', { children: String(line) }, `np${i}`)) })
+    ] })
+}
 function MembershipsPage() {
   // The identity is reactive. Switching gateway or profile selects another
   // cache. Re-activating the same pair keeps the list and refreshes it.
@@ -11693,6 +11764,9 @@ function MembershipsPage() {
   const identity = useValue($membershipIdentity)
   const plans = useQuery(membershipPlansQuery(identity))
   const native = useValue($membershipNative)
+  // Subscribed so the reading summary ages on the same clock as the
+  // Portal panel and the cards, instead of only when data changes.
+  const now = useValue($membershipClock)
   const attentionOnly = useValue($membershipAttentionOnly)
   const accounts = useQuery(membershipQuery(native, identity))
   const weather = useQuery(weatherQuery(identity, native))
@@ -11755,7 +11829,8 @@ function MembershipsPage() {
     if (accounts.data.read !== watermark) return
     $membershipSnapshot.set({
       identity: dataId, readActivation: identity, accounts: accounts.data.accounts, at: accounts.data.at,
-      store: accounts.data.store, notes: accounts.data.notes
+      store: accounts.data.store, notes: accounts.data.notes,
+      nousPortal: accounts.data.nous_portal || null
     })
     // retainedStore: opening the store gate does not change the cached body,
     // and this copy is what the pane renders.
@@ -11774,7 +11849,7 @@ function MembershipsPage() {
   const attentionIds = new Set(attention.map(item => item.account.id))
   // F83: provider-reading health is its own statement, so a failed read can
   // never sit behind a summary that reads "Needs attention 0".
-  const health = membershipReadingHealth(list, native, t)
+  const health = membershipReadingHealth(list, native, t, current?.nousPortal, current?.at, now)
   const displayed = attentionOnly ? list.filter(account => attentionIds.has(account.id)) : list
   const jumpToAccount = account => {
     try {
@@ -11862,7 +11937,7 @@ function MembershipsPage() {
           const dataId = membershipDataIdentity(captured)
           if (payload.read === (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) {
             $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
-                                      at: payload.at, store: payload.store, notes: payload.notes })
+                                      at: payload.at, store: payload.store, notes: payload.notes, nousPortal: payload.nous_portal || null })
           }
           setMembershipNotice(captured, 'good', t('memSaved'), operation, key)
         }
@@ -12011,7 +12086,7 @@ function MembershipsPage() {
       if (!membershipOperationCurrent(captured, operation)) return
       if (Array.isArray(result?.accounts)) {
         $membershipSnapshot.set({ identity: membershipDataIdentity(captured), readActivation: captured, accounts: result.accounts, at: Date.now(),
-                                  store: result.store || null, notes: result.notes || [] })
+                                  store: result.store || null, notes: result.notes || [], nousPortal: result.nous_portal || null })
       }
       const inventoryDown = result?.native_inventory === 'unavailable'
       const summary = inventoryDown ? t('memErrDiscoveryUnavailable')
@@ -12029,7 +12104,7 @@ function MembershipsPage() {
           return
         }
         $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
-                                  at: payload.at, store: payload.store, notes: payload.notes })
+                                  at: payload.at, store: payload.store, notes: payload.notes, nousPortal: payload.nous_portal || null })
         setMembershipNotice(captured, inventoryDown ? 'warn' : 'good', summary, operation)
       } catch (readError) {
         setMembershipNotice(captured, 'warn',
@@ -12064,7 +12139,7 @@ function MembershipsPage() {
           payload.read !== (latestMembershipRead.get(dataId) || latestMembershipRead.get(captured))) return
       $membershipNative.set(true)
       $membershipSnapshot.set({ identity: dataId, readActivation: captured, accounts: payload.accounts,
-                                at: payload.at, store: payload.store, notes: payload.notes })
+                                at: payload.at, store: payload.store, notes: payload.notes, nousPortal: payload.nous_portal || null })
       await invalidateWeatherFor(captured)
       // A refresh that could not read every account is not a clean sweep.
       const failures = membershipReadFailures(payload.accounts)
@@ -12170,6 +12245,9 @@ function MembershipsPage() {
                     disabled: !!busy, onClick: () => runManualRefresh(() => refreshReadings()), children: t('memRetryReadings') })
                 : null
             ] })
+        : null,
+      current?.nousPortal
+        ? jsx(NousPortalBalance, { portal: current.nousPortal, readAt: current?.at || null })
         : null,
       jsxs('details', { className: 'wm-note wm-membership-explainer', children: [
         jsx('summary', { children: t('memFeesHelp') }),
@@ -17036,6 +17114,8 @@ const I18N = {
     memReadingHealthUnattempted: n => `${n} awaiting refresh`,
     memReadingHealthStale: n => `${n} stale`,
     memReadingHealthFailed: n => `${n} failed`,
+    memReadingHealthPortalReported: 'Nous Portal reported',
+    memReadingHealthPortalStale: 'Nous Portal stale',
     memRetryReadings: 'Retry provider readings',
     memReadingsNote: 'Allowance readings come from Hermes, and only where Hermes reports them. “No reading from Hermes” is a normal data limitation, not zero usage and not an error; your own marks still apply.',
     memBackendNotesTitle: 'Provider messages from the backend',
@@ -18258,6 +18338,8 @@ const I18N = {
     aboutFaqAuxiliaryA: 'Captured titling, compression, delegated subagent work and other auxiliary calls are included alongside main calls. Filters let you view main, auxiliary or combined totals. Where a call’s classification was never recorded, it stays unclassified rather than being assumed main.',
     aboutFaqPricingQ: 'Why is some usage unpriced, and how do I fix it?',
     aboutFaqPricingA: 'Usage stays unpriced when no catalogue rate matches its model and route — usually a new model the catalogue has not picked up yet. Refreshing the Hermes models data in Settings pulls the latest rates; anything still unmatched stays reported as unpriced, never silently priced at zero or a guessed rate.',
+    aboutFaqNousQ: 'What does the Nous Portal reading show?',
+    aboutFaqNousA: 'Memberships shows the Portal balance exactly as Hermes reports it for the Portal account this profile is signed in to, with the time it was read. Hermes does not publish the underlying figures in a form SpendSense can account from, so the reading is shown as reported rather than split into separate balances, and an expired sign-in or a failed read shows as no reading — never as zero. On usage-window plans the large-model allowance is one allowance among several: using it up does not mean the account itself is exhausted, and paused included usage is shown as a status, not as spend.',
     aboutFaqStorageQ: 'Where is my data kept, and can I delete it?',
     aboutFaqStorageA1: 'The backend usage ledger, memberships and budgets live in your Hermes profile; Desktop keeps a separate ledger in its local storage. These stores do not sync and need separate backups. Captured usage includes accounting metadata and, when available, the session workspace or repository path. Project details and report exports can include those paths. It never stores prompts, responses or credentials, and optional network features stay off until you enable them.',
     aboutFaqStorageA2: 'The collector retains backend call rows for 180 days. SpendSense prunes expired backend call rows at startup and when new calls arrive. Hosts with Hermes idle maintenance also prune every six hours while idle; hosts without that API can retain expired rows until startup or the next call. Settings can erase the captured backend usage ledger at any time, which also resets the reconciliation baseline. The separate Desktop ledger is not erased by this action.',
@@ -18911,6 +18993,8 @@ const I18N = {
     memReadingHealthUnattempted: n => `待刷新 ${n}`,
     memReadingHealthStale: n => `已过期 ${n}`,
     memReadingHealthFailed: n => `失败 ${n}`,
+    memReadingHealthPortalReported: 'Nous Portal 已上报',
+    memReadingHealthPortalStale: 'Nous Portal 已过期',
     memRetryReadings: '重试提供方读数',
     memReadingsNote: '额度读数来自 Hermes，且仅在 Hermes 提供时显示。“Hermes 未提供读数”是正常的数据限制，并非零用量或错误；您自己的标记仍然有效。',
     memBackendNotesTitle: '后端提供方消息',
@@ -20128,6 +20212,8 @@ const I18N = {
     aboutFaqAuxiliaryA: '已采集的标题生成、压缩、委派子代理工作及其他辅助调用会与主调用一并计入。筛选器可分别查看主调用、辅助调用或合并统计。凡未记录分类的调用会保持未分类，而不会被假定为主调用。',
     aboutFaqPricingQ: '为什么有些用量没有定价？如何解决？',
     aboutFaqPricingA: '当目录中没有与模型和路由匹配的单价时（通常是目录尚未收录的新模型），用量会保持未定价。在“设置”中刷新 Hermes 模型数据可获取最新单价；仍无法匹配的会继续报告为未定价，绝不会悄悄按零或猜测的价格计价。',
+    aboutFaqNousQ: 'Nous Portal 读数显示什么？',
+    aboutFaqNousA: '“会员”页面会原样显示 Hermes 为当前配置文件所登录的 Portal 账户报告的余额，并标注读取时间。Hermes 未以 SpendSense 可据以记账的形式发布底层数字，因此读数按报告原样显示，不拆分为独立余额；登录过期或读取失败时显示为无读数，绝不会显示为零。在用量窗口套餐上，大模型额度只是多个额度之一：用完它并不表示账户本身已耗尽，暂停的包含用量会显示为状态，而不是支出。',
     aboutFaqStorageQ: '我的数据存放在哪里？可以删除吗？',
     aboutFaqStorageA1: '后端用量账本、会员和预算保存在您的 Hermes 配置文件中；Desktop 在本地存储中保留独立的账本。两处存储不会同步，需要分别备份。采集的用量包含记账元数据，以及可用时的会话工作区或代码库路径；项目详情和报告导出可能包含这些路径。SpendSense 不存储提示词、回复或凭证；可选的联网功能在您开启之前保持关闭。',
     aboutFaqStorageA2: '采集器将后端调用记录保留 180 天。SpendSense 会在启动和收到新调用时清理过期的后端调用记录。Hermes 提供闲置维护接口时，也会在宿主闲置期间每六小时清理一次；没有该接口的宿主在闲置时可能保留过期记录，直到启动或收到下一次调用。您随时可以在“设置”中清除已采集的后端用量账本，同时重置对账基线。此操作不会清除独立的 Desktop 账本。',
@@ -20578,11 +20664,11 @@ export const __test = {
   readCaptureIdentity,
   membershipErrorKind, membershipErrorText, membershipErrorMessage, membershipAccounts,
   membershipWrite, membershipDiagnostics,
-  $membershipScope, $membershipSnapshot, $membershipNotice,
+  $membershipScope, $membershipSnapshot, $membershipClock, $membershipNotice,
   $membershipBusy, $membershipNative, $membershipAttentionOnly, $membershipDraft, $scopeConnection, $scopeProfile,
   fmtMoney, fmtMembershipMoney, membershipCurrencyCode, feeLabel, quotaRows, membershipReadingStatus, needsAttention, membershipSummary, feesLabel, accountPlanChoices,
   feeLineLabels, membershipSummaryCards, MembershipSummaryCard, membershipGroupOpensWithRow,
-  allowanceReadState, allowanceReadNoteKey, readingAgeText, providerAgeSeconds, membershipReadFailures,
+  allowanceReadState, allowanceReadNoteKey, readingAgeText, providerAgeSeconds, membershipReadFailures, NousPortalBalance,
   arrangementGroup, MEMBERSHIP_GROUP_META, membershipReadingHealth, readingHealthText, readingHealthParts, humaniseSlug,
   membershipAccountName, membershipFriendlyProvider, COSTS_VALUE_ANCHORS, openCostsValue, wxErrorText, ATTENTION_LIST_LIMIT,
   membershipProviderLabel, membershipIdentityLabel, membershipAccountShortcutLabel,

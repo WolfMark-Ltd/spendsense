@@ -1075,6 +1075,7 @@ def native_usage(snapshot: Mapping[str, Any] | None, membership: Mapping[str, An
         "age_seconds": age,
         "source": source,
         "plan_hint": plan_hint,
+        "usage_window": bool(snapshot.get("usage_window")),
         "unavailable_reason": reason or None,
         "notes": notes,
     }
@@ -1518,6 +1519,12 @@ def quota_view(membership: Mapping[str, Any], native: Mapping[str, Any] | None,
         "provider_source": view.get("source"),
         "age_seconds": view.get("age_seconds"),
         "plan_hint": view.get("plan_hint"),
+        # The provider's own display lines, verbatim (Nous Portal's bounded
+        # view publishes nothing else). Never parsed into figures here.
+        "provider_details": list(view.get("details") or []),
+        # A usage-window account's large-model gauge is one window among
+        # several, never the account's exhaustion state.
+        "provider_usage_window": bool(view.get("usage_window")),
         "windows": ordered,
         "account_exhausted": account_exhausted({"windows": ordered}),
         "model_exhausted": model_exhausted({"windows": ordered}),

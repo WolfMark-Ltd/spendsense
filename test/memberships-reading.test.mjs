@@ -111,7 +111,7 @@ const flush = async (times = 6) => {
 }
 
 /** Render the real MembershipsPage over the shared account matrix. */
-const boot = async ({ locale = 'en', accounts = null } = {}) => {
+const boot = async ({ locale = 'en', accounts = null, portal = undefined } = {}) => {
   queryClient.clear()
   T.$membershipSnapshot.set(null)
   T.$membershipDraft.set(null)
@@ -124,7 +124,8 @@ const boot = async ({ locale = 'en', accounts = null } = {}) => {
   T.$ledgerTab.set('memberships')
   // An accounts override renders a focused matrix for states the shared
   // clarity matrix does not cover; the shared fixtures stay untouched.
-  respond = accounts ? () => ({ ...clarityResponse(), accounts }) : () => clarityResponse()
+  respond = () => ({ ...clarityResponse(), ...(accounts ? { accounts } : {}),
+                     ...(portal !== undefined ? { nous_portal: portal } : {}) })
   i18nBackend.t = translator(locale)
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -481,6 +482,73 @@ test('backend messages stay behind the technical details, in both languages', as
     }
     assert.deepEqual(carriers, [],
       `${locale}: no raw provider error is rendered outside the technical details`)
+  }
+})
+
+test('the Portal reading survives the query pipeline onto the page (#248)', async () => {
+  // The whole path, not the component alone: backend body -> queryFn ->
+  // snapshot -> page. A field dropped anywhere in that chain leaves the
+  // panel silently absent.
+  const portal = { state: 'live', details: ['Top-up credits: $4.63', 'Total usable: $4.63'],
+                   age_seconds: 5, usage_window: false }
+  const withPortal = await boot({ portal })
+  const panel = withPortal.querySelector('[data-nous-portal]')
+  assert.ok(panel, 'a successful Portal reading renders its own panel')
+  assert.equal(panel.getAttribute('data-state'), 'reported')
+  assert.match(panel.textContent, /Top-up credits: \$4\.63/)
+  const without = await boot({ portal: null })
+  assert.equal(without.querySelector('[data-nous-portal]'), null,
+    'no Portal reading, no panel')
+})
+
+test('the summary and the Portal panel turn stale on the same clock (#248)', async () => {
+  // One instant is not enough: the summary must age with the panel as
+  // the membership clock advances past the stale limit, not stay
+  // "reported" until the next data fetch.
+  const portal = { state: 'live', details: ['Top-up credits: $4.63'],
+                   age_seconds: 899, usage_window: false }
+  const container = await boot({ portal })
+  const panel = () => container.querySelector('[data-nous-portal]')
+  const summary = () => container.querySelector('[data-reading-health]')?.textContent || ''
+  assert.equal(panel().getAttribute('data-state'), 'reported')
+  assert.match(summary(), /Nous Portal reported/)
+  await React.act(async () => { T.$membershipClock.set(Date.now() + 10_000) })
+  await flush()
+  try {
+    assert.equal(panel().getAttribute('data-state'), 'stale',
+      'the panel ages on the membership clock')
+    assert.ok(!panel().textContent.includes('Top-up credits'),
+      'the stale panel hides the balance')
+    assert.match(summary(), /Nous Portal stale/,
+      'the summary ages on the same clock')
+    assert.ok(!summary().includes('Nous Portal reported'),
+      'the summary never contradicts the panel')
+  } finally {
+    await React.act(async () => { T.$membershipClock.set(Date.now()) })
+  }
+})
+
+test('a provider row, its card and the summary turn stale together (#248)', async () => {
+  // The mixed case: the Anthropic reading was live at fetch time (600s
+  // old on receipt). Advancing the clock past 900s must stale its row
+  // and card at the same moment the summary counts it stale — never
+  // summary-stale beside a live row.
+  const container = await boot({})
+  const weekly = () => container.querySelector('[data-account="memb:reported"] [data-window="weekly"]')
+  assert.equal(readingOf(container, 'memb:reported').state, 'reported')
+  assert.equal(weekly().getAttribute('data-state'), 'live')
+  assert.match(weekly().textContent, /24%/)
+  await React.act(async () => { T.$membershipClock.set(Date.now() + 310_000) })
+  await flush()
+  try {
+    assert.equal(weekly().getAttribute('data-state'), 'stale',
+      'the provider-backed row ages on the clock')
+    assert.equal(readingOf(container, 'memb:reported').state, 'stale',
+      'the card agrees with its row')
+    assert.match(container.querySelector('[data-reading-health]')?.textContent || '', /1 stale/,
+      'the summary agrees with the card')
+  } finally {
+    await React.act(async () => { T.$membershipClock.set(Date.now()) })
   }
 })
 

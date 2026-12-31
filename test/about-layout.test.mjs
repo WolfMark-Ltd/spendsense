@@ -24,14 +24,14 @@ const ACTION_URLS = [
 const KOFI_URL = 'https://ko-fi.com/wolfmark'
 const CASES = {
   en: {
-    heads: ['SpendSense 0.7.10', 'Get help and get involved', 'Support WolfMark Development', 'Help & FAQ', 'More information'],
+    heads: ['SpendSense 0.7.11', 'Get help and get involved', 'Support WolfMark Development', 'Help & FAQ', 'More information'],
     kofi: 'Support on Ko-fi',
     faqQ: 'Why doesn’t the amount I was charged match SpendSense?',
     privacy: 'Privacy',
     licence: 'Licence & credits',
   },
   zh: {
-    heads: ['SpendSense 0.7.10', '获取帮助与参与', '支持 WolfMark 开发', '帮助与常见问题', '更多信息'],
+    heads: ['SpendSense 0.7.11', '获取帮助与参与', '支持 WolfMark 开发', '帮助与常见问题', '更多信息'],
     kofi: '在 Ko-fi 上支持',
     faqQ: '为什么实际扣费与 SpendSense 显示的金额不同？',
     privacy: '隐私',
@@ -146,7 +146,7 @@ begin()
         assert.equal(layout.embeds, 0, `${locale} ${layout.id}: no payment widgets, scripts or iframes`)
         assert.equal(layout.faqQ, CASES[locale].faqQ, `${locale} ${layout.id}`)
         assert.equal(layout.faqClosed, true, `${locale} ${layout.id}`)
-        assert.equal(layout.faqCount, 12, `${locale} ${layout.id}: twelve FAQ entries fit the section`)
+        assert.equal(layout.faqCount, 13, `${locale} ${layout.id}: thirteen FAQ entries fit the section`)
         assert.deepEqual(layout.moreSummaries, [CASES[locale].privacy, CASES[locale].licence], `${locale} ${layout.id}`)
         assert.deepEqual(layout.overflow, [], `${locale} ${layout.id}`)
         assert.equal(layout.tabs.length, 9, `${locale} ${layout.id}: nine-tab navigation kept`)

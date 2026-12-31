@@ -515,9 +515,6 @@ def native_snapshot(provider: str, *, home: Optional[Path | str] = None,
     "reason"}``. The snapshot is normalised to the shape ``native_usage``
     expects (``resets_at`` → ``reset_at``).
     """
-    binary = _hermes_binary()
-    if not binary:
-        return {"state": "unsupported", "snapshot": None, "reason": "the hermes CLI is not on PATH"}
     family = str(provider or "")
     if not family or len(family) > 128 or any(ord(char) < 32 or char == "\x7f" for char in family):
         # F127: a malformed family (notably an embedded NUL) must fail this
@@ -530,6 +527,17 @@ def native_snapshot(provider: str, *, home: Optional[Path | str] = None,
     cached = _CACHE.get(key)
     if cached and now - cached[0] < cache_seconds:
         return cached[1]
+    if canonical_provider(provider) == "nous":
+        # Nous has no generic usage endpoint (the CLI says so itself); its
+        # Portal reading comes through Hermes' public facade instead. The
+        # capability verdict is irrelevant here: the bounded view fails
+        # open to "unavailable", never to a subprocess. Never cached: the
+        # cache cannot tell a sign-out or a same-profile account switch
+        # from the previous account, so a cached balance could be shown
+        # for the wrong Portal account.
+        from . import nous_portal
+
+        return nous_portal.reading(home=home, timeout=timeout)
     if usage_support(provider, home=home, allow_fetch=False) == "unsupported":
         # No subprocess: Hermes has no usage endpoint for this family, so a
         # probe would only burn seconds (and discovery budget) relearning
@@ -538,6 +546,9 @@ def native_snapshot(provider: str, *, home: Optional[Path | str] = None,
                   "reason": "Hermes has no usage endpoint for this provider"}
         _CACHE[key] = (now, result)
         return result
+    binary = _hermes_binary()
+    if not binary:
+        return {"state": "unsupported", "snapshot": None, "reason": "the hermes CLI is not on PATH"}
     env = {**os.environ, "HERMES_HOME": str(hermes_home(home)), "NO_COLOR": "1"}
     try:
         proc = _run_usage([binary, "usage", "--provider", provider, "--json"],
@@ -619,7 +630,12 @@ def probe_providers(providers: Iterable[str], *, home: Optional[Path | str] = No
     results = {}
     for provider in providers:
         remaining = deadline - time.monotonic()
-        if remaining <= 0 and usage_support(provider, home=home, allow_fetch=False) != "unsupported":
+        # A Nous read costs a Portal fetch whatever the generic capability
+        # verdict says (on newer Hermes it is "unsupported": no fetcher, no
+        # hook), so it consumes the budget like any other real read.
+        costly = (canonical_provider(provider) == "nous"
+                  or usage_support(provider, home=home, allow_fetch=False) != "unsupported")
+        if remaining <= 0 and costly:
             results[provider] = {"state": "unavailable", "snapshot": None,
                                  "reason": "discovery time budget exhausted"}
         else:
@@ -686,7 +702,11 @@ def discover(catalogue: Mapping[str, Any] | None, *, include_native: bool = True
                 notes.append(f"{family}: account usage could not be read ({probe['reason']}).")
             elif probe["state"] == "unsupported":
                 notes.append(f"{family}: {probe['reason']}.")
-        if snapshot:
+        # Nous keeps its slot-only stub even on a good read: the Portal
+        # reading is profile-scoped with no verifiable account identity,
+        # so it travels in ``snapshots`` for separate display and never
+        # becomes (or renames) a membership account.
+        if snapshot and family != "nous":
             account = mem.member_from_native(snapshot, label=snapshot.get("title") or family,
                                              route_slugs=slots[family]["route_slugs"], discovered_at=now)
             account["usage_source"] = usage_source
