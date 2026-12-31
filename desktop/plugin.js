@@ -10004,10 +10004,14 @@ function membershipErrorText(error, operation = 'read', t = needsAttentionEn) {
   if (kind === 'auth') return t('memErrAuth')
   if (kind === 'namespace') return t('memErrNamespace')
   if (kind === 'conflict') return t('memErrConflict')
+  if (kind === 'validation' && operation === 'arrangement') {
+    return /route ownership is ambiguous/i.test(backendFailureText(error))
+      ? t('memErrRouteClaims') : t('memErrArrangement')
+  }
   if (kind === 'validation') return t('memErrValidation')
   if (kind === 'missing') {
     if (operation === 'clear') return t('memErrMissingClear')
-    if (operation === 'write') return t('memErrMissingWrite')
+    if (operation === 'write' || operation === 'arrangement') return t('memErrMissingWrite')
     return t('memErrMissingNone')
   }
   if (kind === 'backend') return t('memErrBackend')
@@ -11953,7 +11957,8 @@ function MembershipsPage() {
       await invalidateWeatherFor(captured)
       return { ok: membershipOperationCurrent(captured, operation), identity: captured }
     } catch (error) {
-      setMembershipNotice(captured, 'warn', membershipErrorText(error, 'write', t), operation, key,
+      const action = path.endsWith('/arrangement') ? 'arrangement' : 'write'
+      setMembershipNotice(captured, 'warn', membershipErrorText(error, action, t), operation, key,
         isBackendCompatibilityError(error))
       return { ok: false, error }
     } finally {
@@ -17340,6 +17345,8 @@ const I18N = {
     memErrAuth: 'Your Desktop session has expired. Sign in again, then retry.',
     memErrNamespace: 'The membership plugin is not available on this connection and profile. Choose the right connection, or check that the plugin is enabled here.',
     memErrConflict: 'This membership changed since you loaded it. Reload, then save again.',
+    memErrRouteClaims: 'Multiple accounts claim this route. Check the accounts listed for this provider before changing the billing type.',
+    memErrArrangement: 'Could not save this billing type. Check the provider connection and which account owns the route.',
     memErrValidation: 'Some details are not valid. Check the amount, currency and dates.',
     memErrMissingClear: 'That mark is no longer there — it may have been cleared in another window.',
     memErrMissingWrite: 'This account is no longer in the store for this connection. Reload the pane.',
@@ -19222,6 +19229,8 @@ const I18N = {
     memErrAuth: 'Desktop 会话已过期，请重新登录后再试。',
     memErrNamespace: '该连接和档案下没有会员插件。请选择正确的连接，或检查插件是否已启用。',
     memErrConflict: '该会员在你加载后发生了变化，请重新加载再保存。',
+    memErrRouteClaims: '多个账户关联了同一线路。请先检查此提供商下的账户，再更改计费类型。',
+    memErrArrangement: '无法保存此计费类型。请检查提供商连接以及线路所属的账户。',
     memErrValidation: '有些资料无效，请检查金额、币种和日期。',
     memErrMissingClear: '那个标记已经不在了——可能已在另一个窗口清除。',
     memErrMissingWrite: '该连接的会员库里已经没有这个账户，请重新加载面板。',

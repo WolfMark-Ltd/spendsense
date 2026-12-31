@@ -2801,6 +2801,28 @@ test('PR-D: a failed arrangement write keeps the previous selection and reports 
     'the card shows the failure beside the control')
 })
 
+test('a rejected Metered API selection explains route ownership without asking for fees', async () => {
+  queryClient.clear(); transportCtl.reset()
+  $testConnectionId.set('gateway-a'); $testProfile.set('default')
+  transportCtl.respond(call => {
+    if (call.path.startsWith('/membership/plans')) return plansOk()
+    if (call.method === 'PUT') throw new Error('422 route ownership is ambiguous; resolve duplicate route claims first')
+    return { ok: true, accounts: [account('vercel:default', { family: 'vercel',
+      route_slugs: ['ai-gateway'], effective_arrangement: 'invalid' })],
+      store: { loaded: true, error: '' }, notes: [] }
+  })
+  const { container } = await boot()
+  await flush(4)
+  const card = container.querySelector('[data-account="vercel:default"]')
+  const button = [...card.querySelectorAll('[data-nav="arrangement"] button')]
+    .find(b => b.textContent === 'Metered API')
+  await React.act(async () => { button.click() })
+  await flush(4)
+  assert.doesNotMatch(card.textContent, /amount, currency and dates/)
+  assert.match(card.textContent, /multiple accounts/i)
+  assert.equal(button.getAttribute('aria-pressed'), 'false')
+})
+
 test('PR-D: attention items carry structured issue targets, not parsed text', () => {
   const t = (key, ...args) => {
     const entry = T.I18N.en[key]

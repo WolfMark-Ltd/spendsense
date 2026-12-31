@@ -633,6 +633,8 @@ def membership_discover(native: bool = Query(False, description="Also read accou
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except MembershipConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except EntitlementStoreDurabilityError as exc:
+        raise HTTPException(status_code=503, detail="entitlement_write_uncertain: reload membership data before retrying") from exc
     except SeatStoreDurabilityError as exc:
         raise HTTPException(status_code=503, detail="seat_write_uncertain: reload membership data before retrying") from exc
     except AtomicWriteUncertain as exc:
