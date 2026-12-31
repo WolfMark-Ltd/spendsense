@@ -528,6 +528,30 @@ test('the summary and the Portal panel turn stale on the same clock (#248)', asy
   }
 })
 
+test('a provider row, its card and the summary turn stale together (#248)', async () => {
+  // The mixed case: the Anthropic reading was live at fetch time (600s
+  // old on receipt). Advancing the clock past 900s must stale its row
+  // and card at the same moment the summary counts it stale — never
+  // summary-stale beside a live row.
+  const container = await boot({})
+  const weekly = () => container.querySelector('[data-account="memb:reported"] [data-window="weekly"]')
+  assert.equal(readingOf(container, 'memb:reported').state, 'reported')
+  assert.equal(weekly().getAttribute('data-state'), 'live')
+  assert.match(weekly().textContent, /24%/)
+  await React.act(async () => { T.$membershipClock.set(Date.now() + 310_000) })
+  await flush()
+  try {
+    assert.equal(weekly().getAttribute('data-state'), 'stale',
+      'the provider-backed row ages on the clock')
+    assert.equal(readingOf(container, 'memb:reported').state, 'stale',
+      'the card agrees with its row')
+    assert.match(container.querySelector('[data-reading-health]')?.textContent || '', /1 stale/,
+      'the summary agrees with the card')
+  } finally {
+    await React.act(async () => { T.$membershipClock.set(Date.now()) })
+  }
+})
+
 test('the memberships stylesheet carries the disclosure and highlight contracts', async () => {
   // Moved from memberships-disclosure.test.mjs and memberships-polish.test.mjs.
   // A closed <details> summary pseudo-element keeps its previous transform

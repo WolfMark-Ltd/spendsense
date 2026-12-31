@@ -10131,8 +10131,12 @@ function quotaRows(account, now = Date.now(), t = needsAttentionEn, context = {}
     const used = raw === null || raw === undefined || raw === '' || !Number.isFinite(Number(raw))
       ? null : Number(raw)
     const fromManual = window.used_percent_from === 'manual'
-    const state = window.state || 'no_data'
     const bases = Array.isArray(window.basis) ? window.basis : []
+    // The caller's recalculated reading state wins over the fetch-time
+    // state for provider-backed rows: a reading held past the stale
+    // limit is stale on its row and card, not only in the summary.
+    const state = (bases.includes('provider_reported') && context.readState === 'stale')
+      ? 'stale' : (window.state || 'no_data')
     let reading
     if (used !== null) {
       reading = t('memQuotaUsed', Math.round(used), fromManual)
@@ -10155,7 +10159,8 @@ function quotaRows(account, now = Date.now(), t = needsAttentionEn, context = {}
       id: window.id, rowKey: window.row_key || window.id, ambiguousId: !!window.ambiguous_id,
       label: isAccountMark ? t('memScopeAccount') : (window.label || window.id),
       scope: window.scope || 'account', accountMark: isAccountMark,
-      reading, source, reset, state, basis: bases, providerState: quota.provider_state,
+      reading, source, reset, state, basis: bases,
+      providerState: state === 'stale' && bases.includes('provider_reported') ? 'stale' : quota.provider_state,
       conflict: !!window.conflict,
       manual: window.manual || null,
       stateLabel: state === 'live' ? t('memQuotaLive') : state === 'stale' ? t('memQuotaStale')
