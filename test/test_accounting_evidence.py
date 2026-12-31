@@ -405,6 +405,38 @@ class AccountingEvidence(unittest.TestCase):
             self.assertEqual(monthly["api_equivalent"]["spend"], session["api_equivalent_usd"])
             self.assertEqual(monthly["actual_metered"]["spend"], spend)
 
+    def test_positive_debit_overrides_included_route_in_billing_totals(self):
+        collector._post_api_request(
+            session_id="fixture", api_request_id="paid", provider="nous", model=DEEPSEEK,
+            debit_usd=0.25, usage=dict(input_tokens=1000, output_tokens=100))
+        routes = {"nous": "included"}
+        report = analytics.build_analytics_report(
+            self.events, state_db_path=self.state, catalogue=self.book, days=2,
+            profiles_path=self.events.parent / "profiles.json", route_arrangements=routes,
+            route_kinds={"nous": "subscription_included"})
+        self.assertEqual(report["totals"]["api_expenditure_usd"], 0.25)
+        billing = report["billing"]
+        self.assertEqual(billing["evidence"]["provider_reported"]["usd"], 0.25)
+        self.assertEqual(billing["metered_usd"], 0.25)
+        self.assertEqual(billing["credits_consumed_usd"], 0)
+
+    def test_budget_keeps_debits_without_priceable_counters(self):
+        now = 1797249600
+        for outcome, tokens, debit in (("missing_usage", 0, 60), ("error", 0, 25), ("ok", 10, 15)):
+            with patch.object(store.time, "time", return_value=now):
+                self.assertTrue(store.record(dict(
+                    event_id=outcome, session_id="fixture", ts=now - 60, provider="nous",
+                    model=DEEPSEEK, outcome=outcome, input_tokens=tokens, total_tokens=tokens * 2,
+                    usage_reported=outcome != "missing_usage", debit_usd=debit)))
+        for routes in ({}, {"nous": "included"}):
+            with self.subTest(routes=routes):
+                monthly = self.monthly(now=now, route_arrangements=routes)
+                actual = monthly["actual_metered"]
+                self.assertEqual(actual["spend"], 100)
+                self.assertEqual(actual["coverage"]["measured_calls"], 3)
+                self.assertEqual(actual["level"], "exceeded")
+                self.assertIsNone(monthly["api_equivalent"]["spend"])
+
     def test_write_control_scope(self):
         matches = aggregate._write_control_matches
         haiku = "anthropic/claude-haiku-5.5"

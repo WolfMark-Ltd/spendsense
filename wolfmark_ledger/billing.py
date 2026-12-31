@@ -678,7 +678,10 @@ def classify(rows: Iterable[dict[str, Any]], profiles: dict[str, Any],
                 usage_reported=(row.get("_usage_reported")
                                 if row.get("_usage_reported") is not None
                                 else row.get("usage_reported")))
-        if route_included or kind == "subscription_included" or exp_basis == "included":
+        # A per-call debit outranks a general subscription classification.
+        # Keep the route kind for grouping without treating the charge as credit.
+        if (route_included or kind == "subscription_included" or exp_basis == "included") \
+                and not (metered_evidence is not None and metered_evidence > 0):
             # Included usage: no additional expenditure; the allowance value
             # consumed stays visible as the credits figure only. Charge
             # evidence is accumulated independently of that accounting: a

@@ -370,9 +370,13 @@ def build_report(*, path: Path | str | None = None, event_db_path=None, now=None
                         metered_usd = event['expenditure_usd']
                         metered_basis = event['expenditure_basis']
                     else:
-                        row_class = _billing_class(statuses, provider, model)
+                        # Missing or conflicting counters prevent a price estimate,
+                        # but cannot invalidate an independently recorded debit.
+                        debit = item.get('debit_usd')
+                        row_class = ('actual' if debit is not None and debit > 0
+                                     else _billing_class(statuses, provider, model))
                         metered_usd, metered_basis = call_expenditure(
-                            billing_class=row_class, native_effective_usd=None,
+                            billing_class=row_class, reported_usd=debit, native_effective_usd=None,
                             catalogue_usd=list_usd,
                             failed=str(item.get('outcome') or '') in FAILED_OUTCOMES,
                             tokens=max(
