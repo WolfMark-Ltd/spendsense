@@ -339,6 +339,22 @@ class GatewayAccounting(unittest.TestCase):
             self.assertEqual(gateway.wholesale(row)["estimate_usd"], .06)
             self.assertEqual(gateway.wholesale(dict(row, ts=NOW+86400))["estimate_usd"], .08)
 
+    def test_vercel_fallback_prices_at_request_start_across_peak_boundaries(self):
+        self.select("vercel", "vercel.token-pass-basic")
+        model = "deepseek/deepseek-v4.1-flash"
+        book = Catalogue({}, "test", "test", "", "1")
+        with patch.object(provider_native, "lookup", return_value=None):
+            for hour, expected in ((1, .15), (4, .30)):
+                boundary = NOW - (12 - hour) * 3600
+                self.add(str(hour), "vercel", model, started_at=boundary - 2,
+                         ts=boundary + 2, funding="payg")
+                session = analytics.build_session_summary(
+                    self.db, session_id=str(hour), now=NOW, catalogue=book,
+                    state_db_path=self.root / "absent.db")
+                with self.subTest(hour=hour):
+                    self.assertEqual(session["valuation"]["api_expenditure_usd"], expected)
+                    self.assertEqual(session["valuation"]["api_equivalent_usd"], expected)
+
     def test_shared_wallet_across_sessions_and_filters(self):
         self.select("vercel", "vercel.token-pass-basic")
         self.add("first", "vercel", "zai/glm-5.3-flash", ts=NOW-120, input_tokens=0,
