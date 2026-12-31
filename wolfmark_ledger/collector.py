@@ -259,6 +259,15 @@ def _billing_metadata(kwargs):
                 url.path.rstrip("/") in ("/inference", "/inference/v1")
                 or url.path.startswith("/inference/v1/")):
             provider = "commandcode-moat"
+        elif (provider == "custom" and url.scheme == "https"
+              and url.netloc.lower() == "api.commandcode.ai"
+              and url.path in ("/provider/v1", "/provider/v1/")):
+            # Both Hermes wire profiles share this endpoint. Without the
+            # mode we cannot assign the call to either membership route.
+            if kwargs.get("api_mode") == "chat_completions":
+                provider = "commandcode"
+            elif kwargs.get("api_mode") == "anthropic_messages":
+                provider = "commandcode-anthropic"
         elif url.scheme == "https" and url.netloc.lower() == "ai-gateway.vercel.sh":
             if family != "vercel" or "://" in provider:
                 provider = "ai-gateway"

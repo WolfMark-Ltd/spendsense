@@ -297,6 +297,27 @@ class GatewayAccounting(unittest.TestCase):
             self.assertEqual(result["provider"], "custom")
             self.assertIsNone(result["debit_usd"])
 
+    def test_custom_commandcode_requires_exact_endpoint_and_wire_mode(self):
+        base = "https://api.commandcode.ai/provider/v1"
+        for mode, expected in (("chat_completions", "commandcode"),
+                               ("anthropic_messages", "commandcode-anthropic")):
+            record = collector._base_record("api", dict(
+                provider="custom", model="meta/muse-ember-1.1", api_mode=mode,
+                base_url=base + "/?ignored=marker", api_request_id="example"))
+            self.assertEqual(record["provider"], expected)
+            self.assertIsNone(record["funding"])
+            self.assertNotIn("marker", str(record))
+        for url in ("", base + "0", base + "/other", base.replace("https:", "http:"),
+                    base.replace(".ai/", ".ai.example/")):
+            metadata = collector._billing_metadata(dict(
+                provider="custom", api_mode="chat_completions", base_url=url))
+            self.assertEqual(metadata["provider"], "custom")
+        for provider, mode in (("custom", None), ("custom", "responses"),
+                               ("meta-ai", "chat_completions")):
+            metadata = collector._billing_metadata(dict(
+                provider=provider, api_mode=mode, base_url=base))
+            self.assertEqual(metadata["provider"], provider)
+
     def test_goat_coexists_and_credits_count_once(self):
         self.select("commandcode", "commandcode.goat")
         self.add("goat", "commandcode")
