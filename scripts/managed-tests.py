@@ -53,7 +53,11 @@ async def run(args, directory):
 
     if args.suite in ('python', 'all'):
         pattern = args.test or 'test_*.py'
-        await execute([sys.executable, '-m', 'unittest', 'discover', '-s', 'test', '-p', pattern])
+        # Full Windows runs can exceed five minutes on hosted runners.
+        # Keep the shorter limit for individual files and other platforms.
+        timeout = 480 if sys.platform == 'win32' and not args.test else 300
+        await execute([sys.executable, '-m', 'unittest', 'discover', '-s', 'test', '-p', pattern],
+                      timeout=timeout)
     if args.suite == 'python':
         return
     for mode in ('browserless', 'browser') if args.suite == 'all' else (args.suite,):
