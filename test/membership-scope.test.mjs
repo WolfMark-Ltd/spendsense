@@ -2820,6 +2820,8 @@ test('a rejected Metered API selection explains route ownership without asking f
   await flush(4)
   assert.doesNotMatch(card.textContent, /amount, currency and dates/)
   assert.match(card.textContent, /multiple accounts/i)
+  assert.match(card.textContent, /all accounts.*other providers/i)
+  assert.match(T.I18N.zh.memErrRouteClaims, /所有.*账户.*其他提供商/)
   assert.equal(button.getAttribute('aria-pressed'), 'false')
 })
 
