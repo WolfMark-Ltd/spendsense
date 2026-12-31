@@ -10737,9 +10737,18 @@ function membershipSummary(accounts) {
  * A route Hermes cannot read and a read that failed are counted apart, and
  * neither is folded into "Needs attention" (which is about plan setup).
  */
-function membershipReadingHealth(accounts, native, t = needsAttentionEn) {
-  const health = { reported: 0, stale: 0, noReading: 0, unattempted: 0, failed: 0, total: 0 }
+function membershipReadingHealth(accounts, native, t = needsAttentionEn, portal = null, readAt = null) {
+  const health = { reported: 0, stale: 0, noReading: 0, unattempted: 0, failed: 0, total: 0, portalState: null }
+  // The Portal reading belongs to the profile, not to the Nous
+  // membership: when one exists it answers for that family here, so the
+  // membership is not also counted as having no reading.
+  const portalDetails = Array.isArray(portal?.details) ? portal.details : []
+  if (portalDetails.length) {
+    const age = providerAgeSeconds(portal, readAt, Date.now())
+    health.portalState = (portal.state !== 'live' || (age !== null && age > 900)) ? 'stale' : 'reported'
+  }
   for (const account of Array.isArray(accounts) ? accounts : []) {
+    if (portalDetails.length && String(account?.family || '').toLowerCase() === 'nous') continue
     const state = allowanceReadState(account, { native: !!native, t }).state
     health.total += 1
     if (state === 'reported') health.reported += 1
@@ -10753,11 +10762,16 @@ function membershipReadingHealth(accounts, native, t = needsAttentionEn) {
 
 /** The plain-English provider reading summary, as parts that wrap as units. */
 function readingHealthParts(health, t = needsAttentionEn) {
-  if (!health || !health.total) return []
-  const parts = [t('memReadingHealthReported', health.reported)]
-  if (health.noReading) parts.push(t('memReadingHealthNoReading', health.noReading))
-  if (health.unattempted) parts.push(t('memReadingHealthUnattempted', health.unattempted))
-  if (health.stale) parts.push(t('memReadingHealthStale', health.stale))
+  if (!health) return []
+  const parts = []
+  if (health.total) {
+    parts.push(t('memReadingHealthReported', health.reported))
+    if (health.noReading) parts.push(t('memReadingHealthNoReading', health.noReading))
+    if (health.unattempted) parts.push(t('memReadingHealthUnattempted', health.unattempted))
+    if (health.stale) parts.push(t('memReadingHealthStale', health.stale))
+  }
+  if (health.portalState === 'reported') parts.push(t('memReadingHealthPortalReported'))
+  if (health.portalState === 'stale') parts.push(t('memReadingHealthPortalStale'))
   // The failed count is rendered as its own chip: it is the one part the reader
   // must act on, and colouring the whole sentence made ordinary text look like
   // a warning in the light theme.
@@ -11827,7 +11841,7 @@ function MembershipsPage() {
   const attentionIds = new Set(attention.map(item => item.account.id))
   // F83: provider-reading health is its own statement, so a failed read can
   // never sit behind a summary that reads "Needs attention 0".
-  const health = membershipReadingHealth(list, native, t)
+  const health = membershipReadingHealth(list, native, t, current?.nousPortal, current?.at)
   const displayed = attentionOnly ? list.filter(account => attentionIds.has(account.id)) : list
   const jumpToAccount = account => {
     try {
@@ -17092,6 +17106,8 @@ const I18N = {
     memReadingHealthUnattempted: n => `${n} awaiting refresh`,
     memReadingHealthStale: n => `${n} stale`,
     memReadingHealthFailed: n => `${n} failed`,
+    memReadingHealthPortalReported: 'Nous Portal reported',
+    memReadingHealthPortalStale: 'Nous Portal stale',
     memRetryReadings: 'Retry provider readings',
     memReadingsNote: 'Allowance readings come from Hermes, and only where Hermes reports them. “No reading from Hermes” is a normal data limitation, not zero usage and not an error; your own marks still apply.',
     memBackendNotesTitle: 'Provider messages from the backend',
@@ -18969,6 +18985,8 @@ const I18N = {
     memReadingHealthUnattempted: n => `待刷新 ${n}`,
     memReadingHealthStale: n => `已过期 ${n}`,
     memReadingHealthFailed: n => `失败 ${n}`,
+    memReadingHealthPortalReported: 'Nous Portal 已上报',
+    memReadingHealthPortalStale: 'Nous Portal 已过期',
     memRetryReadings: '重试提供方读数',
     memReadingsNote: '额度读数来自 Hermes，且仅在 Hermes 提供时显示。“Hermes 未提供读数”是正常的数据限制，并非零用量或错误；您自己的标记仍然有效。',
     memBackendNotesTitle: '后端提供方消息',

@@ -86,6 +86,18 @@ test('a reading held past fifteen minutes turns stale on the clock', () => {
     { account, native: true, now, readAt: now - 20 * 60_000 }).state, 'stale')
 })
 
+test('the page summary answers for the Portal, not against it', () => {
+  const account = nousAccount('absent', [])
+  const portal = { state: 'live', details: LINES, age_seconds: 10 }
+  const health = T.membershipReadingHealth([account], true, undefined, portal, Date.now())
+  assert.equal(health.total, 0, 'the Nous membership is not double-counted')
+  assert.equal(health.noReading, 0)
+  assert.equal(health.portalState, 'reported')
+  assert.match(T.readingHealthText(health), /Nous Portal reported/)
+  const bare = T.membershipReadingHealth([account], true)
+  assert.equal(bare.noReading, 1, 'with no Portal reading the membership still counts')
+})
+
 test('the profile Portal balance suppresses its figures once stale', () => {
   const tree = portal => T.NousPortalBalance({ portal, readAt: Date.now() })
   const fresh = tree({ state: 'live', details: LINES, age_seconds: 10 })
