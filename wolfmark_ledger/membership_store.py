@@ -490,6 +490,50 @@ def metered_arrangement(account, route_store, at):
     return "subscription" if slugs else arrangement
 
 
+def _metered_gateway_alias(accounts, routes, seats, claims, at):
+    """Recognise the pre-Token Pass default slot and its empty discovery duplicate."""
+    from .discovery import _slot_only
+
+    slug = "ai-gateway"
+    legacy = mem.account_key(slug, None)
+    current = mem.account_key("vercel", None)
+    pair = {legacy, current}
+    if set(claims.get(slug, [])) != pair or pair.intersection(seats["accounts"]):
+        return False
+    by_id = {row["id"]: row for row in accounts}
+    for family, key in ((slug, legacy), ("vercel", current)):
+        # Compare the complete discovery shape so a label, named identity,
+        # override, plan, exhaustion mark or future user field blocks repair.
+        expected = _slot_only(family, {"route_slugs": [slug]}, None)
+        if key == legacy:
+            expected["api_only"] = True
+        ignored = {"rev", "discovered_at", "catalogue_plans"}
+        if ({k: v for k, v in by_id[key].items() if k not in ignored}
+                != {k: v for k, v in expected.items() if k not in ignored}):
+            return False
+    entry = routes.get(slug, {})
+    if (entry.get("account_id") != legacy or entry.get("family") != slug
+            or entry.get("identity") is not None or entry.get("baseline_arrangement") != "unconfirmed"
+            or _route_revision_at(entry, at)["arrangement"] != "api_only"):
+        return False
+    if any(item["arrangement"] != "api_only" for item in entry["history"]):
+        return False
+    return not any((route != slug and record["account_id"] in pair)
+                   or any(item["owner_account_id"] in pair for item in record["history"])
+                   for route, record in routes.items())
+
+
+def _retire_metered_gateway(accounts, routes):
+    """Keep the current Vercel card and all dated decisions for the same wire route."""
+    current = mem.account_key("vercel", None)
+    legacy = mem.account_key("ai-gateway", None)
+    accounts[:] = [a for a in accounts if a["id"] != legacy]
+    account = next(a for a in accounts if a["id"] == current)
+    account["api_only"] = True
+    account["rev"] = account_revision(account)
+    routes["ai-gateway"] = {**routes["ai-gateway"], "account_id": current, "family": "vercel"}
+
+
 def set_account_arrangement(account_id: str, arrangement: str, *, if_rev: str,
                             if_route_rev: str, owner_account_id: str | None = None,
                             path: Optional[Path | str] = None,
@@ -535,6 +579,12 @@ def set_account_arrangement(account_id: str, arrangement: str, *, if_rev: str,
         seat_view_ids = {str(a.get("id")) for a in accounts
                          if str(a.get("id")) in seats["accounts"]}
         claims = _route_claims(accounts)
+        if (arrangement == "api_only" and account_id == mem.account_key("vercel", None)
+                and slugs == ["ai-gateway"] and _metered_gateway_alias(accounts, routes, seats, claims, at)):
+            # The user has reconfirmed the same route and billing type.
+            # Rebind its intact history inside the existing two-file rollback.
+            _retire_metered_gateway(accounts, routes)
+            claims = _route_claims(accounts)
         if any(claims.get(slug, []) != [str(account_id)] for slug in slugs):
             raise ValueError("route ownership is ambiguous; resolve duplicate route claims first")
         owner = None
@@ -580,27 +630,32 @@ def set_account_arrangement(account_id: str, arrangement: str, *, if_rev: str,
             route_store[slug] = {"account_id": str(account_id), "family": str(account.get("family") or ""),
                                  "identity": account.get("identity"), "baseline_arrangement": baseline,
                                  "history": history}
-        member_before = target.read_bytes() if target.exists() else None
-        route_path = entitlement_store_path(target)
-        routes_before = route_path.read_bytes() if route_path.exists() else None
         # Persist clean records: seat revisions stay in the sidecar.
         persisted = [{k: v for k, v in a.items() if k != "seat_revisions"}
                      if str(a.get("id")) in seat_view_ids else a for a in accounts]
-        try:
-            _write(persisted, target)
-            _write_entitlement_store(route_store, target)
-        except Exception:
-            rollback_errors = []
-            for file_path, contents in ((target, member_before), (route_path, routes_before)):
-                try:
-                    _restore_bytes(file_path, contents)
-                except Exception as restore_exc:
-                    rollback_errors.append(restore_exc)
-            if rollback_errors:
-                raise EntitlementStoreDurabilityError("billing arrangement save failed and rollback could not be confirmed") from rollback_errors[0]
-            raise
+        _write_memberships_and_routes(persisted, route_store, target)
         return {"account": updated_account, "accounts": accounts,
                 "route_entitlement_rev": entitlement_revision(route_store, slugs)}
+
+
+def _write_memberships_and_routes(persisted, route_store, target):
+    """Write both documents under the caller's lock, restoring both on failure."""
+    member_before = target.read_bytes() if target.exists() else None
+    route_path = entitlement_store_path(target)
+    routes_before = route_path.read_bytes() if route_path.exists() else None
+    try:
+        _write(persisted, target)
+        _write_entitlement_store(route_store, target)
+    except Exception:
+        rollback_errors = []
+        for file_path, contents in ((target, member_before), (route_path, routes_before)):
+            try:
+                _restore_bytes(file_path, contents)
+            except Exception as restore_exc:
+                rollback_errors.append(restore_exc)
+        if rollback_errors:
+            raise EntitlementStoreDurabilityError("billing arrangement save failed and rollback could not be confirmed") from rollback_errors[0]
+        raise
 
 
 def _restore_bytes(path: Path, value: bytes | None) -> None:
@@ -1052,12 +1107,16 @@ def upsert_discovered(discovered: Iterable[Mapping[str, Any]],
         # file being replaced by whatever the credential slots happen to say.
         data = load_store(target, strict=True)
         seats = load_seat_store(target)
-        load_entitlement_store(target)
+        routes = load_entitlement_store(target)["routes"]
         accounts = list(data.get("accounts", []))
         index = {str(a.get("id")): i for i, a in enumerate(accounts)}
         added, updated = [], []
+        gateway = mem.account_key("vercel", None)
+        found_gateway = False
         for found in discovered:
             key = str(found.get("id"))
+            if key == gateway:
+                found_gateway = True
             if not key:
                 continue
             if key not in index:
@@ -1081,6 +1140,11 @@ def upsert_discovered(discovered: Iterable[Mapping[str, Any]],
                 merged["rev"] = account_revision(merged)
                 accounts[index[key]] = merged
                 updated.append(key)
+        retired = found_gateway and _metered_gateway_alias(accounts, routes, seats, _route_claims(accounts), None)
+        if retired:
+            _retire_metered_gateway(accounts, routes)
+            if gateway not in added and gateway not in updated:
+                updated.append(gateway)
         if added or updated:
             errors = _records_errors(accounts)
             if errors:
@@ -1099,7 +1163,12 @@ def upsert_discovered(discovered: Iterable[Mapping[str, Any]],
             if needs_binding:
                 _write_seat_store(seats, target)
             try:
-                _write(accounts, target)
+                if retired:
+                    _write_memberships_and_routes(accounts, routes, target)
+                else:
+                    _write(accounts, target)
+            except EntitlementStoreDurabilityError:
+                raise
             except OSError as exc:
                 if needs_binding:
                     raise SeatStoreDurabilityError("seat identity was bound but membership discovery failed") from exc

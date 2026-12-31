@@ -25,6 +25,116 @@ class MeteredMemberships(unittest.TestCase):
                                 "plan_effective_from": start, "billing_arrangement": "subscription"},
                                 path=self.path)["account"]
 
+    def arrange(self, card, choice="api_only"):
+        return api.save_arrangement_payload(card["id"], {
+            "arrangement": choice, "owner_account_id": None, "rev": card["rev"],
+            "route_rev": card["route_entitlement_rev"],
+        }, path=self.path, catalogue=self.book)
+
+    def upgraded_gateway(self):
+        # Before Vercel aliases, Hermes' wire name was the family too.
+        with patch.dict(discovery.PROVIDER_ALIASES, {}, clear=True):
+            self.arrange(self.discover("ai-gateway")["ai-gateway"])
+        # Emulate a release that has already persisted the second card.
+        store.save_account(discovery._slot_only("vercel", {"route_slugs": ["ai-gateway"]}, self.book),
+                           path=self.path)
+        cards = {a["family"]: a for a in api.accounts_payload(path=self.path, catalogue=self.book)["accounts"]}
+        self.assertEqual(cards["vercel"]["effective_arrangement"], "invalid")
+        return cards["vercel"]
+
+    def test_discovery_retires_superseded_card_without_a_new_billing_decision(self):
+        self.upgraded_gateway()
+        previous = store.load_entitlement_store(self.path)["routes"]["ai-gateway"]
+        for _ in range(2):
+            cards = self.discover("ai-gateway")
+            self.assertEqual(set(cards), {"vercel"})
+            current = cards["vercel"]
+            self.assertEqual(current["effective_arrangement"], "api_only")
+            self.assertIsNone(current["plan_id"])
+            self.assertIn("vercel.token-pass-basic", {p["id"] for p in current["plan_choices"]})
+            route = store.load_entitlement_store(self.path)["routes"]["ai-gateway"]
+            self.assertEqual(route, {**previous, "account_id": current["id"], "family": "vercel"})
+
+    def test_first_discovery_after_upgrade_rolls_back_and_can_retry(self):
+        with patch.dict(discovery.PROVIDER_ALIASES, {}, clear=True):
+            self.arrange(self.discover("ai-gateway")["ai-gateway"])
+        paths = (self.path, store.entitlement_store_path(self.path))
+        before = [p.read_bytes() for p in paths]
+        with patch.object(store, "_write_entitlement_store", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.discover("ai-gateway")
+        self.assertEqual([p.read_bytes() for p in paths], before)
+        self.assertEqual(self.discover("ai-gateway")["vercel"]["effective_arrangement"], "api_only")
+
+    def test_metered_gateway_reuses_pre_alias_history_and_survives_discovery(self):
+        card = self.upgraded_gateway()
+        previous = store.load_entitlement_store(self.path)["routes"]["ai-gateway"]
+        self.arrange(card)
+        cards = self.discover("ai-gateway")
+        self.assertEqual(set(cards), {"vercel"})
+        current = cards["vercel"]
+        self.assertEqual(current["effective_arrangement"], "api_only")
+        self.assertIsNone(current["plan_id"])
+        self.assertIsNone(current["fee"]["effective"]["amount"])
+        route = store.load_entitlement_store(self.path)["routes"]["ai-gateway"]
+        self.assertEqual(route["account_id"], current["id"])
+        self.assertEqual(route["baseline_arrangement"], previous["baseline_arrangement"])
+        self.assertEqual(route["history"][:-1], previous["history"])
+        self.assertEqual(route["history"][-1]["arrangement"], "api_only")
+        self.assertEqual(api.route_kinds_payload(path=self.path), {"ai-gateway": "api"})
+        with self.assertRaises(store.MembershipConflict):
+            self.arrange(card)
+
+    def test_gateway_repair_refuses_ambiguous_or_changed_records(self):
+        card = self.upgraded_gateway()
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.arrange(card, "subscription")
+        with self.assertRaises(store.MembershipConflict):
+            self.arrange({**card, "route_entitlement_rev": "stale"})
+        self.assertEqual(self.path.read_bytes(), before)
+        old = store.accounts_by_id(self.path)["ai-gateway:default"]
+        store.save_account({**old, "label": "Personal"}, path=self.path, if_rev=old["rev"])
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.arrange(card)
+        self.assertEqual(self.path.read_bytes(), before)
+        cards = self.discover("ai-gateway")
+        self.assertEqual(set(cards), {"ai-gateway", "vercel"})
+        self.assertEqual(cards["ai-gateway"]["label"], "Personal")
+
+    def test_gateway_repair_never_folds_seats_other_claims_or_subscription_history(self):
+        card = self.upgraded_gateway()
+        paths = (self.path, store.entitlement_store_path(self.path))
+        before = [p.read_bytes() for p in paths]
+        with patch.object(store, "load_seat_store", return_value={"accounts": {
+                "ai-gateway:default": {"family": "ai-gateway", "identity": None, "revisions": []}}}):
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                self.arrange(card)
+        self.assertEqual([p.read_bytes() for p in paths], before)
+        legacy = store.accounts_by_id(self.path)["ai-gateway:default"]
+        routes = store.load_entitlement_store(self.path)["routes"]
+        routes["ai-gateway"]["baseline_arrangement"] = "subscription"
+        store._write_entitlement_store(routes, self.path)
+        current = self.discover("ai-gateway")["vercel"]
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.arrange(current)
+        routes["ai-gateway"]["baseline_arrangement"] = "unconfirmed"
+        store._write_entitlement_store(routes, self.path)
+        store.save_account({**legacy, "id": "ai-gateway:other", "identity": "other"}, path=self.path)
+        current = self.discover("ai-gateway")["vercel"]
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.arrange(current)
+
+    def test_gateway_repair_rolls_back_both_documents(self):
+        card = self.upgraded_gateway()
+        paths = (self.path, store.entitlement_store_path(self.path))
+        before = [p.read_bytes() for p in paths]
+        with patch.object(store, "_write_entitlement_store", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.arrange(card)
+        self.assertEqual([p.read_bytes() for p in paths], before)
+
     def test_personal_key_can_select_goat_and_moat_independently(self):
         accounts = self.discover("commandcode")
         goat = accounts["commandcode"]
