@@ -878,6 +878,45 @@ test('the insufficient-history blocker agrees across languages on continued reco
   }
 })
 
+test('invalid FX entries explain the problem and preserve the editable fields', async () => {
+  const previous = i18nBackend.t
+  try {
+    for (const language of ['en', 'zh']) {
+      i18nBackend.t = (key, ...args) => {
+        const entry = T.I18N[language][key]
+        return typeof entry === 'function' ? entry(...args) : entry ?? key
+      }
+      const { container, saved } = await renderSection(econFixture())
+      const form = container.querySelector('.wm-econ-fx-form')
+      const submit = () => React.act(async () => {
+        form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+      })
+      const valid = { currency: 'gbp', usd_per_unit: '1.25', as_of: '2026-10-31', source: 'Bank' }
+      for (const [field, value, key] of [
+        ['usd_per_unit', '0', 'fxInvalidRate'], ['currency', 'XYZ', 'fxInvalidCurrency'],
+        ['as_of', '', 'fxMissingDate'], ['source', '  ', 'fxInvalidSource'],
+        ['source', 'a'.repeat(121), 'fxInvalidSource'],
+      ]) {
+        for (const [name, v] of Object.entries(valid)) form.elements[name].value = v
+        form.elements[field].value = value
+        await submit()
+        const alert = container.querySelector('.wm-econ-fx [role="alert"]')
+        assert.ok(alert?.textContent, field)
+        assert.equal(alert.textContent, T.I18N[language][key])
+        assert.equal(form.elements[field].value, value)
+        assert.equal(T.$fxDraft.get(), null)
+      }
+      form.elements.source.value = 'Bank'
+      await submit()
+      assert.equal(container.querySelector('.wm-econ-fx [role="alert"]'), null)
+      assert.equal(T.$fxDraft.get().rates[0].currency, 'GBP')
+      assert.equal(saved.length, 0)
+    }
+  } finally {
+    i18nBackend.t = previous
+  }
+})
+
 test('the fx editor stages a rate and saves the whole document', async () => {
   const { container, saved } = await renderSection(econFixture())
   const form = container.querySelector('form.wm-econ-fx-form')

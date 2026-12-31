@@ -7143,7 +7143,11 @@ function EconomicsFx({ fxError, fxReady, identity, rates, fxRev, onRetry, onSave
     const usd = Number(read('usd_per_unit'))
     const asOf = read('as_of')
     const source = read('source')
-    if (!currency || !Number.isFinite(usd) || usd <= 0 || !asOf || !source) return
+    const warn = key => $fxNotice.set({ tone: 'warn', origin: identity, text: t(key) })
+    if (!membershipCurrencyCode(currency)) return warn('fxInvalidCurrency')
+    if (!Number.isFinite(usd) || usd <= 0) return warn('fxInvalidRate')
+    if (!asOf) return warn('fxMissingDate')
+    if (!source || [...source].length > 120) return warn('fxInvalidSource')
     if (draft.some(r => r.currency === currency)) {
       $fxNotice.set({ tone: 'warn', origin: identity, text: t('fxStaged', currency) })
       return
@@ -17782,6 +17786,10 @@ const I18N = {
     fxSourcePlaceholder: 'Source, e.g. Bank of England spot',
     fxRateSource: 'Rate source',
     fxAdd: 'Add rate',
+    fxInvalidCurrency: 'Enter a supported currency code, such as GBP or EUR.',
+    fxInvalidRate: 'Enter a USD rate greater than zero.',
+    fxMissingDate: 'Choose the date of the exchange rate.',
+    fxInvalidSource: 'Enter a rate source of up to 120 characters.',
     fxSave: 'Save rates',
     fxSaving: 'Saving…',
     fxReloadSaved: 'Reload saved rates',
@@ -19656,6 +19664,10 @@ const I18N = {
     fxSourcePlaceholder: '来源，例如英格兰银行现货价',
     fxRateSource: '费率来源',
     fxAdd: '添加费率',
+    fxInvalidCurrency: '请输入支持的货币代码，例如 GBP 或 EUR。',
+    fxInvalidRate: '请输入大于零的美元汇率。',
+    fxMissingDate: '请选择汇率日期。',
+    fxInvalidSource: '请填写汇率来源，最多 120 个字符。',
     fxSave: '保存费率',
     fxSaving: '保存中…',
     fxReloadSaved: '重新加载已保存的费率',
