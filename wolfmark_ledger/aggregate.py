@@ -793,10 +793,13 @@ def _event_result(row: dict[str, Any], catalogue: Catalogue, mode: str,
         catalogue_price, catalogue_reason = known_amount(
             effective_rate, input_tokens, output_tokens, cache_read, cache_write)
     if gateway:
-        if price_provider == "vercel" and not failure and not missing:
+        if price_provider == "vercel" and list_usd is None and not failure and not missing:
+            from .gateway import request_time
             from .token_pass import model_list_usd
-            published = model_list_usd(model, row)
-            if published is not None and list_usd is None:
+            # Match gateway replay at tariff boundaries. Report membership
+            # still follows the original completion timestamp.
+            published = model_list_usd(model, {**row, "ts": request_time(row)})
+            if published is not None:
                 list_usd = effective_usd = catalogue_price = published
                 provenance, miss = "provider_catalogue", ""
         billing_class = ("included" if route == "included" else "actual" if debit is not None
