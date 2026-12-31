@@ -10737,19 +10737,19 @@ function membershipSummary(accounts) {
  * A route Hermes cannot read and a read that failed are counted apart, and
  * neither is folded into "Needs attention" (which is about plan setup).
  */
-function membershipReadingHealth(accounts, native, t = needsAttentionEn, portal = null, readAt = null) {
+function membershipReadingHealth(accounts, native, t = needsAttentionEn, portal = null, readAt = null, now = null) {
   const health = { reported: 0, stale: 0, noReading: 0, unattempted: 0, failed: 0, total: 0, portalState: null }
   // The Portal reading belongs to the profile, not to the Nous
   // membership: when one exists it answers for that family here, so the
   // membership is not also counted as having no reading.
   const portalDetails = Array.isArray(portal?.details) ? portal.details : []
   if (portalDetails.length) {
-    const age = providerAgeSeconds(portal, readAt, Date.now())
+    const age = providerAgeSeconds(portal, readAt, now ?? Date.now())
     health.portalState = (portal.state !== 'live' || (age !== null && age > 900)) ? 'stale' : 'reported'
   }
   for (const account of Array.isArray(accounts) ? accounts : []) {
     if (portalDetails.length && String(account?.family || '').toLowerCase() === 'nous') continue
-    const state = allowanceReadState(account, { native: !!native, t }).state
+    const state = allowanceReadState(account, { native: !!native, t, now, readAt }).state
     health.total += 1
     if (state === 'reported') health.reported += 1
     else if (state === 'stale') health.stale += 1
@@ -11759,6 +11759,9 @@ function MembershipsPage() {
   const identity = useValue($membershipIdentity)
   const plans = useQuery(membershipPlansQuery(identity))
   const native = useValue($membershipNative)
+  // Subscribed so the reading summary ages on the same clock as the
+  // Portal panel and the cards, instead of only when data changes.
+  const now = useValue($membershipClock)
   const attentionOnly = useValue($membershipAttentionOnly)
   const accounts = useQuery(membershipQuery(native, identity))
   const weather = useQuery(weatherQuery(identity, native))
@@ -11841,7 +11844,7 @@ function MembershipsPage() {
   const attentionIds = new Set(attention.map(item => item.account.id))
   // F83: provider-reading health is its own statement, so a failed read can
   // never sit behind a summary that reads "Needs attention 0".
-  const health = membershipReadingHealth(list, native, t, current?.nousPortal, current?.at)
+  const health = membershipReadingHealth(list, native, t, current?.nousPortal, current?.at, now)
   const displayed = attentionOnly ? list.filter(account => attentionIds.has(account.id)) : list
   const jumpToAccount = account => {
     try {
@@ -20656,7 +20659,7 @@ export const __test = {
   readCaptureIdentity,
   membershipErrorKind, membershipErrorText, membershipErrorMessage, membershipAccounts,
   membershipWrite, membershipDiagnostics,
-  $membershipScope, $membershipSnapshot, $membershipNotice,
+  $membershipScope, $membershipSnapshot, $membershipClock, $membershipNotice,
   $membershipBusy, $membershipNative, $membershipAttentionOnly, $membershipDraft, $scopeConnection, $scopeProfile,
   fmtMoney, fmtMembershipMoney, membershipCurrencyCode, feeLabel, quotaRows, membershipReadingStatus, needsAttention, membershipSummary, feesLabel, accountPlanChoices,
   feeLineLabels, membershipSummaryCards, MembershipSummaryCard, membershipGroupOpensWithRow,

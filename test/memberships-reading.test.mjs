@@ -501,6 +501,33 @@ test('the Portal reading survives the query pipeline onto the page (#248)', asyn
     'no Portal reading, no panel')
 })
 
+test('the summary and the Portal panel turn stale on the same clock (#248)', async () => {
+  // One instant is not enough: the summary must age with the panel as
+  // the membership clock advances past the stale limit, not stay
+  // "reported" until the next data fetch.
+  const portal = { state: 'live', details: ['Top-up credits: $4.63'],
+                   age_seconds: 899, usage_window: false }
+  const container = await boot({ portal })
+  const panel = () => container.querySelector('[data-nous-portal]')
+  const summary = () => container.querySelector('[data-reading-health]')?.textContent || ''
+  assert.equal(panel().getAttribute('data-state'), 'reported')
+  assert.match(summary(), /Nous Portal reported/)
+  await React.act(async () => { T.$membershipClock.set(Date.now() + 10_000) })
+  await flush()
+  try {
+    assert.equal(panel().getAttribute('data-state'), 'stale',
+      'the panel ages on the membership clock')
+    assert.ok(!panel().textContent.includes('Top-up credits'),
+      'the stale panel hides the balance')
+    assert.match(summary(), /Nous Portal stale/,
+      'the summary ages on the same clock')
+    assert.ok(!summary().includes('Nous Portal reported'),
+      'the summary never contradicts the panel')
+  } finally {
+    await React.act(async () => { T.$membershipClock.set(Date.now()) })
+  }
+})
+
 test('the memberships stylesheet carries the disclosure and highlight contracts', async () => {
   // Moved from memberships-disclosure.test.mjs and memberships-polish.test.mjs.
   // A closed <details> summary pseudo-element keeps its previous transform
