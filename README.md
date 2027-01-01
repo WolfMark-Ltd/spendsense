@@ -17,7 +17,7 @@
 
 <p align="center"><strong>What you pay. What you use. What it's worth.</strong></p>
 
-> **Independent community plugin by WolfMark Ltd — not an official Nous Research product.** SpendSense is open source (GPL-3.0) and installable today from [this GitHub repository](https://github.com/WolfMark-Ltd/spendsense). The version declared in this source tree is `0.8.0`. What has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) — the declared source version may be newer than the latest published release, so check that page before describing any version as released. SpendSense is not yet listed in the Hermes Plugin Catalog, so there is no catalogue installation to use yet. Installing from GitHub gets current source code: pin a full commit SHA for a known-good install, and follow the [quick-start guide](docs/quickstart.md). Back up your Hermes profile data before installing or upgrading. Found a bug or have an idea? [Open a GitHub issue](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose). Maintainers: see [RELEASING.md](RELEASING.md).
+> **Independent community plugin by WolfMark Ltd — not an official Nous Research product.** SpendSense is open source (GPL-3.0) and installable today from [this GitHub repository](https://github.com/WolfMark-Ltd/spendsense). The version declared in this source tree is `0.8.0`. What has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) — the declared source version may be newer than the latest published release, so check that page before describing any version as released. SpendSense is not yet listed in the Hermes Plugin Catalog, so there is no catalogue installation to use yet. Pin the full commit SHA of the release you want and follow the [quick-start guide](docs/quickstart.md). Back up your Hermes profile data before installing or upgrading. Found a bug or have an idea? [Open a GitHub issue](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose). Maintainers: see [RELEASING.md](RELEASING.md).
 
 ## Overview
 
@@ -57,26 +57,27 @@ Desktop and backend components should be tested together. Backend analytics requ
 Install from inside Hermes Desktop using the repository URL below. This places both halves in one step: the agent backend (hooks, ledger, API) into the connected backend, and the SpendSense UI into the app's local `desktop-plugins` folder — the UI half is what makes the sidebar entry appear.
 
 - Repository: `https://github.com/WolfMark-Ltd/spendsense`
-- Leave the commit pin empty for the latest code, or pin a validated SHA for a known-good install.
+- Open the chosen release on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases), follow its commit link and paste the full 40-character SHA into the commit pin field.
 - Choose the profile to install for, then Install. Until catalogue admission the dialog warns the source is unverified — check the repository URL matches before proceeding.
 
 The plugin identity is `spendsense` everywhere (backend ID, Desktop ID, installer preview and the `/spendsense` route), with `SpendSense` as the display name. Do not install it over an existing plugin without a verified backup. Upgrading an install that predates this unification (plugin ID `spend-sense`, route `/spend-sense`) needs the short migration in [Backup, upgrade and recovery](docs/quickstart.md#upgrading-a-pre-unification-install-spend-sense-id) — never run the old and new plugins at the same time.
 
 ### From the command line
 
-For servers and headless setups:
+For servers and headless setups, replace `RELEASE_SHA` below with the full 40-character commit SHA from the chosen [GitHub release](https://github.com/WolfMark-Ltd/spendsense/releases).
 
 ```bash
-hermes plugins install WolfMark-Ltd/spendsense
+hermes plugins install WolfMark-Ltd/spendsense --ref RELEASE_SHA
 hermes plugins enable spendsense
 ```
 
-To upgrade a command-line install, check first with the read-only `hermes plugins check-updates`, then apply with `hermes plugins update spendsense` — only from a verified backup of the profile's plugin data (see [Backup, upgrade and recovery](docs/quickstart.md#backup-upgrade-and-recovery)).
+To upgrade a pinned install, first verify your [backup](docs/quickstart.md#backup-upgrade-and-recovery). Repeat the install command with the new release SHA and `--force`. The regular update command leaves pinned installs in place.
 
-To validate a source tree before installing (recommended for exact-commit installs):
+To validate the same release before installing, substitute the same SHA for `RELEASE_SHA` here too.
 
 ```bash
 git clone https://github.com/WolfMark-Ltd/spendsense.git
+git -C spendsense checkout --detach RELEASE_SHA
 hermes plugins validate ./spendsense --install-deps
 ```
 
