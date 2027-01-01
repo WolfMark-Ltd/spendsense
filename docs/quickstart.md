@@ -2,7 +2,7 @@
 
 Get from zero to your first usage reading in about fifteen minutes. This guide covers installing SpendSense from Hermes Desktop, confirming it works, reading your first figures, and keeping your data safe.
 
-SpendSense is an independent open-source plugin by WolfMark Ltd (not an official Nous Research product). Current source is version `0.7.16` and is installable from [GitHub](https://github.com/WolfMark-Ltd/spendsense); what has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) (the declared source version may be newer than the latest published release), and it is not yet listed in the Hermes Plugin Catalog. Back up your Hermes profile data before installing or upgrading, and report problems as [GitHub issues](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose).
+SpendSense is an independent open-source plugin by WolfMark Ltd (not an official Nous Research product). Current source is version `0.8.0` and is installable from [GitHub](https://github.com/WolfMark-Ltd/spendsense); what has actually been published is listed on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases) (the declared source version may be newer than the latest published release), and it is not yet listed in the Hermes Plugin Catalog. Back up your Hermes profile data before installing or upgrading, and report problems as [GitHub issues](https://github.com/WolfMark-Ltd/spendsense/issues/new/choose).
 
 ## Before you install
 
@@ -22,7 +22,7 @@ This is the recommended route. One install places both halves: the agent backend
 
 1. Open Hermes Desktop and connect to the backend you want to measure.
 2. Open plugin installation and enter this repository URL: `https://github.com/WolfMark-Ltd/spendsense`
-3. Leave the commit pin empty for the latest code, or pin a validated SHA for a known-good install.
+3. Open the chosen release on [GitHub Releases](https://github.com/WolfMark-Ltd/spendsense/releases), follow its commit link and paste the full 40-character SHA into the commit pin field.
 4. Choose the profile to install for, then Install.
 
 For servers and headless setups, the [README](../README.md#from-the-command-line) has command-line instructions. The command-line install places the backend half; Hermes reconciles the Desktop half into `desktop-plugins/` separately. If your Desktop app runs on another machine than the backend, complete the install from inside the app: the Desktop UI loads from the app's own local folder. Until SpendSense is admitted to the Hermes Plugin Catalog, always install from the GitHub repository above — not by the catalogue name `spendsense`.

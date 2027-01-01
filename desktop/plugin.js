@@ -34,7 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'spendsense'
-const PLUGIN_VERSION = '0.7.16'
+const PLUGIN_VERSION = '0.8.0'
 /** Pairing level this bundle implements. Must not exceed `API_CONTRACT` in dashboard/plugin_api.py. */
 const DESKTOP_CONTRACT = 6
 /** Oldest backend contract this bundle can drive; raise it with DESKTOP_CONTRACT. */
@@ -5172,24 +5172,7 @@ function evidenceForMode(rows, mode) {
     : ['provider_reported', 'api_equivalent', 'credits_consumed', 'incremental_cash', 'subscription_fee']
   return rows.filter(row => keys.includes(row.key))
 }
-/** Initial tab from the host hash. Settings is matched before billing so a
- * settings-section hash (e.g. `#settings-billing`) selects Settings. About is
- * matched before settings so a legacy `#settings-about` deep link lands on the
- * About & Support tab that now holds that content. */
-function ledgerTabForHash(hash) {
-  const value = String(hash || '')
-  if (/memberships?/.test(value)) return 'memberships'
-  if (/about/.test(value)) return 'about'
-  if (/settings/.test(value)) return 'settings'
-  if (/billing/.test(value)) return 'costs'
-  if (/usage/.test(value)) return 'usage'
-  if (/costs/.test(value)) return 'costs'
-  if (/projects/.test(value)) return 'projects'
-  if (/reports/.test(value)) return 'reports'
-  if (/news/.test(value)) return 'news'
-  return 'overview'
-}
-const $ledgerTab = atom(typeof location !== 'undefined' ? ledgerTabForHash(location.hash) : 'overview')
+const $ledgerTab = atom('overview')
 const $billingNotice = atom(null)
 const $billingProfiles = atom({ profiles: [], loading: true, error: '' })
 
@@ -5917,29 +5900,13 @@ const $newsLiveState = atom(null)
  * Set only by the tab bar's arrow/Home/End handler. LedgerPage replaces the
  * whole page (including this tab bar) on every tab change, so focusing the
  * outgoing tab loses focus to <body>; the newly mounted tab bar consumes
- * this flag and restores focus to its selected tab. Mouse and hash-driven
+ * this flag and restores focus to its selected tab. Mouse
  * navigation never set it, so their focus behaviour is unchanged.
  */
 let ledgerTabKeyboardNav = false
 function LedgerTabs() {
   const t = usePluginI18n(ID)
   const tab = useValue($ledgerTab)
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof location === 'undefined') return undefined
-    const sync = () => {
-      const raw = String(location.hash || '').replace('#', '')
-      // The one legacy deep link: the About section used to live under
-      // Settings. Every other unknown host hash stays excluded.
-      const id = raw === 'settings-about' ? 'about' : raw
-      if (LEDGER_TABS.some(([known]) => known === id) && $ledgerTab.get() !== id) {
-        $infoOpen.set(null)
-        if (id !== 'usage' && $analyticsFocus.get()) $analyticsFocus.set(null)
-        $ledgerTab.set(id)
-      }
-    }
-    window.addEventListener('hashchange', sync)
-    return () => window.removeEventListener('hashchange', sync)
-  }, [])
   useEffect(() => {
     if (!ledgerTabKeyboardNav) return
     ledgerTabKeyboardNav = false
@@ -5996,7 +5963,6 @@ function goLedgerTab(next) {
   if (next !== 'usage' && $analyticsFocus.get()) $analyticsFocus.set(null)
   if ($ledgerTab.get() !== next) $infoOpen.set(null)
   $ledgerTab.set(next)
-  try { if (typeof location !== 'undefined') history.replaceState(null, '', '#' + next) } catch {}
 }
 
 function profileDraft(profile, identity) {
@@ -20579,6 +20545,8 @@ export default {
     }
     $ledger.set(loadFailed ? emptyLedger() : loaded.ledger)
     if (!loadFailed && loaded.migrated) saveLedger(loaded.ledger)
+    const savedTab = ctx.storage.get('ledger-tab', 'overview')
+    $ledgerTab.set(LEDGER_TABS.some(([id]) => id === savedTab) ? savedTab : 'overview')
     $range.set(ctx.storage.get('range', 'today'))
     $view.set(ctx.storage.get('view', VIEW_ALL))
     $group.set(ctx.storage.get('group', 'route'))
@@ -20588,6 +20556,7 @@ export default {
     // Persist preferences only when the legacy copy succeeded; a failed
     // copy must leave the namespace untouched so the next launch can retry.
     if (!migrationFailed) {
+      ctx.onDispose($ledgerTab.listen(tab => ctx.storage.set('ledger-tab', tab)))
       ctx.onDispose($ratesOpen.listen(v => ctx.storage.set('rates-open', Boolean(v))))
       ctx.onDispose($range.listen(v => ctx.storage.set('range', v)))
       ctx.onDispose($view.listen(v => ctx.storage.set('view', v)))
@@ -20747,7 +20716,7 @@ export const __test = {
   costsUnknownFeeAccounts, trendMonthComparable, trendWarrantsInline, costsPricingSourceLabel, scrollToCostsAttention,
   $fxDraft, $fxSaving, $fxNotice,
   AdvancedBillingRules, profileDraft, billingQuery, billingSummaryQuery, pricingStatusQuery, membershipPlansQuery,
-  GatewayFigures, CostsPage, CostsEvidenceSummary, OverviewPage, SettingsPage, AboutPage, goAboutFaq, goAboutCacheFaq, CopyableDiagnostic, LedgerPage, LEDGER_TABS, goLedgerTab, $ledgerTab, ledgerTabForHash, jumpToSettingsSection, $billingPresentation, BrandMark, PRODUCT_CSS,
+  GatewayFigures, CostsPage, CostsEvidenceSummary, OverviewPage, SettingsPage, AboutPage, goAboutFaq, goAboutCacheFaq, CopyableDiagnostic, LedgerPage, LEDGER_TABS, goLedgerTab, $ledgerTab, jumpToSettingsSection, $billingPresentation, BrandMark, PRODUCT_CSS,
   $settingsConfirmation, $modelRefreshState, $ledgerEraseState,
   SHARED_CSS, ProductCard, StatusChip, ProductButton, ProductHeader, AsyncButton,
   settledDesktopMonth, analyticsListDisplay, desktopTodayText, desktopTodayAmount, desktopTodayTooltip, overviewTopModels, OverviewEconomics, customPlanDraftFor, customPlanDraftErrors, customPlanPayload, fmtCountdown,
