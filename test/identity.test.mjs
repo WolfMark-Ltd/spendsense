@@ -11,7 +11,14 @@ import { pathToFileURL } from 'node:url'
 
 const src = readFileSync(new URL('../desktop/plugin.js', import.meta.url), 'utf8')
 const stub = `
-const atom = v => { let s = v; return { get: () => s, set: n => { s = n }, listen: () => () => {} } }
+const atom = value => {
+  const listeners = new Set()
+  return {
+    get: () => value,
+    set(next) { value = next; listeners.forEach(fn => fn(next)) },
+    listen(fn) { listeners.add(fn); return () => listeners.delete(fn) }
+  }
+}
 const gatewayActivationEpoch = () => 1
 const computed = (stores, cb) => {
   const list = Array.isArray(stores) ? stores : [stores]
@@ -203,6 +210,37 @@ test('clearLegacyStorageCopies honours the caller scope', () => {
   assert.equal(raw().getItem(LEGACY_PREFIX + 'ledger.v2'), null)
   assert.equal(raw().getItem(CURRENT_PREFIX + 'ledger.v2'), '{"v":2}')
   assert.equal(raw().getItem('hermes.plugin.other.keep'), '1')
+})
+
+test('registration restores only a recognised stored tab and disposes its listener', () => {
+  resetState()
+  const values = new Map()
+  const disposers = []
+  const ctx = {
+    storage: {
+      get: (key, fallback) => values.get(key) ?? fallback,
+      set: (key, value) => values.set(key, value),
+      remove: key => values.delete(key)
+    },
+    os: null, rest: async () => ({}), i18n: { register() {}, t: k => k },
+    register() {}, onEvent() {}, setInterval: () => () => {},
+    onDispose: fn => disposers.push(fn)
+  }
+  const dispose = () => disposers.splice(0).forEach(fn => fn())
+  window.location.hash = '#settings'
+  plugin.register(ctx)
+  assert.equal(T.$ledgerTab.get(), 'overview')
+  T.goLedgerTab('reports')
+  assert.equal(values.get('ledger-tab'), 'reports')
+  dispose()
+  T.goLedgerTab('costs')
+  plugin.register(ctx)
+  assert.equal(T.$ledgerTab.get(), 'reports')
+  dispose()
+  values.set('ledger-tab', 'invalid')
+  plugin.register(ctx)
+  assert.equal(T.$ledgerTab.get(), 'overview')
+  dispose()
 })
 
 test('register copies legacy storage before reading the ledger', () => {

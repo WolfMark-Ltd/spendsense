@@ -8,7 +8,7 @@ const suites = {
   browserless: [
     ['about', 21, true],
     ['analytics', 59], ['budgets', 33, true], ['cache-savings', 37],
-    ['compatibility', 17], ['dashboard-entry', 1], ['digest', 5], ['identity', 13],
+    ['compatibility', 17], ['dashboard-entry', 1], ['digest', 5], ['identity', 14],
     ['digest-render', 27, true], ['economics', 32], ['economics-render', 66, true],
     ['membership', 40], ['membership-scope', 103, true], ['memberships-nous', 6], ['memberships-reading', 10, true],
     ['news', 24],

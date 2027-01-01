@@ -776,20 +776,12 @@ test('close never loops back onto the ledger; falls back to new chat', () => {
   assert.notEqual(__nav.at(-1), '/spendsense')
 })
 
-test('settings-section hashes select Settings, never Costs', () => {
-  assert.equal(T.ledgerTabForHash('#settings-billing'), 'settings')
-  assert.equal(T.ledgerTabForHash('#settings'), 'settings')
-  assert.equal(T.ledgerTabForHash('#about'), 'about')
-  assert.equal(T.ledgerTabForHash('#settings-about'), 'about')
-  assert.equal(T.ledgerTabForHash('#membership'), 'memberships')
-  assert.equal(T.ledgerTabForHash('#billing'), 'costs')
-  assert.equal(T.ledgerTabForHash('#costs'), 'costs')
-  assert.equal(T.ledgerTabForHash('#projects'), 'projects')
-  assert.equal(T.ledgerTabForHash('#usage'), 'usage')
-  assert.equal(T.ledgerTabForHash('#reports'), 'reports')
-  assert.equal(T.ledgerTabForHash('#news'), 'news')
-  assert.equal(T.ledgerTabForHash(''), 'overview')
-  assert.equal(T.ledgerTabForHash(null), 'overview')
+test('only host route tracking reads the hash and tab navigation never replaces history', () => {
+  assert.doesNotMatch(src, /history\.replaceState/)
+  const route = src.match(/function currentRoute\(\) \{[^}]*\}/)[0]
+  assert.doesNotMatch(src.replace(route, ''), /location\.hash/)
+  assert.deepEqual(src.match(/addEventListener\('hashchange', [^)]+\)/g),
+    ["addEventListener('hashchange', onHashChange)"])
 })
 
 test('per-conversation totals survive a restart (new runtime id, counters reset)', () => {

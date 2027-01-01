@@ -510,47 +510,26 @@ test('cached Usage data does not consume the pending pricing focus before refres
   }
 })
 
-test('hash navigation away from Usage clears pending pricing focus', async () => {
+test('leaving Usage via the tab bar clears pending pricing focus', async () => {
   await resetDom()
-  const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
-  Object.defineProperty(globalThis, 'location', { value: dom.window.location, configurable: true, writable: true })
-  try {
-    await React.act(async () => {
-      T.$analyticsFocus.set({ scope: 'test-scope', target: 'pricing-coverage' })
-      T.$ledgerTab.set('usage')
-      dom.window.history.replaceState(null, '', '#usage')
-    })
-    await renderEl(React.createElement(T.LedgerTabs))
-    await flush(2)
-
-    await React.act(async () => {
-      dom.window.history.replaceState(null, '', '#settings')
-      dom.window.dispatchEvent(new dom.window.HashChangeEvent('hashchange'))
-    })
-    await flush(2)
-    assert.equal(T.$ledgerTab.get(), 'settings', 'hash navigation changes the selected tab')
-    assert.equal(T.$analyticsFocus.get(), null, 'leaving Usage clears the abandoned focus request')
-
-    await React.act(async () => {
-      dom.window.history.replaceState(null, '', '#usage')
-      dom.window.dispatchEvent(new dom.window.HashChangeEvent('hashchange'))
-    })
-    await flush(2)
-    assert.equal(T.$ledgerTab.get(), 'usage')
-    assert.equal(T.$analyticsFocus.get(), null, 'a later Usage visit does not reuse the stale request')
-  } finally {
-    if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation)
-    else delete globalThis.location
-  }
+  T.$ledgerTab.set('usage')
+  T.$analyticsFocus.set({ scope: 'test-scope', target: 'pricing-coverage' })
+  const container = await renderEl(React.createElement(T.LedgerTabs))
+  const tabs = container.querySelectorAll('[role="tab"]')
+  await React.act(async () => tabs[T.LEDGER_TABS.findIndex(([id]) => id === 'settings')].click())
+  assert.equal(T.$ledgerTab.get(), 'settings')
+  assert.equal(T.$analyticsFocus.get(), null)
+  await React.act(async () => T.goLedgerTab('usage'))
+  assert.equal(T.$analyticsFocus.get(), null)
 })
 
-test('hash navigation honours the legacy settings-about link and ignores unknown host hashes', async () => {
+test('host hash changes never select a tab or clear pending focus', async () => {
   await resetDom()
   const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
   Object.defineProperty(globalThis, 'location', { value: dom.window.location, configurable: true, writable: true })
   try {
-    T.$ledgerTab.set('overview')
-    dom.window.history.replaceState(null, '', '#overview')
+    T.$ledgerTab.set('usage')
+    T.$analyticsFocus.set({ target: 'pricing-coverage' })
     await renderEl(React.createElement(T.LedgerTabs))
     await flush(2)
 
@@ -559,14 +538,17 @@ test('hash navigation honours the legacy settings-about link and ignores unknown
       dom.window.dispatchEvent(new dom.window.HashChangeEvent('hashchange'))
     })
     await flush(2)
-    assert.equal(T.$ledgerTab.get(), 'about', 'the legacy About deep link selects the About tab')
+    assert.equal(T.$ledgerTab.get(), 'usage')
+    assert.equal(T.$analyticsFocus.get()?.target, 'pricing-coverage')
 
     await React.act(async () => {
-      dom.window.history.replaceState(null, '', '#/settings?tab=a')
+      dom.window.history.replaceState(null, '', '#settings')
       dom.window.dispatchEvent(new dom.window.HashChangeEvent('hashchange'))
     })
     await flush(2)
-    assert.equal(T.$ledgerTab.get(), 'about', 'an unknown host hash leaves the tab alone')
+    assert.equal(T.$ledgerTab.get(), 'usage')
+    await React.act(async () => T.goLedgerTab('reports'))
+    assert.equal(dom.window.location.hash, '#settings')
   } finally {
     if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation)
     else delete globalThis.location
