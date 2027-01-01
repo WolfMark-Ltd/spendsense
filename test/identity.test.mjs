@@ -243,7 +243,7 @@ test('registration restores only a recognised stored tab and disposes its listen
   dispose()
 })
 
-test('register copies legacy storage before reading the ledger', () => {
+test('register copies legacy storage before reading the ledger', t => {
   resetState()
   const ledger = { v: 2, days: {}, legacyRates: {}, rates: {}, sessions: {}, since: null, snapshots: {} }
   raw().setItem(LEGACY_PREFIX + 'ledger.v2', JSON.stringify(ledger))
@@ -265,7 +265,7 @@ test('register copies legacy storage before reading the ledger', () => {
     register: () => {},
     onEvent() {},
     setInterval: () => () => {},
-    onDispose() {}
+    onDispose(fn) { t.after(fn) }
   }
   globalThis.window.location.hash = '#/spend-sense'
   plugin.register(ctx)
